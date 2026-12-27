@@ -82,6 +82,7 @@ public sealed partial class HttpMcpProxyGrain(
     // Dispatch grace protects startup/in-flight POSTs. External GET I/O is not Orleans
     // activity: a KeepAlive grain timer preserves quiet sessions after this grace expires.
     private static readonly TimeSpan ActivationKeepAlive = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan LastingNotificationStream = TimeSpan.FromSeconds(30);
     private IGrainTimer? _consumerKeepAliveTimer;
 
     private McpServer? _server;
@@ -381,6 +382,7 @@ public sealed partial class HttpMcpProxyGrain(
                     if (attempt > 0)
                         await Task.Delay(TimeSpan.FromSeconds(attempt), ct);
                     var observedToken = _oauthToken;
+                    var opened = NotificationClock.GetTimestamp();
                     try
                     {
                         // No replay cursor: these are fresh streams for the same upstream
@@ -400,6 +402,13 @@ public sealed partial class HttpMcpProxyGrain(
                     catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException)
                     {
                         // Bounded retry only, without logging possibly secret-bearing exceptions.
+                    }
+                    // Servers and proxies routinely end a long stream. The limits are for one that
+                    // cannot be kept open, so a stream that lasted starts them over.
+                    if (NotificationClock.GetElapsedTime(opened) >= LastingNotificationStream)
+                    {
+                        attempt = 0;
+                        refreshed = false;
                     }
                 }
             }

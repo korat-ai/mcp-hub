@@ -44,9 +44,9 @@ describe('StatusBadge', () => {
   });
 
   it('renders tooltip content when tooltip prop is provided', () => {
-    render(<StatusBadge tone="warn" label="unavailable" tooltip="Run korat service start" />);
+    render(<StatusBadge tone="warn" label="unavailable" tooltip="Run korat service reinstall" />);
     expect(screen.getByTestId('tooltip-content')).toHaveTextContent(
-      'Run korat service start',
+      'Run korat service reinstall',
     );
   });
 
@@ -77,9 +77,9 @@ describe('ServerAvailabilityBadge', () => {
     expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/publisher runtime is online/i);
   });
 
-  it('Unavailable tooltip mentions korat service start', () => {
+  it('Unavailable tooltip names the command that restarts the service', () => {
     render(<ServerAvailabilityBadge availability="Unavailable" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/korat service start/i);
+    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/`korat service reinstall`/);
   });
 
   it('Disabled tooltip mentions administratively disabled', () => {
@@ -125,9 +125,9 @@ describe('NodeStatusBadge', () => {
     expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/heartbeating/i);
   });
 
-  it('Offline tooltip mentions korat service start', () => {
+  it('Offline tooltip names the command that restarts the service', () => {
     render(<NodeStatusBadge status="Offline" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/korat service start/i);
+    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/`korat service reinstall`/);
   });
 });
 
@@ -146,9 +146,9 @@ describe('McpServerStatusBadge', () => {
     expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/administratively disabled/i);
   });
 
-  it('Unavailable tooltip mentions korat service start', () => {
+  it('Unavailable tooltip names the command that restarts the service', () => {
     render(<McpServerStatusBadge status="Unavailable" />);
-    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/korat service start/i);
+    expect(screen.getByTestId('tooltip-content')).toHaveTextContent(/`korat service reinstall`/);
   });
 
   it('NeedsReauth tooltip explains that OAuth must be authorized again', () => {

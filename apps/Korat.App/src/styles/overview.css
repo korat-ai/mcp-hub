@@ -303,6 +303,11 @@
   margin-inline-start: 6px;
 }
 
+.request-queue-identity .request-server-url {
+  display: block;
+  margin-inline-start: 0;
+}
+
 .request-identity-icon {
   display: grid;
   place-items: center;

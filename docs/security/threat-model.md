@@ -130,11 +130,11 @@ which reaches applications that expose no MCP interface of their own.
 in-app capability toggles on the device itself, and grant phone access only to
 agents trusted at that level.
 
-### 5. Not every transport is end-to-end encrypted
+### 5. Traffic is not end-to-end encrypted
 
-Runtime-to-runtime sessions can negotiate per-session E2E encryption. HTTP MCP
-proxying and Space-MCP backend sessions terminate in the Cloud and are
-cloud-readable there. The promise is **no payload persistence or logging**, not
+HTTP MCP proxying and Space-MCP backend sessions terminate in the Cloud and are
+cloud-readable there. The protocol supports per-session E2E encryption between
+two runtimes, but no current client can start such a session. The promise is **no payload persistence or logging**, not
 that the Cloud can never technically observe bytes. See
 [trust-and-privacy.md](../trust-and-privacy.md).
 

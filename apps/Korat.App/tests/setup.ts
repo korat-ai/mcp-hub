@@ -1,8 +1,11 @@
 import '@testing-library/jest-dom/vitest';
+import { configure } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, vi } from 'vitest';
 import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw';
 import type { SpaceDto, GrantDto, SessionDto } from '@/types/api';
+
+configure({ asyncUtilTimeout: 5_000 });
 
 Object.defineProperty(globalThis, 'ResizeObserver', {
   configurable: true,
@@ -43,6 +46,7 @@ const handlers = [
   http.get('/api/space', () => HttpResponse.json(emptySpace)),
   http.get('/api/grants', () => HttpResponse.json(emptyGrants)),
   http.get('/api/sessions', () => HttpResponse.json(emptySessions)),
+  http.get('/api/access-requests', () => HttpResponse.json([])),
 ];
 
 export const server = setupServer(...handlers);

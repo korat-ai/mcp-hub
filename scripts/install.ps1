@@ -4,11 +4,11 @@
 #
 # Or with flags (wrap in a script-block so iex can forward arguments):
 #   irm https://get.korat.ai/install.ps1 | iex          # stable (default)
-#   & ([scriptblock]::Create((irm https://get.korat.ai/install.ps1))) --dev  # latest pre-release
+#   & ([scriptblock]::Create((irm https://get.korat.ai/install.ps1))) -Dev  # latest pre-release
 #
 # Environment overrides (all optional):
 #   $env:KORAT_VERSION      Tag to install, e.g. v0.1.0.  Default: latest (of the channel)
-#   $env:KORAT_CHANNEL      stable | dev.                  Default: stable. --dev is shorthand.
+#   $env:KORAT_CHANNEL      stable | dev.                  Default: stable. -Dev is shorthand.
 #   $env:KORAT_INSTALL_DIR  Where to put the binary.       Default: %LOCALAPPDATA%\Programs\korat
 #
 # The script:
@@ -94,9 +94,17 @@ if ($pinnedVersion) {
             -MaximumRedirection 0 `
             -UseBasicParsing `
             -ErrorAction SilentlyContinue
-        $location = $resp.Headers['Location']
-    } catch [System.Net.WebException] {
-        $location = $_.Exception.Response.Headers['Location']
+        $location = @($resp.Headers['Location'])[0]
+    } catch {
+        # PowerShell 7 always reports a redirect it may not follow as an error, and its response
+        # has other header types than the one of Windows PowerShell 5.1.
+        $redirect = $_.Exception.Response
+        if (-not $redirect) { throw }
+        $location = if ($redirect.Headers.Location) {
+            $redirect.Headers.Location.ToString()
+        } else {
+            $redirect.Headers['Location']
+        }
     }
     if (-not $location) {
         Write-Error 'Could not resolve latest version (no Location header in redirect).'

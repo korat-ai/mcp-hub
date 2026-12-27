@@ -292,7 +292,7 @@ describe('NodeDetailPage — detail card', () => {
     renderPage('/nodes/node-aaa');
     expect(await screen.findByText('Alpha Node')).toBeInTheDocument();
     // "Online" appears twice: the header StatusBadge and the detail card's
-    // "Status" row (raw node.status) — both are expected.
+    // "Status" row — both show the derived presence.
     expect(screen.getAllByText('Online').length).toBeGreaterThanOrEqual(2);
   });
 
@@ -303,6 +303,17 @@ describe('NodeDetailPage — detail card', () => {
     expect(screen.getByText('macos')).toBeInTheDocument();
     expect(screen.getByText('arm64')).toBeInTheDocument();
     expect(screen.getByText('0.4.1')).toBeInTheDocument();
+  });
+
+  it('reports a runtime that stopped sending heartbeats as offline everywhere', async () => {
+    const vanished = { ...NODE_A, status: 'Online' as const, lastSeenAt: isoAgo(10 * 60_000) };
+    // No serverTime: the skew would compare the real clock with the fixed one above.
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, serverTime: undefined, nodes: [vanished], mcpServers: [] });
+    renderPage('/nodes/node-aaa');
+
+    await screen.findByRole('heading', { name: 'Alpha Node' });
+    expect(screen.getAllByText('Offline')).toHaveLength(2);
+    expect(screen.queryByText('Online')).toBeNull();
   });
 
   it('falls back to the short id and em dashes when metadata was never reported', async () => {

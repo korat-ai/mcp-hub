@@ -49,10 +49,12 @@ Allowed operational metadata is explicit and bounded:
 - timestamps, byte counts, latency, and error classes;
 - safe MCP method/tool metadata where the protocol mode makes it available.
 
-Runtime-to-runtime sessions can negotiate optional per-session E2E encryption.
-With `--e2e=require`, negotiation failure closes the session. Plaintext fallback
-under `--e2e=prefer`, HTTP MCP proxying, and Space-MCP backend sessions are
-cloud-readable at their terminus. The correct promise is **no payload
+Payloads are readable by the Cloud while it relays them. MCP clients connect
+through the Space-MCP endpoint, which terminates in the Cloud, and so do HTTP
+MCP servers. The protocol and the publisher runtimes also support per-session
+end-to-end encryption between two runtimes, but the consumer side of the CLI
+that used it has been retired, so no current client can turn it on. The correct
+promise is **no payload
 persistence or logging**, not "the Cloud can never technically see bytes."
 
 ## Error reporting and telemetry

@@ -9,6 +9,19 @@ export function shortId(id: string): string {
   return id.length <= SHORT_ID_LENGTH ? id : id.slice(0, SHORT_ID_LENGTH);
 }
 
+/** Find identical display labels that refer to different identities. IDs are shown only
+ * where the data on screen reveals an ambiguity. */
+export function repeatedLabels(entries: { label: string; id: string }[]): Set<string> {
+  const first = new Map<string, string>();
+  const repeated = new Set<string>();
+  for (const { label, id } of entries) {
+    const other = first.get(label);
+    if (other !== undefined && other !== id) repeated.add(label);
+    else first.set(label, id);
+  }
+  return repeated;
+}
+
 /** Statuses that count as "open" (occupying a connection slot). */
 const OPEN_SESSION_STATUSES = ['Opening', 'Active', 'Closing'] as const;
 

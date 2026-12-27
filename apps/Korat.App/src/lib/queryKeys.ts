@@ -19,6 +19,7 @@ export const queryKeys = {
   accessRequests: {
     all: ['access-requests'] as const,
     byId: (id: string) => [...queryKeys.accessRequests.all, 'detail', id] as const,
+    pending: (ids: string[]) => [...queryKeys.accessRequests.all, 'pending', ids] as const,
   },
   pendingLink: {
     all: ['pendingLink'] as const,

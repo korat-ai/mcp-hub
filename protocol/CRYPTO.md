@@ -1,10 +1,12 @@
 # Korat Node Protocol — Cryptography
 
-Two independent mechanisms, both live as of 031-relay-confidentiality.
+Two independent mechanisms: a retired node authentication scheme, kept for
+reference, and the relay payload encryption.
 
-## 1. Node authentication (LIVE)
+## 1. Node authentication (RETIRED)
 
-Proves a connecting node belongs to the space without per-node secrets.
+The cloud no longer accepts this. It authenticates a node by its bearer token
+only (`SPEC.md` §1) and ignores `node_auth_token`.
 
 ```
 node_auth_token = base64( HMAC-SHA256( key = utf8(owner_token), msg = utf8(node_id) ) )
@@ -16,16 +18,16 @@ node_auth_token = base64( HMAC-SHA256( key = utf8(owner_token), msg = utf8(node_
 - Verification is constant-time; empty/null tokens always fail.
 - Reference: `Korat.Domain.Auth.NodeAuthTokens` (C#). Conformance vectors:
   `test-vectors/node-auth.json`.
-- **Note:** when a node authenticates via `Authorization: Bearer` (the device-code token),
-  this HMAC is not required — the cloud skips it once the Bearer resolves. The HMAC path is
-  the no-Bearer fallback. Mobile apps use Bearer.
 
 Threat model: defends against internet-stranger node impersonation. A holder of the owner
 token can claim any node id in their own space — acceptable under single-owner-per-space.
 
 ---
 
-## 2. Relay E2E encryption (031 — LIVE)
+## 2. Relay E2E encryption (031)
+
+The publisher runtimes answer this handshake. No current consumer starts it: MCP
+clients connect through the Space-MCP endpoint, which the cloud terminates.
 
 > **031-relay-confidentiality supersedes the earlier random-nonce sketch in this section.**
 > The `RelayCrypto` class (random nonce, no AAD, symmetric key) was a placeholder; it is
@@ -84,7 +86,7 @@ okm    = 96 bytes: K_payload(32) | K_conf(32) | reserved(32)
 - `K_conf` — 32-byte key for confirm HMAC tags.
 - `reserved` — zeroed immediately; not returned to callers.
 
-Reference: `Korat.Protocol.E2eHandshake` (C#). Conformance: `test-vectors/e2e-handshake.json`.
+Reference: `Korat.Protocol.E2eHandshake` (C#).
 
 ### 2.4 Confirm tags
 

@@ -346,6 +346,9 @@ impl Publisher {
                 self.reject(failure.session_id, "e2e-required").await
             }
             Some(Down::AccessDenied(_)) => Err(Error("gateway access denied")),
+            // A message this version does not know. The protocol grows by adding messages, and a
+            // newer gateway must not take this publisher offline.
+            None => Ok(()),
             _ => Err(Error("unsupported gateway control message")),
         }
     }

@@ -18,6 +18,7 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using OpenIddict.Abstractions;
+using OpenIddict.Server;
 using OpenIddict.Server.AspNetCore;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
@@ -109,6 +110,7 @@ public static class KoratAuthorizeEndpoints
         IOpenIddictAuthorizationManager authorizations,
         IOptions<CliOptions> cliOptions,
         IAntiforgery antiforgery,
+        IOptionsMonitor<OpenIddictServerOptions> tokenServer,
         IAuditLog auditLog,
         CancellationToken ct)
     {
@@ -246,6 +248,8 @@ public static class KoratAuthorizeEndpoints
             var descriptor = new OpenIddictAuthorizationDescriptor
             {
                 ApplicationId = applicationId,
+                // The clock that dates the code: an exchange refuses a code older than its consent.
+                CreationDate = tokenServer.CurrentValue.TimeProvider!.GetUtcNow(),
                 Principal = new ClaimsPrincipal(identity),
                 Status = Statuses.Valid,
                 Subject = subject,

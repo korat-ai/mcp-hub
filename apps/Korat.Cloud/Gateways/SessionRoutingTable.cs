@@ -81,6 +81,13 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     // PUBLISHER streams — keyed by NodeId (one slot per publisher node, epoch-protected).
     private readonly ConcurrentDictionary<NodeId, StreamEntry> _streamsByNode = new();
     private readonly ConcurrentDictionary<SessionId, SessionRouteInfo> _routes = new();
+    // Sessions that are over for good (revoke, delete, payload limit, peer close). Evicting the
+    // route alone is not enough: until the SessionGrain is closed the resolver still answers with
+    // the old route, and the next frame would revive the session with a fresh payload counter.
+    // The sweep repeats an unconfirmed close and forgets the entry afterwards.
+    private readonly ConcurrentDictionary<SessionId, EndedSession> _ended = new();
+
+    private sealed record EndedSession(SessionCloseReason Reason, bool Confirmed, DateTimeOffset At);
     // Backplane subscriptions kept separate from stream entries so a failed local write can
     // evict the writer without disposing the subscription from within its own callback loop
     // (which would deadlock). The subscription is disposed only via UnregisterStreamAsync.
@@ -228,6 +235,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             nodeId,
             async (message, ct) =>
             {
+                // Another instance ended the session. Its frames pass through this one, so drop
+                // the cached route now instead of waiting for the sweep.
+                if (message.CloseSession is { } close)
+                    EndSession(new SessionId(close.SessionId), SessionCloseReason.Completed);
                 if (Current() && message.MemberForward is null)
                     await WriteLocalAsync(nodeId, message, ct);
             },
@@ -419,6 +430,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         _agentCallback.Value = entry;
         try
         {
+            if (message.CloseSession is { } close)
+                EndSession(new SessionId(close.SessionId), SessionCloseReason.Completed);
             await WriteToAgentRegistrationAsync(entry, message, cancellationToken, authorize: null);
         }
         finally
@@ -526,6 +539,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
         // F1: seed the per-session payload limit tracker with the negotiated policy.
         _payloadTrackers[id] = new PayloadLimitTracker(payloadPolicy);
+
+        // A revoke can terminate the session between its admission and this registration.
+        if (_ended.ContainsKey(id))
+            CloseSession(id);
     }
 
     /// <summary>
@@ -615,7 +632,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                     "Payload limit {LimitName} exceeded (http_cloud response push) session={SessionId} bytes={Bytes}",
                     limitName, sessionId.Value, responseBytes.Length);
 
-                CloseSession(sessionId);
+                EndSession(sessionId, SessionCloseReason.PayloadLimitExceeded);
                 await SendToConnectionAsync(consumerConnectionId, new GatewayToNodeMessage
                 {
                     PayloadLimitExceeded = new PayloadLimitExceeded { SessionId = sessionId.Value, LimitName = limitName, LimitBytes = limitBytes }
@@ -694,7 +711,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             "Payload limit {LimitName} exceeded (http_cloud response push, grain-owned) session={SessionId}",
             limitName, sessionId.Value);
 
-        CloseSession(sessionId);
+        // Runs inside HttpMcpProxyGrain's push, which must not wait for the store. The route is
+        // refused from here on (and on the consumer's instance once it gets the CloseSession);
+        // the sweep records the close on the SessionGrain.
+        EndSession(sessionId, SessionCloseReason.PayloadLimitExceeded);
         await SendToConnectionAsync(consumerConnectionId, new GatewayToNodeMessage
         {
             PayloadLimitExceeded = new PayloadLimitExceeded { SessionId = sessionId.Value, LimitName = limitName, LimitBytes = limitBytes }
@@ -704,6 +724,42 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             CloseSession = new CloseSession { SessionId = sessionId.Value, Reason = limitName }
         }, cancellationToken);
     }
+
+    /// <summary>
+    /// Ends a session on this instance for good: evicts its route and refuses to resolve it again.
+    /// Use <see cref="CloseSession"/> when only the local cache has to go and the session itself
+    /// may continue (a publisher stream that reconnects).
+    /// </summary>
+    internal void EndSession(SessionId id, SessionCloseReason reason)
+    {
+        _ended.TryAdd(id, new EndedSession(reason, Confirmed: false, DateTimeOffset.UtcNow));
+        CloseSession(id);
+    }
+
+    /// <summary>
+    /// <see cref="EndSession"/>, then the authoritative close on the SessionGrain, so no other
+    /// instance can resolve the session either. Returns false when the grain did not confirm; the
+    /// session stays refused here and the sweep repeats the close.
+    /// </summary>
+    internal async Task<bool> EndSessionAsync(SessionId id, SessionCloseReason reason, Func<ISessionGrain>? grain = null)
+    {
+        EndSession(id, reason);
+        try
+        {
+            await (grain?.Invoke() ?? _sessionGrainFactory(id.Value)).CloseAsync(reason).WaitAsync(EndSessionTimeout);
+            _ended[id] = new EndedSession(reason, Confirmed: true, DateTimeOffset.UtcNow);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Session close was not confirmed session={SessionId} errorType={ErrorType}",
+                id.Value, ex.GetType().Name);
+            return false;
+        }
+    }
+
+    // Callers include grains that must not be blocked by a slow store.
+    private static readonly TimeSpan EndSessionTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// Close a session: flush any remaining accumulated bytes to the SessionGrain, evict the
@@ -782,10 +838,15 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// </summary>
     public async Task<SessionRouteInfo?> GetRouteAsync(SessionId id, CancellationToken cancellationToken)
     {
+        if (_ended.ContainsKey(id))
+            return null;
         if (_routes.TryGetValue(id, out var cached))
             return cached;
 
         var resolved = await _routeResolver.ResolveAsync(id, cancellationToken);
+        // The session can end while the resolver is answering with its last live state.
+        if (_ended.ContainsKey(id))
+            return null;
         if (resolved is { } route)
         {
             _routes[id] = route;
@@ -795,6 +856,11 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             // OpenSession was never called here. Use the default policy (same as NodeGatewayService
             // passes to OpenSession on the home silo — see NodeGatewayService.cs line ~1169).
             _payloadTrackers.TryAdd(id, new PayloadLimitTracker());
+            if (_ended.ContainsKey(id))
+            {
+                CloseSession(id);
+                return null;
+            }
         }
         return resolved;
     }
@@ -951,8 +1017,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                     }
                 };
 
-                // Evict the session first so any concurrent call also sees it as gone.
-                CloseSession(sessionId);
+                // End the session first so any concurrent call also sees it as gone, here and on
+                // the other instances.
+                await EndSessionAsync(sessionId, SessionCloseReason.PayloadLimitExceeded);
 
                 // Notify the violating sender (PayloadLimitExceeded then CloseSession).
                 if (isClientToServer)
@@ -1118,6 +1185,16 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     internal Task FlushAccumulatorsForTestAsync() => FlushAllAccumulatorsAsync(rearm: false);
 
     /// <summary>
+    /// Exposed for tests: counts bytes against a session's payload limit as if they had been
+    /// relayed. Do NOT call from production code paths.
+    /// </summary>
+    internal void RecordPayloadForTest(SessionId id, long bytes)
+    {
+        for (; bytes > 0; bytes -= DomainPayloadLimitPolicy.DefaultPerMessageBytes)
+            _payloadTrackers[id].RecordFrame(Math.Min(bytes, DomainPayloadLimitPolicy.DefaultPerMessageBytes));
+    }
+
+    /// <summary>
     /// Exposed for unit tests: await the fire-and-forget final flush started by the most recent
     /// <see cref="CloseSession"/> call. Lets tests observe the close-path flush deterministically
     /// instead of racing it with a fixed delay. Do NOT call from production code paths.
@@ -1248,6 +1325,30 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 // A grain failure (timeout, unavailable) is not a reason to evict — skip safely.
                 _logger.LogDebug(
                     "Sweep: grain check failed session={SessionId} errorType={ErrorType} — skipping",
+                    sessionId.Value, ex.GetType().Name);
+            }
+        }
+
+        foreach (var (sessionId, ended) in _ended.ToArray())
+        {
+            try
+            {
+                if (!ended.Confirmed)
+                {
+                    // Safe to repeat: a session that is already closed keeps its first reason.
+                    // GetAsync would not do here, a grain whose write failed also reports "not live".
+                    await _sessionGrainFactory(sessionId.Value).CloseAsync(ended.Reason)
+                        .WaitAsync(TimeSpan.FromSeconds(3));
+                    _ended[sessionId] = ended with { Confirmed = true };
+                }
+                // Kept for a while after the confirmation, for a registration that is still on its way.
+                if (DateTimeOffset.UtcNow - ended.At > TimeSpan.FromMilliseconds(SweepIntervalMs))
+                    _ended.TryRemove(sessionId, out _);
+            }
+            catch (Exception ex)
+            {
+                // Keep refusing the session here; the next sweep repeats the close.
+                _logger.LogDebug("Sweep: close not confirmed session={SessionId} errorType={ErrorType}",
                     sessionId.Value, ex.GetType().Name);
             }
         }

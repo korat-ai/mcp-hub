@@ -27,7 +27,7 @@ import { useDeleteServer } from '@/hooks/useDeleteServer';
 import { useReconnectServer } from '@/hooks/useReconnectServer';
 import { getIdValue } from '@/lib/api';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
-import { shortId } from '@/lib/format';
+import { repeatedLabels, shortId } from '@/lib/format';
 import { computeSkew, deriveServerAvailability } from '@/lib/presence';
 import { toastReceipt } from '@/lib/toast';
 
@@ -168,6 +168,10 @@ function ServerDetailPage() {
 
   const serverGrants = grants.isSuccess && !grants.isPaused
     ? grants.data.filter((g) => getIdValue(g.mcpServerId) === serverId) : [];
+  const sameNames = repeatedLabels(serverGrants.map((g) => {
+    const id = getIdValue(g.consumerId);
+    return { id, label: g.agentName ?? shortId(id) };
+  }));
   const serverSessions = sessions.isSuccess && !sessions.isPaused
     ? sessions.data.filter((s) => getIdValue(s.mcpServerId) === serverId) : [];
 
@@ -187,6 +191,7 @@ function ServerDetailPage() {
           enable={enable}
           deleteSrv={deleteSrv}
           reconnect={reconnect}
+          deletable={server.transport === 'http_cloud'}
           onDeleted={() => void navigate({ to: '/servers' })}
         />
       </div>
@@ -200,9 +205,10 @@ function ServerDetailPage() {
               // link to (there is none).
               <Badge
                 variant="outline"
+                className="h-auto shrink whitespace-normal"
                 title={t.cloudTerminatedHint}
               >
-{t.cloudTerminated}
+                {t.cloudTerminated}
               </Badge>
             ) : (
               <EntityLink
@@ -238,6 +244,7 @@ function ServerDetailPage() {
                   <EntityLink
                     name={g.agentName}
                     rawId={agentId}
+                    showId={g.agentName !== undefined && sameNames.has(g.agentName)}
                     to="/grants"
                     search={{ agent: agentId }}
                   />

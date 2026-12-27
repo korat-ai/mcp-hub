@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using Korat.Cli.Config;
 using Korat.Cli.Util;
 
 namespace Korat.Cli.Service;
@@ -31,6 +32,17 @@ internal sealed class ScheduledTaskController : IServiceController
     internal const string TaskName     = SchTasksCommand.TaskName;
     internal const string RunKeyValueName = RunKeyCommand.ValueName;
     internal const string RunKeyPath      = RunKeyCommand.KeyPath;
+
+    private static ServiceProcessFile ProcessFile =>
+        new(Path.Combine(KoratConfigPaths.BaseDir, "service.pid"));
+
+    /// <summary>Called by <c>korat service run</c>, so that a later command can stop it.</summary>
+    internal static void RecordCurrentProcess()
+    {
+        KoratConfigPaths.EnsureDirSecure(KoratConfigPaths.BaseDir);
+        using var current = Process.GetCurrentProcess();
+        ProcessFile.Write(current);
+    }
 
     // ── Install ───────────────────────────────────────────────────────────────
 
@@ -85,8 +97,6 @@ internal sealed class ScheduledTaskController : IServiceController
 
     public async Task UninstallAsync(CancellationToken ct = default)
     {
-        var exePath = Environment.ProcessPath; // may be null; best-effort stop only
-
         // 1. Stop any running instance (best-effort — errors are swallowed).
         await ShellHelper.RunAsync("schtasks.exe", $"/End /TN \"{TaskName}\"", ct);
 
@@ -115,9 +125,9 @@ internal sealed class ScheduledTaskController : IServiceController
         if (runKeyRemoved)
             Console.WriteLine($"Logon autostart registry entry removed.");
 
-        // 4. If the Run-key was present, best-effort kill any running korat service process.
-        if (runKeyRemoved && exePath is not null)
-            BestEffortStopServiceProcess(exePath);
+        // 4. If the Run-key was present, stop the publisher it started. No service manager does.
+        if (runKeyRemoved)
+            BestEffortStopServiceProcess();
 
         if (!taskRemoved && !runKeyRemoved)
             Console.WriteLine("Service was not installed (neither scheduled task nor registry entry found).");
@@ -240,18 +250,15 @@ internal sealed class ScheduledTaskController : IServiceController
     /// <summary>
     /// Stops the node service for the current session (best-effort).
     /// If the scheduled task exists, uses <c>schtasks /End</c>.
-    /// Otherwise tries to terminate the process matching the korat service run invocation.
+    /// Otherwise ends the process that <c>korat service run</c> recorded for itself.
     /// </summary>
     internal async Task StopAsync(CancellationToken ct = default)
     {
-        var exePath = Environment.ProcessPath;
-
         // Try schtasks /End first (covers the task-based case).
         await ShellHelper.RunAsync("schtasks.exe", $"/End /TN \"{TaskName}\"", ct);
 
         // Best-effort: also kill any detached service process in Run-key mode.
-        if (exePath is not null)
-            BestEffortStopServiceProcess(exePath);
+        BestEffortStopServiceProcess();
     }
 
     // ── Internal platform helpers (called from unit-testable pure helpers) ─────
@@ -317,30 +324,21 @@ internal sealed class ScheduledTaskController : IServiceController
         }
     }
 
-    [SupportedOSPlatform("windows")]
-    private static void BestEffortStopServiceProcess(string exePath)
+    private static void BestEffortStopServiceProcess()
     {
         try
         {
-            foreach (var proc in Process.GetProcesses())
-            {
-                try
-                {
-                    // Match by main module path and command-line containing "service run".
-                    if (proc.MainModule?.FileName?.Equals(exePath, StringComparison.OrdinalIgnoreCase) == true)
-                    {
-                        // Best-effort: try to kill. Ignore all errors.
-                        proc.Kill(entireProcessTree: false);
-                    }
-                }
-                catch { /* swallow per-process errors */ }
-                finally
-                {
-                    proc.Dispose();
-                }
-            }
+            if (ProcessFile.Stop())
+                Console.WriteLine("Publisher runtime stopped.");
+            else
+                Console.WriteLine(
+                    "Note: no running publisher runtime is on record. One that an older korat version started " +
+                    "keeps running until you sign out.");
         }
-        catch { /* swallow outer enumeration errors */ }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Note: could not stop the publisher runtime: {ex.Message}");
+        }
     }
 }
 

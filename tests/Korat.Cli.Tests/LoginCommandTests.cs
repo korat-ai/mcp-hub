@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Korat.Cli.Auth;
 using Korat.Cli.Commands;
+using Microsoft.AspNetCore.Http;
 
 namespace Korat.Cli.Tests;
 
@@ -234,49 +235,91 @@ public class LoginCommandTests
             Assert.Contains("user@example.com", output.ToString());
         });
 
-    [Fact]
-    public async Task LoginCommand_says_so_when_the_cloud_does_not_know_this_account_yet() =>
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task LoginCommand_fails_when_the_cloud_rejects_the_fresh_token(HttpStatusCode status) =>
         await WithTempDir(async tempDir =>
         {
-            // Пропуск настоящий, но хаб связывает учётную запись провайдера со своей только
-            // после входа в браузере. Промолчать здесь — отдать человеку пропуск, который
-            // будет отвечать 401 на каждую команду, и не сказать почему.
+            // Хаб отвечает 401 и когда не доверяет провайдеру, и когда не знает человека.
+            // Сохранить такой пропуск — значит затереть рабочий вход тем, который отвечает
+            // 401 на каждую команду.
+            var credStore = StoreIn(tempDir);
+            var previous = new CliCredentials("previous", "openid", DateTimeOffset.UtcNow.AddHours(1), "https://other.example.com");
+            await credStore.SaveAsync(previous);
+            var identities = new LocalIdentityStore(Path.Combine(tempDir, "config.json"));
+            var configured = identities.LoadOrCreate().CloudUrl;
             var output = new StringWriter();
 
-            await LoginCommand.ExecuteAsync(
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => LoginCommand.ExecuteAsync(
                 cloudUrl: CloudUrl,
                 noBrowser: true,
-                credentialStore: StoreIn(tempDir),
-                handlerOverride: ProviderAndCloud(me: new HttpResponseMessage(HttpStatusCode.Unauthorized)),
+                credentialStore: credStore,
+                handlerOverride: ProviderAndCloud(me: new HttpResponseMessage(status)),
                 outputWriter: output,
                 ct: default,
-                identityStore: new LocalIdentityStore(Path.Combine(tempDir, "config.json")),
-                issuerUrl: Issuer);
+                identityStore: identities,
+                issuerUrl: Issuer));
 
-            var printed = output.ToString();
-            Assert.Contains("does not recognize this account", printed);
-            Assert.Contains(CloudUrl, printed);
+            Assert.Contains($"{CloudUrl} does not accept this sign-in", error.Message);
+            Assert.Contains($"not configured to accept sign-ins from {Issuer}", error.Message);
+            Assert.Contains("Sso:Issuer", error.Message);
+            Assert.Contains($"{CloudUrl}/signin/korat", error.Message);
+            Assert.DoesNotContain("Authorized", output.ToString());
+            Assert.Equal(previous, await credStore.LoadAsync());
+            Assert.Equal(configured, identities.LoadOrCreate().CloudUrl);
         });
 
     [Fact]
-    public async Task LoginCommand_still_saves_credentials_when_the_cloud_rejects_them() =>
+    public async Task A_rejected_login_exits_with_1_and_leaves_no_credentials()
+    {
+        // Настоящий исполняемый файл: код возврата виден только снаружи процесса.
+        await using var hub = await FakeHub.StartAsync();
+        hub.Rest = context => context.Request.Path.Value switch
+        {
+            "/.well-known/openid-configuration" => context.Response.WriteAsJsonAsync(new
+            {
+                token_endpoint = hub.CloudUrl + "/token",
+                device_authorization_endpoint = hub.CloudUrl + "/device",
+            }),
+            "/device" => context.Response.WriteAsJsonAsync(new
+            {
+                device_code = "device", user_code = "code", verification_uri = hub.CloudUrl, interval = 0,
+            }),
+            "/token" => context.Response.WriteAsJsonAsync(new { access_token = "token", expires_in = 3600 }),
+            _ => Task.FromResult(context.Response.StatusCode = StatusCodes.Status401Unauthorized),
+        };
+        await using var home = new KoratHome();
+
+        var run = await home.RunAsync("login", "--cloud", hub.CloudUrl, "--issuer", hub.CloudUrl, "--no-browser");
+
+        Assert.True(run.ExitCode == 1, run.ToString());
+        Assert.Contains("Sso:Issuer", run.Error);
+        Assert.DoesNotContain("Authorized", run.Output);
+        Assert.False(new CredentialStore(home.KoratDirectory).Exists);
+    }
+
+    [Fact]
+    public async Task LoginCommand_saves_credentials_when_the_cloud_cannot_be_reached() =>
         await WithTempDir(async tempDir =>
         {
-            // Пропуск выдал провайдер, и он действителен независимо от того, признал ли
-            // его хаб. Выбросить его из-за 401 значило бы заставить проходить вход заново
-            // после того, как человек свяжет учётные записи.
             var credStore = StoreIn(tempDir);
+            var output = new StringWriter();
+            var reachable = new HttpMessageInvoker(ProviderAndCloud());
 
             await LoginCommand.ExecuteAsync(
                 cloudUrl: CloudUrl,
                 noBrowser: true,
                 credentialStore: credStore,
-                handlerOverride: ProviderAndCloud(me: new HttpResponseMessage(HttpStatusCode.Unauthorized)),
-                outputWriter: new StringWriter(),
+                handlerOverride: new CallbackHandler(request => request.RequestUri!.ToString().StartsWith(CloudUrl)
+                    ? throw new HttpRequestException("stub offline")
+                    : reachable.SendAsync(request, default).GetAwaiter().GetResult()),
+                outputWriter: output,
                 ct: default,
                 identityStore: new LocalIdentityStore(Path.Combine(tempDir, "config.json")),
                 issuerUrl: Issuer);
 
+            Assert.Contains("Authorized.", output.ToString());
             Assert.NotNull(await credStore.LoadAsync());
         });
 

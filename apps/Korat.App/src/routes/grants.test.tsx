@@ -38,6 +38,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mockGrantsList = vi.fn();
 const mockGrantsRevoke = vi.fn();
+const mockSpaceGet = vi.fn();
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -45,6 +46,7 @@ vi.mock('@/lib/api', () => ({
       list: (...args: unknown[]) => mockGrantsList(...args),
       revoke: (...args: unknown[]) => mockGrantsRevoke(...args),
     },
+    space: { get: (...args: unknown[]) => mockSpaceGet(...args) },
     auth: { me: vi.fn() },
     cli: { tokens: { list: vi.fn() } },
   },
@@ -160,6 +162,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockGrantsList.mockResolvedValue([GRANT_1, GRANT_2]);
   mockGrantsRevoke.mockResolvedValue(undefined);
+  mockSpaceGet.mockResolvedValue({ mcpServers: [] });
 });
 
 // ---------------------------------------------------------------------------
@@ -282,6 +285,21 @@ describe('GrantsPage — agent cell self-filters /grants?agent=', () => {
   });
 });
 
+describe('GrantsPage — clients that share a name', () => {
+  it('prints the id beside each of them, and in the revoke question', async () => {
+    mockGrantsList.mockResolvedValue([
+      GRANT_1, { ...GRANT_2, agentName: 'Claude Agent' }, { ...GRANT_NO_NAMES, agentName: 'Planner' },
+    ]);
+    renderPage();
+    const rows = (await screen.findAllByRole('link', { name: 'Claude Agent' })).map(link => link.closest('tr')!);
+    expect(rows[0]).toHaveTextContent('agent-aaa');
+    expect(rows[1]).toHaveTextContent('agent-bbb');
+    expect(screen.getByRole('link', { name: 'Planner' }).closest('tr')).not.toHaveTextContent('agent-ccc');
+    fireEvent.click(within(rows[1]!).getByRole('button', { name: /revoke/i }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Claude Agent (agent-bbb)');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Outgoing links: server cell → the server's own detail page /servers/$serverId
 // ---------------------------------------------------------------------------
@@ -342,6 +360,13 @@ describe('GrantsPage — filtered empty state', () => {
       expect(screen.getByTestId('active-filter-chip')).toBeInTheDocument();
     });
     expect(screen.getByText(/no consumer has access to .* yet\./i)).toBeInTheDocument();
+  });
+
+  it('names a server that has no permission yet', async () => {
+    mockSpaceGet.mockResolvedValue({ mcpServers: [{ id: { value: 'srv-zzz' }, displayName: 'Team notes' }] });
+    renderPage('/grants?server=srv-zzz');
+    expect(await screen.findByText(/no consumer has access to Team notes yet\./i)).toBeInTheDocument();
+    expect(screen.getByTestId('active-filter-chip')).toHaveTextContent('Team notes');
   });
 
   it('scopes the hint copy to the agent filter (-3 parity)', async () => {

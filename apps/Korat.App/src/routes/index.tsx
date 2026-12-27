@@ -15,11 +15,13 @@ import { useGrants } from '@/hooks/useGrants';
 import { useSessions } from '@/hooks/useSessions';
 import { useApproveRequest } from '@/hooks/useApproveRequest';
 import { useDenyRequest } from '@/hooks/useDenyRequest';
+import { usePendingRequests } from '@/hooks/usePendingRequests';
+import { useReviewedRequest } from '@/hooks/useReviewedRequest';
 import { getIdValue } from '@/lib/api';
-import { isOpenSession, shortId } from '@/lib/format';
+import { repeatedLabels, isOpenSession, shortId } from '@/lib/format';
 import { computeSkew, deriveServerAvailability, isNodeOnline, type ServerAvailability } from '@/lib/presence';
 import { relativeFromNow } from '@/lib/time';
-import type { AccessRequestSummaryDto } from '@/types/api';
+import type { AccessRequestSummaryDto, PendingAccessRequestDto } from '@/types/api';
 import '@/styles/overview.css';
 
 export const Route = createFileRoute('/')({
@@ -67,23 +69,13 @@ function statValue<TData>(
   return query.data === undefined ? '—' : render(query.data);
 }
 
-/** Find identical display labels that refer to different identities. IDs are shown only
- * where the current overview data reveals an ambiguity. */
-function repeatedLabels(entries: { label: string; id: string }[]): Set<string> {
-  const first = new Map<string, string>();
-  const repeated = new Set<string>();
-  for (const { label, id } of entries) {
-    const other = first.get(label);
-    if (other !== undefined && other !== id) repeated.add(label);
-    else first.set(label, id);
-  }
-  return repeated;
-}
-
 /** A mutation observer for each request keeps independent rows actionable even when responses
  * arrive out of order. Until the Space query refreshes, a successful row shows its receipt. */
-function PendingRequest({ request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
+function PendingRequest({ request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId, current, currentFailed }: {
   request: AccessRequestSummaryDto;
+  /** The request with the definition of its server; absent until it has been read. */
+  current?: PendingAccessRequestDto;
+  currentFailed: boolean;
   nowMs: number;
   focused: boolean;
   spaceName: string;
@@ -94,6 +86,7 @@ function PendingRequest({ request, nowMs, focused, spaceName, availability, show
 }) {
   const approve = useApproveRequest();
   const deny = useDenyRequest();
+  const { shown, changed, review } = useReviewedRequest(current, approve);
   const requestId = getIdValue(request.id);
   const agentId = getIdValue(request.consumerId);
   const serverId = getIdValue(request.mcpServerId);
@@ -109,12 +102,15 @@ function PendingRequest({ request, nowMs, focused, spaceName, availability, show
     <AccessRequestCard request={request} nowMs={nowMs} focused={focused}
       spaceName={spaceName} serverAvailability={availability}
       showClientId={showClientId} showServerId={showServerId} showRequestId={showRequestId}
-      onApprove={() => { deny.reset(); approve.mutate(args); }}
+      onApprove={() => { deny.reset(); approve.mutate({ ...args, definitionDigest: shown?.definition?.digest }); }}
+      definition={shown?.definition}
+      definitionState={currentFailed ? 'failed' : current ? 'ready' : 'loading'}
+      onReview={changed && !approve.isPending ? review : undefined}
       onDeny={() => { approve.reset(); deny.mutate(args); }}
       approvePending={approve.isPending}
       denyPending={deny.isPending}
       outcome={approve.isSuccess ? 'approved' : deny.isSuccess ? 'denied' : undefined}
-      failure={approve.isError ? 'approve' : deny.isError ? 'deny' : undefined}
+      failure={approve.isError && !changed ? 'approve' : deny.isError ? 'deny' : undefined}
     />
   );
 }
@@ -127,6 +123,8 @@ export function Overview() {
   const nowMs = useNow(8_000);
   const grants = useGrants();
   const sessions = useSessions();
+  const pendingDetails = usePendingRequests(
+    (space.data?.pendingAccessRequests ?? []).map(request => getIdValue(request.id)));
 
   // Skew is stable between fetches — derive once per serverTime change.
   const skewMs = useMemo(() => computeSkew(space.data?.serverTime), [space.data?.serverTime]);
@@ -267,6 +265,8 @@ export function Overview() {
             <PendingRequest
               key={`${getIdValue(s.id)}:${getIdValue(request.id)}`}
               request={request}
+              current={pendingDetails.data?.find(row => getIdValue(row.id) === getIdValue(request.id))}
+              currentFailed={pendingDetails.isError}
               nowMs={nowMs}
               focused={pending.length === 1}
               spaceName={s.displayName}

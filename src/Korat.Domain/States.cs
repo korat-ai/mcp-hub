@@ -152,5 +152,11 @@ public enum KoratErrorCode
     /// session-open only — NOT at access-request time, mirroring ServerDisabled's admission gate
     /// in NodeGatewayService.HandleRequestSessionAsync.
     /// </summary>
-    ServerNeedsReauth
+    ServerNeedsReauth,
+
+    /// <summary>
+    /// The owner approved a definition that is no longer the server's current one: it changed
+    /// between showing the approval screen and the click. Nothing is approved.
+    /// </summary>
+    DefinitionChanged
 }

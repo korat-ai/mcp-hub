@@ -51,6 +51,18 @@ public class ResolveClientIpTests
         Assert.Equal("10.0.0.2", result);
     }
 
+    [Theory]
+    [InlineData("2001:db8:1:2::1", "2001:db8:1:2:ffff:ffff:ffff:ffff", true)] // one subscriber's /64
+    [InlineData("2001:db8:1:2::1", "2001:db8:1:3::1", false)]
+    [InlineData("::ffff:203.0.113.7", "203.0.113.7", true)]                   // dual-stack socket
+    [InlineData("203.0.113.7", "203.0.113.8", false)]
+    public void OneClient_HasOneKey(string first, string second, bool same)
+    {
+        var a = RateLimiterRegistration.ResolveClientIp(BuildContext(null, first), trustForwardedIp: false);
+        var b = RateLimiterRegistration.ResolveClientIp(BuildContext(null, second), trustForwardedIp: false);
+        Assert.Equal(same, a == b);
+    }
+
     [Fact]
     public void FlagOff_NoRemoteIp_ReturnsAnon()
     {

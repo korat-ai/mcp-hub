@@ -102,6 +102,24 @@ export interface DefinitionChangeDto {
   currentArguments?: string | null;
 }
 
+/**
+ * The server definition a decision on a pending request applies to. `digest` goes back with the
+ * approval, so a server that changed in the meantime is refused instead of approved unseen.
+ */
+export interface ServerDefinitionDto {
+  digest: string;
+  transport: string;
+  /** Where the server is reached; null for a server published by a runtime. */
+  remoteUrl: string | null;
+}
+
+/** One row of GET /api/access-requests; the rest of the row repeats AccessRequestSummaryDto. */
+export interface PendingAccessRequestDto {
+  id: IdValue;
+  /** Absent on older servers and when the server no longer exists. */
+  definition?: ServerDefinitionDto | null;
+}
+
 export interface AccessRequestSummaryDto {
   /** The Space overview signals a change without exposing launch arguments. */
   hasDefinitionChange?: boolean;
@@ -157,6 +175,8 @@ export interface SpaceDto {
 export interface AccessRequestDto {
   /** Returned only for a pending request whose server definition changed. */
   definitionChange?: DefinitionChangeDto | null;
+  /** Returned only while the request is pending; absent on older servers. */
+  definition?: ServerDefinitionDto | null;
   id: string;
   status: AccessRequestStatus;
   consumerId: string;

@@ -34,7 +34,7 @@ public sealed class FreshBearerHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        if (request.RequestUri is not { IsAbsoluteUri: true } target || !SameOrigin(_boundCloud, target))
+        if (request.RequestUri is not { IsAbsoluteUri: true } target || !CloudOrigin.Same(_boundCloud, target))
         {
             throw new InvalidOperationException(
                 "The authenticated HTTP client cannot send requests outside its credential's cloud origin.");
@@ -62,36 +62,17 @@ public sealed class FreshBearerHandler : DelegatingHandler
     }
 
     private bool IsCompatible(CliCredentials candidate) =>
-        TryParseCloudUri(candidate.CloudUrl, out var candidateCloud) &&
-        SameOrigin(_boundCloud, candidateCloud) &&
+        CloudOrigin.TryParse(candidate.CloudUrl, out var candidateCloud) &&
+        CloudOrigin.Same(_boundCloud, candidateCloud) &&
         SameIssuer(_fallback.Issuer, candidate.Issuer);
 
     private static Uri ParseCloudUri(string value, string paramName)
     {
-        if (TryParseCloudUri(value, out var uri))
+        if (CloudOrigin.TryParse(value, out var uri))
             return uri;
 
         throw new ArgumentException("CloudUrl must be an absolute HTTP or HTTPS URI.", paramName);
     }
-
-    private static bool TryParseCloudUri(string value, out Uri uri)
-    {
-        if (Uri.TryCreate(value, UriKind.Absolute, out var parsed) &&
-            (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps) &&
-            !string.IsNullOrEmpty(parsed.Host))
-        {
-            uri = parsed;
-            return true;
-        }
-
-        uri = null!;
-        return false;
-    }
-
-    private static bool SameOrigin(Uri left, Uri right) =>
-        string.Equals(left.Scheme, right.Scheme, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(left.IdnHost, right.IdnHost, StringComparison.OrdinalIgnoreCase) &&
-        left.Port == right.Port;
 
     private static bool SameIssuer(string? left, string? right)
     {
@@ -104,7 +85,7 @@ public sealed class FreshBearerHandler : DelegatingHandler
             return string.Equals(left.TrimEnd('/'), right.TrimEnd('/'), StringComparison.Ordinal);
         }
 
-        return SameOrigin(leftUri, rightUri) &&
+        return CloudOrigin.Same(leftUri, rightUri) &&
                string.Equals(
                    leftUri.AbsolutePath.TrimEnd('/'),
                    rightUri.AbsolutePath.TrimEnd('/'),

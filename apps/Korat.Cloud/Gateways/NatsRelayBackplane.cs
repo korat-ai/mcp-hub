@@ -28,15 +28,37 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning("NATS publish failed targetNode={NodeId} errorType={ErrorType}", target.Value, ex.GetType().Name);
+            logger.LogWarning("NATS publish failed targetNode={NodeId} bytes={Bytes} brokerLimit={BrokerLimit} errorType={ErrorType}",
+                target.Value, message.CalculateSize(), nats.ServerInfo?.MaxPayload, ex.GetType().Name);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns once the server knows the subscription. SubscribeCoreAsync only sends the SUB; the
+    /// server answers commands of a connection in order, so the reply to a PING sent after it
+    /// confirms it. Core NATS silently drops a frame published to a subject nobody listens to, and
+    /// a peer may publish as soon as the node or connection is registered.
+    /// </summary>
+    private async Task<INatsSub<byte[]>> SubscribeConfirmedAsync(string subject, CancellationToken ct)
+    {
+        var sub = await nats.SubscribeCoreAsync<byte[]>(subject, cancellationToken: ct);
+        try
+        {
+            await nats.PingAsync(ct);
+            return sub;
+        }
+        catch
+        {
+            await sub.DisposeAsync();
+            throw;
         }
     }
 
     async Task<IAsyncDisposable> IMemberBackplane.SubscribeMemberAsync(NodeId publisher,
         Func<MemberForward, CancellationToken, Task> receive, CancellationToken ct)
     {
-        var sub = await nats.SubscribeCoreAsync<byte[]>(NatsSubjects.MemberFrame(publisher), cancellationToken: ct);
+        var sub = await SubscribeConfirmedAsync(NatsSubjects.MemberFrame(publisher), ct);
         var subscription = new NodeSubscription(sub, publisher.Value,
             (message, token) => message.MemberForward is { } work ? receive(work, token) : Task.CompletedTask, logger);
         subscription.Start();
@@ -48,11 +70,7 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
         Func<GatewayToNodeMessage, CancellationToken, Task> onMessage,
         CancellationToken cancellationToken)
     {
-        // Establish the subscription synchronously (SubscribeCoreAsync returns only after the
-        // SUB is registered on the server) BEFORE returning — so a peer publishing immediately
-        // after the node registers does not race ahead of the subscription. Core NATS is
-        // at-most-once: a frame published to a not-yet-established subject is silently dropped.
-        var sub = await nats.SubscribeCoreAsync<byte[]>(NatsSubjects.Frame(nodeId), cancellationToken: cancellationToken);
+        var sub = await SubscribeConfirmedAsync(NatsSubjects.Frame(nodeId), cancellationToken);
         var subscription = new NodeSubscription(sub, nodeId.Value, onMessage, logger);
         subscription.Start();
         return subscription;
@@ -71,7 +89,8 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning("NATS publish failed targetConn={ConnectionId} errorType={ErrorType}", target.Value, ex.GetType().Name);
+            logger.LogWarning("NATS publish failed targetConn={ConnectionId} bytes={Bytes} brokerLimit={BrokerLimit} errorType={ErrorType}",
+                target.Value, message.CalculateSize(), nats.ServerInfo?.MaxPayload, ex.GetType().Name);
             return false;
         }
     }
@@ -81,9 +100,7 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
         Func<GatewayToNodeMessage, CancellationToken, Task> onMessage,
         CancellationToken cancellationToken)
     {
-        // Same at-most-once guarantee as SubscribeNodeAsync: SUB is registered on the server
-        // before returning, so the inbox is live before the first RequestSession (LOCKED #6).
-        var sub = await nats.SubscribeCoreAsync<byte[]>(NatsSubjects.Conn(connectionId), cancellationToken: cancellationToken);
+        var sub = await SubscribeConfirmedAsync(NatsSubjects.Conn(connectionId), cancellationToken);
         var subscription = new NodeSubscription(sub, connectionId.Value, onMessage, logger);
         subscription.Start();
         return subscription;

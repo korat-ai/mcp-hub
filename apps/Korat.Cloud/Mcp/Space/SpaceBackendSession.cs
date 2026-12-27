@@ -217,17 +217,17 @@ internal sealed class SpaceBackendSession
         {
             var chars = new char[Encoding.UTF8.GetMaxCharCount(bytes.Length)];
             var count = _decoder.GetChars(bytes, 0, bytes.Length, chars, 0, flush: false);
-            _buffer.Append(chars, 0, count);
-            var text = _buffer.ToString();
-            int start = 0;
+            // Look for line ends only in what just arrived: a large message comes in many frames,
+            // and scanning the whole buffer for each of them costs the square of its size.
+            var rest = chars.AsSpan(0, count);
             int nl;
-            while ((nl = text.IndexOf('\n', start)) >= 0)
+            while ((nl = rest.IndexOf('\n')) >= 0)
             {
-                lines.Add(text.Substring(start, nl - start));
-                start = nl + 1;
+                lines.Add(_buffer.Append(rest[..nl]).ToString());
+                _buffer.Clear();
+                rest = rest[(nl + 1)..];
             }
-            _buffer.Clear();
-            if (start < text.Length) _buffer.Append(text, start, text.Length - start);
+            _buffer.Append(rest);
         }
 
         foreach (var raw in lines)

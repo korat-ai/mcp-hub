@@ -185,10 +185,8 @@ public sealed class DeviceFlowClient
 
             if (tokenResult.Success)
             {
-                var creds = ReadTokenResponse(tokenResult.Payload, cloudUrl, previousRefreshToken: null);
-                await _output.WriteLineAsync("  Authorized.");
-                await _output.WriteLineAsync();
-                return creds;
+                // «Authorized.» печатает команда: провайдер согласен, но решает хаб.
+                return ReadTokenResponse(tokenResult.Payload, cloudUrl, previousRefreshToken: null);
             }
 
             // RFC 8628 §3.5. Четыре исхода, и человеку про них надо сказать разное:
@@ -247,8 +245,10 @@ public sealed class DeviceFlowClient
         {
             endpoints = await DiscoverAsync(ct);
         }
-        catch
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
+            // Срок HttpClient тоже приходит как отмена. Отменил ли обновление вызывающий,
+            // видно только по его токену.
             return null;
         }
 
@@ -265,7 +265,7 @@ public sealed class DeviceFlowClient
                 },
                 ct);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
             return null;
         }
