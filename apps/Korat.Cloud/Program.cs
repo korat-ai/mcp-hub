@@ -305,6 +305,7 @@ if (!builder.Environment.IsDevelopment() && !isTesting
 // session cookies minted on one instance are valid on any other instance — the app name
 // is mixed into the key-derivation function, so mismatched names silently break cookies.
 var dpKeyPath = builder.Configuration["Korat:DataProtectionKeyPath"];
+string? firstKeysIn = null;
 // 032 C7 (#57 Leg 3 item 4): OPTIONAL key-ring protection certificate. Inert until the
 // KORAT__DATAPROTECTION__CERTPFXBASE64 secret is set (post-rollout, #55-KEK-style activation).
 // When present, NEW ring keys are written cert-encrypted → a DB dump alone can no longer forge
@@ -327,12 +328,20 @@ if (clustered)
 else if (!string.IsNullOrWhiteSpace(dpKeyPath))
 {
     // Single-instance / local path: persist to the mounted /data volume (Fly) or a local dir.
-    Directory.CreateDirectory(dpKeyPath);
+    if (!migrateOnly) firstKeysIn = Korat.Cloud.Security.KeyFiles.CheckFolder(dpKeyPath) ? null : dpKeyPath;
     var dpBuilder = builder.Services.AddDataProtection()
         .PersistKeysToFileSystem(new DirectoryInfo(dpKeyPath))
         .SetApplicationName("Korat.Cloud");
     if (dpProtectionCert is not null)
         dpBuilder.ProtectKeysWithCertificate(dpProtectionCert);
+}
+else if (!builder.Environment.IsDevelopment() && !isTesting && !migrateOnly)
+{
+    // The default is a folder in the home directory, which a container loses when it is replaced.
+    throw new InvalidOperationException(
+        "The Hub has no place to keep its Data Protection keys, and new keys at every start would sign everybody out. " +
+        "Set 'Korat:DataProtectionKeyPath' (Korat__DataProtectionKeyPath) to a folder on a persistent volume, or " +
+        "KORAT_ADVERTISED_IP to keep them in PostgreSQL. See docs/operations/hub-image.md.");
 }
 
 // Serialize all enums as their string names across every HTTP endpoint so the
@@ -698,6 +707,11 @@ if (!builder.Environment.IsDevelopment() && !isTesting
 }
 
 var app = builder.Build();
+
+if (firstKeysIn is not null && !builder.Environment.IsDevelopment() && !isTesting)
+    app.Logger.LogWarning(
+        "There are no Data Protection keys in {Folder} yet, so the Hub creates them. If it has run before, its volume is not mounted there.",
+        firstKeysIn);
 
 // Половина настройки SSO должна ронять ВЫКЛАДКУ, а не каждый запрос. Проверка живёт в
 // конструкторе валидатора, но он singleton и на старте никем не резолвится: приложение
