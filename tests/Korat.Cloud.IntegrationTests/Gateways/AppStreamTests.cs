@@ -83,6 +83,33 @@ public sealed class AppStreamTests(KoratIntegrationFixture fixture) : IClassFixt
     }
 
     [Fact]
+    public async Task AskingAgainAboutADeniedRequest_IsRefused_AndMakesNoNewOne()
+    {
+        var user = await SeedAsync();
+        var publisherNode = NodeId.New().Value;
+        using var publisher = await ConnectAsync(await fixture.IssueCliTokenAsync(user.UserId), "publisher", publisherNode);
+        await SyncAsync(publisher, publisherNode, "files");
+        var (token, _) = await SpaceMcpOAuthTestAccess.IssueAsync(fixture, user.UserId, user.SpaceId, sharedAddress: true);
+        using var app = await ConnectAsync(token, "agent");
+        using var owner = await fixture.CreateAuthenticatedClientAsync(user.UserId);
+
+        var waitingFor = (await RequestAsync(app, "files")).AccessPending.AccessRequestId;
+        // While the owner has not decided, it stays the same request.
+        Assert.Equal(waitingFor, (await RequestAsync(app, "files", waitingFor)).AccessPending.AccessRequestId);
+        (await owner.PostAsync($"/api/access-requests/{waitingFor}/deny", null)).EnsureSuccessStatusCode();
+
+        Assert.Equal(Payload.AccessDenied, (await RequestAsync(app, "files", waitingFor)).PayloadCase);
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            Assert.Equal(waitingFor, (await db.AccessRequests.SingleAsync(r => r.SpaceId == user.SpaceId)).Id);
+        }
+
+        // The id of a request that is not its own changes nothing.
+        Assert.Equal(Payload.AccessPending, (await RequestAsync(app, "files", "unknown")).PayloadCase);
+    }
+
+    [Fact]
     public async Task ATokenForAnotherAddress_IsRefused()
     {
         var user = await SeedAsync();
@@ -186,11 +213,15 @@ public sealed class AppStreamTests(KoratIntegrationFixture fixture) : IClassFixt
         Assert.Equal(server, (await ReadAsync(publisher)).PublishMcpServerAck.DisplayName);
     }
 
-    private static async Task<GatewayToNodeMessage> RequestAsync(Call app, string server)
+    private static async Task<GatewayToNodeMessage> RequestAsync(Call app, string server, string waitingFor = "")
     {
         await app.RequestStream.WriteAsync(new()
         {
-            RequestSession = new() { RequestId = Guid.NewGuid().ToString("N"), AgentClientId = "somebody-else", ServerName = server }
+            RequestSession = new()
+            {
+                RequestId = Guid.NewGuid().ToString("N"), AgentClientId = "somebody-else",
+                ServerName = server, AccessRequestId = waitingFor,
+            }
         });
         return await ReadAsync(app);
     }

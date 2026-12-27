@@ -1255,6 +1255,15 @@ public sealed class NodeGatewayService(
             mcpServerId = named.Id;
         }
 
+        if (conn.App is { } waiting && !string.IsNullOrEmpty(request.AccessRequestId)
+            && await repository.GetAccessRequestAsync(new AccessRequestId(request.AccessRequestId), cancellationToken)
+                is { Status: AccessRequestStatus.Denied } decided
+            && decided.ConsumerId == waiting.ConsumerId && decided.McpServerId == mcpServerId)
+        {
+            await DenyAsync(responseStream, KoratError.Message(KoratErrorCode.AccessDenied), request.RequestId, cancellationToken);
+            return;
+        }
+
         var principal = conn.App is { } app
             ? new ConsumerPrincipal(
                 app.ConsumerId,

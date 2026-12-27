@@ -239,6 +239,9 @@ message RequestSession {
   string mcp_server_id = 3;
   // The name of the server in the Space of this stream. Used when mcp_server_id is empty.
   string server_name = 4;
+  // From an earlier AccessPending, by an app that asks again while it waits for the owner. When
+  // the owner has denied that request, the answer is AccessDenied and not another request.
+  string access_request_id = 5;
 }
 
 message AccessPending {
