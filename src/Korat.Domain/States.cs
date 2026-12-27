@@ -158,5 +158,11 @@ public enum KoratErrorCode
     /// The owner approved a definition that is no longer the server's current one: it changed
     /// between showing the approval screen and the click. Nothing is approved.
     /// </summary>
-    DefinitionChanged
+    DefinitionChanged,
+
+    /// <summary>
+    /// The server accepts only end-to-end encrypted sessions, and this way of connecting ends in
+    /// the hub.
+    /// </summary>
+    EncryptionRequired
 }

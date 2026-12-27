@@ -4,18 +4,19 @@ namespace Korat.Cli.Mcp;
 
 /// <summary>Immutable local launch snapshot. Member identities are never taken from the wire.</summary>
 internal sealed record McpServerSpec(string DisplayName, string LaunchCommand, string LaunchArguments,
-    string? MemberProfileId = null, string? MemberServerId = null)
+    string? MemberProfileId = null, string? MemberServerId = null, bool EncryptedOnly = false)
 {
     internal static McpServerSpec FromLocal(LocalMcpServer server) =>
         new(server.DisplayName, server.LaunchCommand, server.LaunchArguments,
-            server.MemberProfileId, server.MemberServerId);
+            server.MemberProfileId, server.MemberServerId, server.EncryptedOnly);
 
     internal static bool IsId(string? value) =>
         Guid.TryParseExact(value, "N", out var id) && id != Guid.Empty && value == id.ToString("N");
 
     internal bool IsProvisioned(IReadOnlyList<LocalMcpServer> servers)
     {
-        if (!IsId(MemberProfileId) || !IsId(MemberServerId) || string.IsNullOrWhiteSpace(DisplayName) ||
+        // Employee sessions reach the runtime through the hub in plaintext.
+        if (EncryptedOnly || !IsId(MemberProfileId) || !IsId(MemberServerId) || string.IsNullOrWhiteSpace(DisplayName) ||
             string.IsNullOrWhiteSpace(LaunchCommand) || LaunchCommand.Trim() != LaunchCommand ||
             LaunchArguments is null || !IsLiteral(LaunchCommand) || !IsLiteral(LaunchArguments) ||
             (OperatingSystem.IsWindows() && !LaunchCommand.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))

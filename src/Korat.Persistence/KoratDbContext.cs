@@ -138,6 +138,8 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
             e.Property(x => x.IsAsserted)
                 .IsRequired()
                 .HasDefaultValue(true);
+            // The default lets an instance from before this column keep writing during a rollout.
+            e.Property(x => x.EncryptedOnly).HasDefaultValue(false);
             // Increment 1 (http_cloud) additive nullable columns — mirrors
             // InferencePointRecord's Provider/BaseUrl/AuthHeaderName/EncryptedSecret block exactly.
             e.Property(x => x.RemoteUrl).HasMaxLength(2048);
@@ -217,6 +219,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
             e.HasKey(x => x.Id);
             e.Property(x => x.Id).HasMaxLength(64);
             e.Property(x => x.AgentConnectionId).HasMaxLength(64);
+            e.Property(x => x.Encrypted).HasDefaultValue(false);
             e.HasIndex(x => new { x.GrantId, x.Id }).IsCreatedConcurrently();
             // Store Status as a string (varchar 32) for consistency with AccessRequestRecord and so
             // that any future filtered index predicate on this column uses a string literal (not int).
@@ -509,6 +512,8 @@ public sealed class McpServerRecord
     public string? PreviousLaunchArguments { get; set; }
     /// <summary>Р27: when the definition last changed.</summary>
     public DateTimeOffset? DefinitionChangedAt { get; set; }
+    /// <summary>The publisher runtime refuses sessions without end-to-end encryption.</summary>
+    public bool EncryptedOnly { get; set; }
     public string? SecretHint { get; set; }
     /// <summary>
     /// Envelope-encrypted static secret ciphertext. Deliberately EF-only — NEVER in the domain
@@ -610,6 +615,8 @@ public sealed class SessionRecord
     /// <summary>Суммарные байты server → agent.</summary>
     public long BytesServerToClient { get; set; }
     public bool LargeTransferWarning { get; set; }
+    /// <summary>The publisher accepted end-to-end encryption for this session.</summary>
+    public bool Encrypted { get; set; }
 
     /// <summary>022/Step-A: per-stream ConnectionId of the agent bridge that opened this
     /// session. Persisted so any silo can address the agent stream for cross-silo teardown

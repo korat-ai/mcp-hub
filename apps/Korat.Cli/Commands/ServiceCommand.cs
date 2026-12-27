@@ -252,6 +252,9 @@ public static class ServiceCommand
             return;
         }
 
+        if (UpCommand.LoadPublisherKey("[service] ") is not { } publisherKey) return;
+        using var publisherKeyLifetime = publisherKey;
+
         // ── Cancellation (SIGINT/SIGTERM) ────────────────────────────────────
         using var cts = new CancellationTokenSource();
         using var signals = new ShutdownSignals(cts);
@@ -349,7 +352,8 @@ public static class ServiceCommand
                     await using var bridge = new SessionBridge(connection, emptyMap,
                         readServers: connection.MemberDispatchEnabled
                             ? () => identityStore.ReadPublisherServers(identity)
-                            : null);
+                            : null,
+                        identity: publisherKey);
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
                     // ── Config watcher (phase 2: live reconcile) ──────────────────────

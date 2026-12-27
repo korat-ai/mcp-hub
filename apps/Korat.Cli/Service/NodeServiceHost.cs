@@ -166,7 +166,7 @@ internal sealed class NodeServiceHost
             {
                 var args = McpAddCommand.TokenizeArgs(server.LaunchArguments);
                 requestId = await _connection.SendPublishMcpServerAsync(
-                    _nodeId, server.DisplayName, server.LaunchCommand, args, cancellationToken);
+                    _nodeId, server.DisplayName, server.LaunchCommand, args, server.EncryptedOnly, cancellationToken);
             }
             pendingAcks[requestId] = server;
 
@@ -286,6 +286,7 @@ internal sealed class NodeServiceHost
             {
                 DisplayName = s.DisplayName,
                 Command = s.LaunchCommand,
+                EncryptedOnly = s.EncryptedOnly,
                 // Transport field not stored locally (CLI publish never set it either); leave empty.
             };
             desc.Args.AddRange(McpAddCommand.TokenizeArgs(s.LaunchArguments));
@@ -359,8 +360,8 @@ internal sealed class NodeServiceHost
 
     /// <summary>
     /// Computes the diff between <paramref name="newServers"/> and the currently-published
-    /// set. Publishes added servers and servers whose launch command changed (waits for their
-    /// acks), unpublishes removed servers, and updates the bridge routing map.
+    /// set. Publishes added servers and servers whose launch command or encryption requirement
+    /// changed (waits for their acks), unpublishes removed servers, and updates the bridge routing map.
     ///
     /// Also reconciles inference points: newly-added points in <paramref name="newPoints"/>
     /// that are not yet published are sent via <see cref="PublishAllInferencePointsAsync"/>.
@@ -368,7 +369,7 @@ internal sealed class NodeServiceHost
     /// <c>korat agent add</c> (which writes config.json) causes the running daemon to publish
     /// the new inference point without requiring a full restart.
     ///
-    /// Unchanged servers (same display_name and launch command, already published) are left
+    /// Unchanged servers (same display_name, launch command and encryption, already published) are left
     /// alone — their sessions remain live.
     ///
     /// Returns any Frame/CloseSession messages that arrived while waiting for publish acks
@@ -389,6 +390,18 @@ internal sealed class NodeServiceHost
         foreach (var (id, spec) in _routingMap)
             if (spec.MemberProfileId is not null && !spec.IsProvisioned(newServers))
                 _routingMap[id] = spec with { MemberProfileId = null, MemberServerId = null };
+
+        // Whether a server refuses plaintext is decided on this computer. It applies now, also when
+        // the hub never answers. The hub is told below, so that it offers the server accordingly.
+        var encryptionChanged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, spec) in _routingMap)
+        {
+            var server = newServers.FirstOrDefault(s =>
+                string.Equals(s.DisplayName, spec.DisplayName, StringComparison.OrdinalIgnoreCase));
+            if (server is null || server.EncryptedOnly == spec.EncryptedOnly) continue;
+            _routingMap[id] = spec with { EncryptedOnly = server.EncryptedOnly };
+            encryptionChanged.Add(spec.DisplayName);
+        }
         _bridge.UpdateRoutingMap(_routingMap);
 
         // ── Unpublish removed servers ────────────────────────────────────────────
@@ -411,7 +424,8 @@ internal sealed class NodeServiceHost
         // command stays in the routing map until the ack, so a denial leaves the server as it was
         // and the next config change tries again.
         var toAdd = newServers
-            .Where(s => !_publishedByName.TryGetValue(s.DisplayName, out var id) ||
+            .Where(s => encryptionChanged.Contains(s.DisplayName) ||
+                !_publishedByName.TryGetValue(s.DisplayName, out var id) ||
                 (_routingMap.TryGetValue(id, out var running) &&
                  (running.LaunchCommand != s.LaunchCommand || running.LaunchArguments != s.LaunchArguments)))
             .ToList();

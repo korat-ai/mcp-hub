@@ -45,32 +45,35 @@ public sealed class ConnectConsumerModeDisabledTests
         Assert.False(ConnectCommand.IsConsumerMode(bridge: false, space: false, send: null, waitResponse: false));
     }
 
-    // The next two start the real executable: the exit code and the help text are the contract.
+    // The next two start the real executable. `korat connect` is the encrypted connector now, and
+    // it has none of the retired options: an old configuration must stop, not run in another way.
     [Theory]
-    [InlineData("connect", "files", "--e2e=require")]
-    [InlineData("connect", "--server-id", "id", "--e2e", "require")]
-    public async Task RequiredEncryption_FailsInsteadOfBeingIgnored(params string[] arguments)
+    [InlineData("--bridge")]
+    [InlineData("--space")]
+    [InlineData("--send", "hello")]
+    [InlineData("--e2e=off")]
+    [InlineData("--e2e=require")]
+    public async Task ARetiredOption_StopsTheCommand(params string[] retired)
     {
         await using var home = new KoratHome();
 
-        var run = await home.RunAsync(arguments);
+        var run = await home.RunAsync(["connect", "files", "--agent", "claude", .. retired]);
 
         Assert.Equal(1, run.ExitCode);
-        Assert.Contains("--e2e=require cannot be met", run.Error);
+        Assert.Contains(retired[0].Split('=')[0], run.Error);
     }
 
     [Fact]
-    public async Task Help_DoesNotPromiseEncryption()
+    public async Task Help_DescribesTheEncryptedConnector()
     {
         await using var home = new KoratHome();
 
         var help = string.Join(' ', (await home.RunAsync("connect", "--help")).Output
             .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
-        Assert.Contains("--e2e", help);
-        Assert.Contains("`require` fails", help);
-        Assert.DoesNotContain("fail-closed", help);
-        Assert.DoesNotContain("handshake", help);
-        Assert.DoesNotContain("korat agent", help);
+        Assert.Contains("end-to-end encryption", help);
+        Assert.Contains("--setup", help);
+        Assert.DoesNotContain("--e2e", help);
+        Assert.DoesNotContain("--bridge", help);
     }
 }

@@ -15,7 +15,7 @@ This document is the deep-dive companion for engineers working on or integrating
 2. [Identity and Config Model](#2-identity-and-config-model)
 3. [Login — Device Flow](#3-login--device-flow)
 4. [Runtime Lifecycle — `up`](#4-runtime-lifecycle--up-and-service)
-5. [`connect` — Requesting Access](#5-connect--requesting-access)
+5. [`connect` — Encrypted Access for One App](#5-connect--encrypted-access-for-one-app)
 6. [`mcp add` — Local Registration and Cloud Publish](#6-mcp-add--local-registration-and-cloud-publish)
 7. [`upgrade` — Self-Updating Binary](#7-upgrade--self-updating-binary)
 8. [Distribution Pipeline](#8-distribution-pipeline)
@@ -33,7 +33,7 @@ korat
   login       Authenticate with Korat Cloud via the device flow
   logout      Remove the stored credentials from this machine
   up          Start a publisher runtime in the foreground
-  connect     Request access to a published MCP server
+  connect     Use a published MCP server from an app, end-to-end encrypted
   mcp
     add       Publish a local MCP server
     add-http  Register a cloud-hosted HTTP MCP server
@@ -108,13 +108,15 @@ one of its own.
 | `login` | `--no-browser` | `bool` | `false` | Print URL instead of opening browser |
 | `up` | `--name` | `string?` | machine name | Publisher runtime display name |
 | `up` | `--serve` | `string?` | all servers | Serve only this locally registered MCP server |
-| `connect` | `server-name` | argument | required without `--server-id` | Target MCP server display name |
-| `connect` | `--server-id` | `string?` | none | Target server by ID, for names that are not unique |
-| `connect` | `--agent` | `string?` | `default` | Stable consumer name; use a distinct explicit name for each MCP client |
-| `connect` | `--e2e` | `prefer`, `require`, `off` | `prefer` | `require` always fails today, the others change nothing (see [section 5](#5-connect--requesting-access)) |
-| `connect` | `--verbose`, `-v` | `bool` | `false` | Protocol-level detail on stderr |
+| `connect` | `server-name` | argument | required | Name of the MCP server in the Space |
+| `connect` | `--agent` | `string` | required | Name of the app; each has its own sign-in and permissions |
+| `connect` | `--setup` | `bool` | `false` | Sign the app in, ask for permission and check the server's key |
+| `connect` | `--publisher-key` | `string?` | key of the first session | Trust only this key (`SHA256:…`) |
+| `connect` | `--cloud`, `--grpc` | `string?` | hub in use on this computer | With `--setup`: the hub and its relay gateway |
+| `connect` | `--no-browser` | `bool` | `false` | With `--setup`: only print the addresses to open |
 | `mcp add` | `name` | argument | required | Server display name |
 | `mcp add` | `--command` | `string` | required | Full launch command (executable + args) |
+| `mcp add` | `--encrypted-only` | `bool?` | keep, `false` for a new server | Refuse every session that is not end-to-end encrypted |
 | `mcp add-http` | `name`, `--url` | strings | required | Register an HTTP MCP endpoint with no publisher runtime |
 | `mcp add-http` | `--oauth`, `--bearer`, `--header <name>` | — | no auth | How the hub authenticates to the endpoint |
 | `mcp add-http` | `--secret` | `string?` | prompt | Value for `--bearer` or `--header`; `-` reads it from stdin |
@@ -129,12 +131,6 @@ one of its own.
 | `runtime note` | `--id` | `string?` | none | Target runtime by ID, for names that are not unique |
 | `service install` / `uninstall` / `reinstall` / `run` / `status` | — | — | — | Manage the OS-level publisher runtime daemon (launchd / systemd / Scheduled Task); no flags |
 | `upgrade` | `--yes` | `bool` | `false` | Skip confirmation prompt |
-
-The hidden `connect` options `--space`, `--send` and `--wait-response` are parsed
-only so that an old client configuration gets an explanation instead of a parse
-error. They exit with `1`. `--bridge` is not parsed any more.
-
-The approval wait in `connect` defaults to five minutes (`DefaultApprovalTimeout`). It is overridable for tests via the environment variable `KORAT_CONNECT_APPROVAL_TIMEOUT_SECONDS`.
 
 ---
 
@@ -451,56 +447,72 @@ the usual tool directories (`~/.local/bin`, Homebrew, `/usr/local/bin`;
 
 ---
 
-## 5. `connect` — Requesting Access
+## 5. `connect` — Encrypted Access for One App
 
-`korat connect <server-name>` asks for access to a published MCP server as the
-consumer named by `--agent`, waits for the owner's decision, and exits. It does
-not carry MCP traffic. To use the tools, connect an MCP client to
-`https://<your-korat-host>/mcp/<space>` over Streamable HTTP with OAuth; the
-[user guide](../getting-started-user.en.md) shows how.
+`korat connect <server> --agent <app>` is an MCP server on stdio for an app on
+this computer. It passes messages to a published server on another computer,
+end-to-end encrypted: the hub relays them and cannot read them.
+[protocol/CRYPTO.md](../../protocol/CRYPTO.md) describes the exchange and what
+the hub can still see and do.
 
-Source: `apps/Korat.Cli/Commands/ConnectCommand.cs`.
+Source: `apps/Korat.Cli/Connector/`.
 
-1. The server name is resolved through `GET /api/space`, ignoring case. When
-   several servers share the name, the CLI prints their IDs and exits with 1; pass
-   one with `--server-id`.
-2. The CLI connects to the gateway under the consumer's own `NodeId` and sends
-   `RequestSession`.
-3. With an existing permission the hub answers `SessionOpened`. Otherwise the CLI
-   prints the approval URL, tries to open it, and polls the access request until
-   it is decided or the wait of five minutes ends. The request stays in the Space
-   after that.
+### Set up once
 
-Use a distinct `--agent` name for each MCP client: permissions belong to the name.
-Without `--agent` the CLI uses the consumer named `default`.
+```sh
+korat connect files --agent claude --setup
+```
+
+1. The app signs in at the hub in the browser, with OAuth and its own client ID.
+   It does not use the credentials of `korat login`.
+2. The owner of the Space allows the app to use the server.
+3. The CLI opens an encrypted session and remembers the key that signed it. Pass
+   `--publisher-key` to accept only a key you already know. `korat status` prints
+   it on the computer that runs the server.
+4. The CLI prints the entry for the app's MCP settings.
+
+Setup waits ten minutes for the browser. Run it again to continue, to add another
+server for the same app, or after 14 days without use, when the sign-in ends.
+
+### Run
+
+The app starts the same command without `--setup`. Nobody can answer questions
+then, so everything that needs a person ends with an MCP error that says what to
+do. After a lost connection the connector opens a new session and starts the
+server's MCP session again. It does not repeat a call that may have run already.
+
+There is no plaintext mode. Without a valid handshake, with another key than the
+remembered one, or after a changed, repeated or missing frame, nothing more is
+sent.
+
+### Files
+
+| File | Contents |
+|---|---|
+| `~/.korat/apps/<app>.json` | The app's sign-in and the keys it trusts, by server name |
+| `~/.korat/apps/<app>.lock` | Lets one process at a time renew the sign-in |
+| `~/.korat/publisher-key.pem` | On the computer that runs servers: the key that signs its sessions |
+
+Only the current user can read them. Other programs of the same user can too.
+When a publisher's key changes for a good reason, for example a new computer, run
+`--setup` with `--publisher-key` and the new key.
+
+### Limits
+
+- Only an app of the Space's owner can sign in this way. Employees of an
+  organization connect through `/mcp`, where the hub can read the messages.
+- Web apps such as ChatGPT connect to `/mcp` themselves and cannot use a local
+  command. HTTP servers added with `mcp add-http` are called by the hub.
+- `--setup` needs a browser on the same computer.
 
 ### Retired consumer modes
 
-`connect` used to be an MCP client itself: a stdio bridge (`--bridge`), an
-aggregator for a whole Space (`--space`) and a one-shot test (`--send`,
-`--wait-response`). All of them signed in with the machine's one token, so the hub
-could not tell one agent from another. They are disabled, and the matching
-entrance on the hub is gone. Their code remains in `ConnectCommand.cs` and
-`Mcp/`, because a future local transport would start from it.
-
-### Payload encryption — `--e2e`
-
-No supported way to use an MCP server has end-to-end encryption today. The
-handshake ran in the retired consumer modes, so:
-
-```
---e2e=prefer     (default) no effect
---e2e=off        no effect
---e2e=require    explains this and exits with 1
-```
-
-The publisher side still supports it: `SessionBridge` answers an `E2eKeyOffer`
-and then encrypts that session. [protocol/CRYPTO.md](../../protocol/CRYPTO.md)
-describes the exchange. Space-MCP and HTTP MCP sessions terminate in the cloud and
-are readable there. The product promise is **no payload persistence or logging**,
-not "the cloud can never technically see bytes"; see
-[trust-and-privacy.md](../trust-and-privacy.md) and
-[security/threat-model.md](../security/threat-model.md).
+`connect` used to have a stdio bridge (`--bridge`), an aggregator for a whole Space
+(`--space`) and a one-shot test (`--send`, `--wait-response`). All of them signed in
+with the machine's one token, so the hub could not tell one app from another. The
+options are gone and stop the command. Their code in `Commands/ConnectCommand.cs`
+and `Mcp/Aggregation/` cannot be reached from the command line. It stays until its
+tests have a new place.
 
 ---
 
@@ -508,7 +520,7 @@ not "the cloud can never technically see bytes"; see
 
 `korat mcp add <name> --command "<executable> [args...]"` writes to `config.json` and lets the running service know:
 
-1. Registers the server locally in `config.json`. The background service watches this file and publishes a new server, or one whose command changed, without a restart.
+1. Registers the server locally in `config.json`. The background service watches this file and publishes a new server, or one whose command or encryption setting changed, without a restart.
 2. If the background service is not running, prints a hint to run `korat service install`.
 
 Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
@@ -527,6 +539,19 @@ Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
   → TokenizeArgs → ["--port", "9000"]
 ```
 
+### Encrypted-only servers
+
+`--encrypted-only` limits a server to [`korat connect`](#5-connect--encrypted-access-for-one-app).
+The service on this computer refuses every other session, whatever the hub asks for.
+A running service applies the setting at once and closes the server's plaintext
+sessions.
+
+It also tells the hub, which then leaves the server out of everything that ends in
+the hub: the `/mcp` endpoint, the setup catalog and publications for an organization.
+Existing permissions stay, and the owner does not have to approve the server again.
+
+Adding the server again keeps the setting. Turn it off with `--encrypted-only=false`.
+
 ### Cloud publish flow
 
 ```mermaid
@@ -540,7 +565,7 @@ sequenceDiagram
     CLI->>IS: upsert LocalMcpServer, Save()
     CLI->>CLI: print result and exit
     IS-->>D: config.json changed (ConfigWatcher, 500 ms debounce)
-    D->>GW: PublishMcpServer {RequestId, NodeId, DisplayName, Command, Args[]}
+    D->>GW: PublishMcpServer {RequestId, NodeId, DisplayName, Command, Args[], EncryptedOnly}
     alt accepted
         GW-->>D: PublishMcpServerAck {RequestId, McpServerId}
         D->>D: route sessions for McpServerId to the new command

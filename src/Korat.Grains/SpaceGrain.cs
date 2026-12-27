@@ -82,7 +82,7 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         (await PublishMcpServerWithOutcomeAsync(publisherNodeId, displayName, command, args)).Server;
 
     public async Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(
-        NodeId publisherNodeId, string displayName, string command, string args)
+        NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false)
     {
         await HydrateAsync(CancellationToken.None);
         var spaceId = new SpaceId(this.GetPrimaryKeyString());
@@ -110,7 +110,7 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
                 // harmless-looking step.
                 var currentWasApproved = _grants.Any(g => g.McpServerId == existing.Id
                     && string.Equals(g.ApprovedDefinitionDigest, beforeDigest, StringComparison.Ordinal));
-                var updated = await serverGrain.UpdateCommandAsync(command, args, currentWasApproved);
+                var updated = await serverGrain.UpdateCommandAsync(command, args, currentWasApproved, encryptedOnly);
                 _mcpServerIds.Add(updated.Id);
                 McpServerRedefinition? redefinition = null;
 
@@ -153,7 +153,7 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
 
         var serverId = McpServerId.New();
         var serverGrain2 = GrainFactory.GetGrain<IMcpServerGrain>(serverId.Value);
-        var published = await serverGrain2.PublishAsync(spaceId, publisherNodeId, displayName, command, args);
+        var published = await serverGrain2.PublishAsync(spaceId, publisherNodeId, displayName, command, args, encryptedOnly);
         // Track this server's id in our membership registry.
         _mcpServerIds.Add(published.Id);
         return new McpServerPublishOutcome(published, null);
@@ -336,7 +336,7 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
             try
             {
                 outcome = await PublishMcpServerWithOutcomeAsync(
-                    publisherNodeId, spec.DisplayName, spec.Command, spec.Args);
+                    publisherNodeId, spec.DisplayName, spec.Command, spec.Args, spec.EncryptedOnly);
             }
             catch (KoratDomainException ex) when (ex.Code == KoratErrorCode.DuplicateServerName)
             {

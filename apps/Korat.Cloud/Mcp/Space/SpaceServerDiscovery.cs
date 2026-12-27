@@ -41,6 +41,8 @@ public static class SpaceServerDiscovery
             // to a consumer (Disabled/NeedsReauth servers are invisible to the catalog, same as
             // the CLI aggregator and the console's own server list).
             if (s.Status != McpServerStatus.Published) continue;
+            // This endpoint ends in the hub, so the runtime would refuse the session anyway.
+            if (s.EncryptedOnly) continue;
 
             var grant = await repository.GetActiveGrantAsync(spaceId, consumerIdentity, s.Id, ct);
             result.Add(new BackendServer(s.Id, s.DisplayName, s.IsAsserted, Granted: grant is not null));

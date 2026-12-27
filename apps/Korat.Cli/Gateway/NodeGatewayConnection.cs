@@ -358,6 +358,20 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         }, cancellationToken);
     }
 
+    /// <summary>Asks for a session as the app that opened this stream with its own sign-in.</summary>
+    /// <param name="waitingFor">The access request that the app was told to wait for, if any.</param>
+    public Task SendAppSessionRequestAsync(
+        string requestId, string serverName, string? waitingFor, CancellationToken cancellationToken = default)
+        => WriteAsync(new NodeToGatewayMessage
+        {
+            RequestSession = new RequestSession
+            {
+                RequestId = requestId,
+                ServerName = serverName,
+                AccessRequestId = waitingFor ?? "",
+            }
+        }, cancellationToken);
+
     /// <summary>
     /// Sends a <see cref="PublishMcpServer"/> message and returns the request ID so the
     /// caller can correlate the <see cref="PublishMcpServerAck"/> from
@@ -368,11 +382,13 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         string displayName,
         string command,
         IEnumerable<string> args,
+        bool encryptedOnly,
         CancellationToken cancellationToken = default)
     {
         var requestId = Guid.NewGuid().ToString("N");
         var msg = new PublishMcpServer
         {
+            EncryptedOnly = encryptedOnly,
             RequestId = requestId,
             NodeId = nodeId,
             DisplayName = displayName,
@@ -447,24 +463,8 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
     /// <summary>
     /// 031: Publisher → cloud: send an E2eKeyAnswer for the given session.
     /// </summary>
-    public Task SendE2eKeyAnswerAsync(
-        string sessionId,
-        uint version,
-        string curve,
-        byte[] pubKey,
-        byte[] confirmTag,
-        CancellationToken cancellationToken = default)
-        => WriteAsync(new NodeToGatewayMessage
-        {
-            E2EKeyAnswer = new E2eKeyAnswer
-            {
-                SessionId = sessionId,
-                Version = version,
-                Curve = curve,
-                PubKey = ByteString.CopyFrom(pubKey),
-                ConfirmTag = ByteString.CopyFrom(confirmTag),
-            }
-        }, cancellationToken);
+    public Task SendE2eKeyAnswerAsync(E2eKeyAnswer answer, CancellationToken cancellationToken = default)
+        => WriteAsync(new NodeToGatewayMessage { E2EKeyAnswer = answer }, cancellationToken);
 
     /// <summary>
     /// 031: Agent → cloud: send E2eKeyConfirm to close the handshake.
@@ -550,6 +550,12 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         {
             _writeLock.Release();
         }
+    }
+
+    /// <summary>Ends the stream from this side, for a caller that found it dead. Readers see it close.</summary>
+    public void Abandon()
+    {
+        try { _readLoopCts.Cancel(); } catch (ObjectDisposedException) { /* already closed */ }
     }
 
     private async Task ReadLoopAsync()

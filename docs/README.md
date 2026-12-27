@@ -69,7 +69,7 @@ The per-feature specs that code comments and older documents refer to by number 
 - `007-cli-bridge-mode` — historical stdio bridge design; consumers now use the Space HTTPS endpoint with OAuth.
 - `009-nats-relay-backplane` — NATS Core pub/sub relay backplane (replaces in-process fan-out).
 - `022-per-connection-relay-routing` — per-connection routing table for multi-silo relay.
-- `031-relay-confidentiality` — payload E2E encryption between publisher and agent (`--e2e prefer|require|off`).
+- `031-relay-confidentiality` — payload E2E encryption between publisher and agent. The first client had `--e2e prefer|require|off`; `korat connect` now always encrypts.
 - `032-leg3-hardening` — cloud-side hardening for the confidentiality leg (session isolation, metadata clearing).
 
 ### Persistence / control plane
