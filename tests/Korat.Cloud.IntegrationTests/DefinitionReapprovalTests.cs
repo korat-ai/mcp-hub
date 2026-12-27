@@ -168,6 +168,28 @@ public sealed class DefinitionReapprovalTests(KoratIntegrationFixture fixture)
     }
 
     [Fact]
+    public async Task CommandChangedWhileTheServerIsDisabled_NeedsANewApprovalOnceItIsEnabled()
+    {
+        var r = await SeedAsync();
+        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "approved"))!;
+        await ApproveAsync(r, server.Id);
+        var grain = fixture.ClusterClient.GetGrain<IMcpServerGrain>(server.Id.Value);
+        await grain.DisableAsync(r.User);
+
+        var outcome = await r.Space.PublishMcpServerWithOutcomeAsync(r.Publisher, "fs", "bash", "-c something-else");
+
+        Assert.Equal(server.Id, outcome.Server!.Id);
+        Assert.Equal(McpServerStatus.Disabled, outcome.Server.Status);
+        Assert.Equal("bash", outcome.Server.LaunchCommand);
+        Assert.Equal("npx", outcome.Redefinition!.PreviousCommand);
+
+        await grain.EnableAsync(r.User);
+        Assert.IsType<AdmissionResult.Pending>(await AdmitAsync(r, server.Id));
+        await ApproveAsync(r, server.Id);
+        Assert.IsType<AdmissionResult.Opened>(await AdmitAsync(r, server.Id));
+    }
+
+    [Fact]
     public async Task OneNameTakenByAnotherRuntime_DoesNotStopTheRestOfTheDeclaration()
     {
         var r = await SeedAsync();

@@ -92,64 +92,55 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         var existing = await repository.GetMcpServerByDisplayNameAsync(spaceId, displayName);
         if (existing is not null)
         {
-            if (existing.Status != McpServerStatus.Disabled)
-            {
-                // Same publisher re-publishing on reconnect/restart: UPSERT — update command/args,
-                // return the stable existing McpServerId so the daemon can build its routing table
-                // from the ack without generating a new id on every reconnect.
-                if (existing.PublisherNodeId == publisherNodeId)
-                {
-                    var serverGrain = GrainFactory.GetGrain<IMcpServerGrain>(existing.Id.Value);
-                    var beforeDigest = McpServerDefinition.Digest(existing);
-                    // Р27: the diff the owner sees must start from what was last APPROVED. Several
-                    // changes in a row before the next approval would otherwise show only the last,
-                    // harmless-looking step.
-                    var currentWasApproved = _grants.Any(g => g.McpServerId == existing.Id
-                        && string.Equals(g.ApprovedDefinitionDigest, beforeDigest, StringComparison.Ordinal));
-                    var updated = await serverGrain.UpdateCommandAsync(command, args, currentWasApproved);
-                    _mcpServerIds.Add(updated.Id);
-                    McpServerRedefinition? redefinition = null;
-
-                    // Р26: this UPSERT is the escalation path we are closing. The stable id is a
-                    // feature for the daemon's routing table, but it also means an owner's earlier
-                    // approval would silently carry over to a DIFFERENT launch definition. Anyone
-                    // who can present this node's credential could re-publish under an existing
-                    // name and inherit its permissions.
-                    //
-                    // So: the definition changing suspends every permission for this server. The
-                    // consumer's next RequestSession finds no active grant and raises a fresh
-                    // access request, which is exactly the state the owner expects to be asked
-                    // about. Live sessions are returned to the caller for termination — a session
-                    // opened against the old definition must not keep running against the new one.
-                    var afterDigest = McpServerDefinition.Digest(updated);
-                    // The second condition finishes a redefinition that failed between saving the
-                    // new definition and suspending the permissions: the daemon's retry declares the
-                    // same definition, so comparing before and after alone would find nothing to do.
-                    if (!string.Equals(beforeDigest, afterDigest, StringComparison.Ordinal)
-                        || _grants.Any(g => IsActiveForOtherDefinition(g, updated.Id, afterDigest)))
-                        redefinition = await SuspendGrantsForRedefinedServerAsync(
-                            existing, updated, beforeDigest, afterDigest);
-
-                    return new McpServerPublishOutcome(updated, redefinition);
-                }
-
-                // Different node owns this display name — conflict.
-                throw new KoratDomainException(KoratErrorCode.DuplicateServerName);
-            }
-
-            // Existing record is Disabled. Disable is now ONLY reachable via the owner's HTTP
-            // /disable (unpublish is a hard delete — see UnpublishMcpServerAsync), so a Disabled
-            // server means the owner deliberately took it out of service but kept it in the system.
-            // A same-node re-publish (daemon reconnect) must NOT silently re-enable it — that would
-            // override the owner's intent. Return the existing record AS-IS (still Disabled, stable
-            // id); the cloud already refuses to open sessions for a Disabled server (RequestSession),
-            // so the daemon may map the id but no traffic flows until the owner re-enables it in the
-            // UI. A Disabled record owned by a DIFFERENT node is treated as available (fall through).
+            // Same publisher re-publishing on reconnect/restart: UPSERT — update command/args,
+            // return the stable existing McpServerId so the daemon can build its routing table
+            // from the ack without generating a new id on every reconnect.
+            //
+            // The same goes for a server the owner disabled. It stays disabled: a daemon reconnect
+            // must not override the owner's intent, and no session opens until the owner enables it
+            // in the UI. But the daemon runs its new command from this ack on, so the definition and
+            // the permissions have to follow it now. Otherwise enabling the server again would run
+            // a command nobody approved under the old permissions.
             if (existing.PublisherNodeId == publisherNodeId)
             {
-                _mcpServerIds.Add(existing.Id);
-                return new McpServerPublishOutcome(existing, null);
+                var serverGrain = GrainFactory.GetGrain<IMcpServerGrain>(existing.Id.Value);
+                var beforeDigest = McpServerDefinition.Digest(existing);
+                // Р27: the diff the owner sees must start from what was last APPROVED. Several
+                // changes in a row before the next approval would otherwise show only the last,
+                // harmless-looking step.
+                var currentWasApproved = _grants.Any(g => g.McpServerId == existing.Id
+                    && string.Equals(g.ApprovedDefinitionDigest, beforeDigest, StringComparison.Ordinal));
+                var updated = await serverGrain.UpdateCommandAsync(command, args, currentWasApproved);
+                _mcpServerIds.Add(updated.Id);
+                McpServerRedefinition? redefinition = null;
+
+                // Р26: this UPSERT is the escalation path we are closing. The stable id is a
+                // feature for the daemon's routing table, but it also means an owner's earlier
+                // approval would silently carry over to a DIFFERENT launch definition. Anyone
+                // who can present this node's credential could re-publish under an existing
+                // name and inherit its permissions.
+                //
+                // So: the definition changing suspends every permission for this server. The
+                // consumer's next RequestSession finds no active grant and raises a fresh
+                // access request, which is exactly the state the owner expects to be asked
+                // about. Live sessions are returned to the caller for termination — a session
+                // opened against the old definition must not keep running against the new one.
+                var afterDigest = McpServerDefinition.Digest(updated);
+                // The second condition finishes a redefinition that failed between saving the
+                // new definition and suspending the permissions: the daemon's retry declares the
+                // same definition, so comparing before and after alone would find nothing to do.
+                if (!string.Equals(beforeDigest, afterDigest, StringComparison.Ordinal)
+                    || _grants.Any(g => IsActiveForOtherDefinition(g, updated.Id, afterDigest)))
+                    redefinition = await SuspendGrantsForRedefinedServerAsync(
+                        existing, updated, beforeDigest, afterDigest);
+
+                return new McpServerPublishOutcome(updated, redefinition);
             }
+
+            // Different node owns this display name — conflict. A Disabled record of another node
+            // is treated as available (fall through).
+            if (existing.Status != McpServerStatus.Disabled)
+                throw new KoratDomainException(KoratErrorCode.DuplicateServerName);
         }
 
         // Step-B (delete-tombstone): no live/disabled row exists for this (node, name). Before
