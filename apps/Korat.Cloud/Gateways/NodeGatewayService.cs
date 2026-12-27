@@ -34,6 +34,12 @@ internal sealed class ConnectionContext
     public Guid? BearerUserId { get; set; }
 
     /// <summary>
+    /// The app behind the stream when it signed in with an OAuth token of its own. Then the Space,
+    /// the node and the consumer identity come from here and not from the messages.
+    /// </summary>
+    public AppStream? App { get; set; }
+
+    /// <summary>
     /// Set when a Bearer header was present but the token was invalid/expired/revoked.
     /// <see cref="HandleHelloAsync"/> will reject the Hello (fail closed — sec M1).
     /// </summary>
@@ -86,6 +92,7 @@ public sealed class NodeGatewayService(
     SessionTerminator sessionTerminator,
     Korat.Cloud.Security.Audit.IAuditLog auditLog,
     NodeStreamCredentials streamCredentials,
+    AppStreamSignIn apps,
     IServiceScopeFactory scopes,
     ILogger<NodeGatewayService> logger)
     : Relay.V1.NodeGatewayService.NodeGatewayServiceBase
@@ -189,8 +196,10 @@ public sealed class NodeGatewayService(
             cliTokens,
             ssoTokens,
             ssoIdentities,
-            context.CancellationToken);
+            context.CancellationToken,
+            apps: apps);
         conn.BearerUserId = bearerResult.UserId;
+        conn.App = bearerResult.App;
         conn.BearerPresentButInvalid = bearerResult.Outcome == BearerOutcome.Invalid;
 
         // The stream outlives the check above by days, so it ends when its credential does.
@@ -366,8 +375,7 @@ public sealed class NodeGatewayService(
                     // The cloud NEVER derives or sees session key material; it only routes public keys
                     // and confirm tags between authenticated stream identities.
                     //
-                    // Trust model: passive cloud cannot derive K_payload. Active cloud (key-swap MITM)
-                    // is a DOCUMENTED RESIDUAL — see CRYPTO.md §2.
+                    // Trust model: see CRYPTO.md §2.7.
                     case NodeToGatewayMessage.PayloadOneofCase.E2EKeyOffer:
                         if (!string.IsNullOrEmpty(message.E2EKeyOffer.SessionId))
                             await HandleE2eKeyOfferAsync(message.E2EKeyOffer, conn, streamToken);
@@ -445,6 +453,23 @@ public sealed class NodeGatewayService(
                         await routingTable.EndSessionAsync(sessionId, SessionCloseReason.Completed);
                         if (route is { IsHttpCloud: true } r)
                             await routingTable.CloseHttpCloudConsumerSessionAsync(r.McpServerId, sessionId, CancellationToken.None);
+                        else if (route is { } relayed)
+                        {
+                            // Otherwise the publisher keeps the server process of a consumer that
+                            // was killed or lost its access until its own next reconnect.
+                            try
+                            {
+                                await routingTable.SendToNodeAsync(relayed.Publisher, new GatewayToNodeMessage
+                                {
+                                    CloseSession = new CloseSession { SessionId = sessionId.Value, Reason = "consumer-disconnected" }
+                                }, CancellationToken.None);
+                            }
+                            catch (Exception ex)
+                            {
+                                logger.LogWarning("CloseSession to publisher failed session={SessionId} errorType={ErrorType}",
+                                    sessionId.Value, ex.GetType().Name);
+                            }
+                        }
                     }
                     // No MarkOfflineAsync for agents (LOCKED #1, 022).
                 }
@@ -540,12 +565,14 @@ public sealed class NodeGatewayService(
     }
 
     /// <summary>
-    /// Lists the stream under its CLI token so that revoking the token ends it at once. A stream
-    /// opened with a sign-in provider token has no token of ours to revoke.
+    /// Lists the stream under its CLI token, or under the consent of its app, so that revoking
+    /// either ends it at once. A stream opened with a sign-in provider token has no token of ours to revoke.
     /// </summary>
     private async Task<IDisposable?> TrackCredentialAsync(
         GrpcBearerResult credential, CancellationTokenSource credentialLost, CancellationToken ct)
     {
+        if (credential.App is { } app)
+            return streamCredentials.TrackApp(app.AuthorizationId, credentialLost);
         if (credential is not { CliToken: { } token, UserId: { } userId }) return null;
         if (await cliTokens.GetTokenIdAsync(token, ct) is { } tokenId)
             return streamCredentials.Track(userId, tokenId, credentialLost);
@@ -572,7 +599,8 @@ public sealed class NodeGatewayService(
                     await using var scope = scopes.CreateAsyncScope();
                     if (!await GrpcAuthHelper.IsStillValidAsync(credential,
                             scope.ServiceProvider.GetRequiredService<ICliTokenService>(),
-                            scope.ServiceProvider.GetRequiredService<ISsoIdentityResolver>(), ct))
+                            scope.ServiceProvider.GetRequiredService<ISsoIdentityResolver>(), ct,
+                            scope.ServiceProvider.GetRequiredService<AppStreamSignIn>()))
                     {
                         logger.LogInformation(
                             "Node stream closed: its credential is no longer valid user={UserId}", credential.UserId);
@@ -691,6 +719,17 @@ public sealed class NodeGatewayService(
         IServerStreamWriter<GatewayToNodeMessage> responseStream,
         CancellationToken cancellationToken)
     {
+        if (conn.App is { } app)
+        {
+            // An app was let in to use servers, not to add its own to the Space.
+            if (!string.Equals(hello.NodeKind, "agent", StringComparison.OrdinalIgnoreCase))
+            {
+                await DenyAsync(responseStream, "An app can only use servers", cancellationToken: cancellationToken);
+                return false;
+            }
+            hello.NodeId = app.NodeId.Value;
+        }
+
         if (string.IsNullOrEmpty(hello.NodeId))
         {
             logger.LogWarning("Hello rejected — empty NodeId");
@@ -737,7 +776,9 @@ public sealed class NodeGatewayService(
         // Bearer path: the call was authenticated via CLI token at the stream level.
         // Resolve SpaceId via ISpaceResolver (authoritative server-side) instead of
         // trusting hello.SpaceId (which may be stale or absent in CLI-issued calls).
-        var spaceId = await spaceResolver.ResolveDefaultSpaceIdAsync(new UserId(bearerUserId), cancellationToken);
+        // An app uses the Space that its owner picked at consent.
+        var spaceId = conn.App?.SpaceId
+            ?? await spaceResolver.ResolveDefaultSpaceIdAsync(new UserId(bearerUserId), cancellationToken);
         if (spaceId is null)
         {
             // Broken provisioning invariant — the user has no default Space.
@@ -844,6 +885,7 @@ public sealed class NodeGatewayService(
                 // Server is already the authority (conn.SpaceId was resolved via ISpaceResolver
                 // from the Bearer token above); this makes it observable to the client.
                 ResolvedSpaceId = conn.SpaceId.Value,
+                ConsumerId = conn.App?.ConsumerId.Value ?? "",
             }
         }, cancellationToken);
         return true;
@@ -1202,14 +1244,35 @@ public sealed class NodeGatewayService(
         CancellationToken cancellationToken)
     {
         var mcpServerId = new McpServerId(request.McpServerId);
-        var principal = new ConsumerPrincipal(
-            new ConsumerId(request.AgentClientId),
-            conn.SpaceId,
-            conn.ConnectionId,
-            conn.NodeId,
-            conn.AgentId,
-            ConsumerBindPolicy.NodeTofu,
-            conn.DisplayName);
+        if (string.IsNullOrEmpty(request.McpServerId) && !string.IsNullOrEmpty(request.ServerName))
+        {
+            var named = await repository.GetMcpServerByDisplayNameAsync(conn.SpaceId, request.ServerName, cancellationToken);
+            if (named is null)
+            {
+                await DenyAsync(responseStream, KoratError.Message(KoratErrorCode.NotFound), request.RequestId, cancellationToken);
+                return;
+            }
+            mcpServerId = named.Id;
+        }
+
+        var principal = conn.App is { } app
+            ? new ConsumerPrincipal(
+                app.ConsumerId,
+                conn.SpaceId,
+                conn.ConnectionId,
+                conn.NodeId,
+                null,
+                ConsumerBindPolicy.AppStream,
+                // The console shows the name from the app's consent, not one it can change here.
+                "Connected MCP client")
+            : new ConsumerPrincipal(
+                new ConsumerId(request.AgentClientId),
+                conn.SpaceId,
+                conn.ConnectionId,
+                conn.NodeId,
+                conn.AgentId,
+                ConsumerBindPolicy.NodeTofu,
+                conn.DisplayName);
 
         var result = await admission.AdmitAsync(mcpServerId, principal, cancellationToken);
 

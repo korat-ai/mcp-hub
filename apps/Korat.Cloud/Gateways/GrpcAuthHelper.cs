@@ -30,6 +30,9 @@ public readonly record struct GrpcBearerResult(BearerOutcome Outcome, Guid? User
 
     /// <summary>The subject of the sign-in provider's token, or null for a CLI token.</summary>
     public string? SsoSubject { get; init; }
+
+    /// <summary>The app that signed in with its own OAuth token, or null for a person's token.</summary>
+    public AppStream? App { get; init; }
 }
 
 /// <summary>
@@ -64,7 +67,8 @@ public static class GrpcAuthHelper
         ISsoTokenValidator ssoTokens,
         ISsoIdentityResolver ssoIdentities,
         CancellationToken ct,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        AppStreamSignIn? apps = null)
     {
         // gRPC metadata keys are case-insensitive; Grpc.Core normalises to lower-case.
         var entry = metadata.FirstOrDefault(
@@ -85,7 +89,9 @@ public static class GrpcAuthHelper
         // scope-less ValidateAsync) so the token's scope can be checked here, at node Hello.
         var validated = await cliTokens.ValidateWithScopeAsync(token, ct);
         if (validated is null)
-            return await TryResolveSsoAsync(token, ssoTokens, ssoIdentities, logger, ct);
+            return apps is not null && await apps.SignInAsync(token, ct) is { } app
+                ? new GrpcBearerResult(BearerOutcome.Valid, app.Owner.Value) { App = app }
+                : await TryResolveSsoAsync(token, ssoTokens, ssoIdentities, logger, ct);
 
         // N-f (adversarial review, second pass): ALLOWLIST, not a denylist. Before this, only the
         // "space-mcp:*" prefix was rejected — so ANY OTHER scope, including one that doesn't
@@ -104,7 +110,8 @@ public static class GrpcAuthHelper
 
     /// <summary>
     /// Whether a credential that opened a stream may still keep it open: the CLI token is neither
-    /// revoked nor expired, or the sign-in provider's subject still belongs to an active account.
+    /// revoked nor expired, the owner still lets the app in, or the sign-in provider's subject still
+    /// belongs to an active account.
     /// The expiry of a sign-in provider token is deliberately not checked here: it is short-lived
     /// and is presented again on every connection.
     /// </summary>
@@ -112,8 +119,11 @@ public static class GrpcAuthHelper
         GrpcBearerResult credential,
         ICliTokenService cliTokens,
         ISsoIdentityResolver ssoIdentities,
-        CancellationToken ct)
+        CancellationToken ct,
+        AppStreamSignIn? apps = null)
     {
+        if (credential.App is { } app)
+            return apps is not null && await apps.IsStillValidAsync(app, ct);
         if (credential.CliToken is { } token)
             return await cliTokens.ValidateWithScopeAsync(token, ct) is { } valid
                 && valid.UserId == credential.UserId;

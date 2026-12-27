@@ -170,6 +170,9 @@ message GatewayHello {
   // (e.g. the "default" seed written before first successful connect).
   // Field 5 is additive — existing field numbers 1-4 are unchanged.
   string resolved_space_id = 5;
+  // Set for an app that signed in with its own OAuth token: the identity that the hub derived for
+  // it. The app never sends one. It needs the value for the key exchange transcript (CRYPTO.md §2.3).
+  string consumer_id = 6;
 }
 
 message Heartbeat {
@@ -232,8 +235,10 @@ message ServerDesc {
 
 message RequestSession {
   string request_id = 1;
-  string agent_client_id = 2;
+  string agent_client_id = 2; // ignored for an app that signed in with its own OAuth token
   string mcp_server_id = 3;
+  // The name of the server in the Space of this stream. Used when mcp_server_id is empty.
+  string server_name = 4;
 }
 
 message AccessPending {
