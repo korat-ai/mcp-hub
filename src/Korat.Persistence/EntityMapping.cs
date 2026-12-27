@@ -111,6 +111,7 @@ internal static class EntityMapping
         PreviousLaunchCommand = server.PreviousLaunchCommand,
         PreviousLaunchArguments = server.PreviousLaunchArguments,
         DefinitionChangedAt = server.DefinitionChangedAt,
+        EncryptedOnly = server.EncryptedOnly,
         SecretHint = server.SecretHint
     };
 
@@ -134,6 +135,7 @@ internal static class EntityMapping
         PreviousLaunchCommand = record.PreviousLaunchCommand,
         PreviousLaunchArguments = record.PreviousLaunchArguments,
         DefinitionChangedAt = record.DefinitionChangedAt,
+        EncryptedOnly = record.EncryptedOnly,
         SecretHint = record.SecretHint
         // EncryptedSecret is intentionally NOT mapped to domain — stays EF-tier only.
     };
@@ -258,6 +260,7 @@ internal static class EntityMapping
         BytesClientToServer = session.BytesClientToServer,
         BytesServerToClient = session.BytesServerToClient,
         LargeTransferWarning = session.LargeTransferWarning,
+        Encrypted = session.Encrypted,
         // Sessions opened without a known agent ConnectionId (default ConnectionId) carry a
         // null .Value; the column is NOT NULL (defaults to ""), so coalesce to keep persist valid.
         AgentConnectionId = session.AgentConnectionId.Value ?? string.Empty
@@ -280,6 +283,7 @@ internal static class EntityMapping
         BytesClientToServer = record.BytesClientToServer,
         BytesServerToClient = record.BytesServerToClient,
         LargeTransferWarning = record.LargeTransferWarning,
+        Encrypted = record.Encrypted,
         AgentConnectionId = new ConnectionId(record.AgentConnectionId ?? string.Empty)
     };
 

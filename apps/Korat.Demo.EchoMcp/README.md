@@ -21,6 +21,6 @@ dotnet run --project apps/Korat.Demo.EchoMcp
 # Through Korat (the actual demo):
 korat mcp add echo --command "dotnet run --project apps/Korat.Demo.EchoMcp"
 korat up --serve echo                       # in another terminal
-korat connect echo --send "ping" --wait-response   # in a third terminal
-# Expected output: "echoed: ping"
+korat connect echo --agent demo --setup     # in a third terminal
+# Prints the entry for your MCP app. A message sent from the app comes back as "echoed: …".
 ```

@@ -286,7 +286,7 @@ public partial class SessionAdmissionCharacterizationTests
 
         public Task RegisterNodeAsync(Node node) => throw new NotSupportedException();
         public Task<McpServer?> PublishMcpServerAsync(NodeId publisherNodeId, string displayName, string command, string args) => throw new NotSupportedException();
-        public Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(NodeId publisherNodeId, string displayName, string command, string args) => throw new NotSupportedException();
+        public Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false) => throw new NotSupportedException();
         public Task<IReadOnlyList<Node>> ListNodesAsync() => throw new NotSupportedException();
         public Task<Node?> SetNodeNoteAsync(NodeId nodeId, string? note) => throw new NotSupportedException();
         public Task<IReadOnlyList<McpServer>> ListMcpServersAsync() => throw new NotSupportedException();

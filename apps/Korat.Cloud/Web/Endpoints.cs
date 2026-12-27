@@ -149,7 +149,8 @@ public static class SpaceOverviewEndpoints
                         authMode = s.AuthMode,
                         authHeaderName = s.AuthHeaderName,
                         hasSecret = s.SecretHint is not null,
-                        secretHint = s.SecretHint
+                        secretHint = s.SecretHint,
+                        encryptedOnly = s.EncryptedOnly
                     };
                 }),
                 // 028: include display names so the console can render "agent → server" instead
@@ -1423,7 +1424,8 @@ public static class SessionEndpoints
                     endedAt = s.EndedAt,
                     bytesClientToServer = s.BytesClientToServer,
                     bytesServerToClient = s.BytesServerToClient,
-                    closeReason = s.CloseReason
+                    closeReason = s.CloseReason,
+                    encrypted = s.Encrypted
                 };
             }));
         }).RequireSpaceOwner()

@@ -69,7 +69,9 @@ public static class PublicationSourceReader
     {
         var rows = await query.AsNoTracking()
             .Where(s => s.SpaceId == spaceId.Value &&
-                        s.Status == McpServerStatus.Published && s.IsAsserted)
+                        s.Status == McpServerStatus.Published && s.IsAsserted &&
+                        // Members connect through the hub, which such a server refuses.
+                        !s.EncryptedOnly)
             .Select(s => new
             {
                 Revision = EF.Property<Guid?>(s, "PublicationRevision"),

@@ -14,9 +14,21 @@ public static class McpAddCommand
             "Full launch command (the executable plus optional args, " +
             "e.g. \"dotnet run --project apps/Korat.Demo.EchoMcp\")");
         commandOption.IsRequired = true;
+        var encryptedOnlyOption = new Option<bool?>("--encrypted-only",
+            "Refuse every session that is not end-to-end encrypted. Only `korat connect` can use the server then. " +
+            "Keeps its value when you add the server again; turn it off with --encrypted-only=false.")
+        { Arity = ArgumentArity.ZeroOrOne };
         command.AddArgument(nameArg);
         command.AddOption(commandOption);
-        command.SetHandler(AddAsync, nameArg, commandOption);
+        command.AddOption(encryptedOnlyOption);
+        command.SetHandler(context =>
+        {
+            var arguments = context.ParseResult;
+            // Without a value the option means true.
+            bool? encryptedOnly = arguments.FindResultFor(encryptedOnlyOption) is null
+                ? null : arguments.GetValueForOption(encryptedOnlyOption) ?? true;
+            return AddAsync(arguments.GetValueForArgument(nameArg), arguments.GetValueForOption(commandOption)!, encryptedOnly);
+        });
         return command;
     }
 
@@ -54,7 +66,7 @@ public static class McpAddCommand
         return true;
     }
 
-    private static async Task AddAsync(string name, string commandLine)
+    private static async Task AddAsync(string name, string commandLine, bool? encryptedOnly)
     {
         // #105: validate the name before doing any I/O (mirrors agent-add UX).
         if (!TryValidateName(name, out var nameError))
@@ -76,7 +88,9 @@ public static class McpAddCommand
         {
             DisplayName = name,
             LaunchCommand = launchCommand,
-            LaunchArguments = launchArguments
+            LaunchArguments = launchArguments,
+            // Never lost by adding the server again with another command.
+            EncryptedOnly = encryptedOnly ?? (isUpdate && identity.McpServers[existingIndex].EncryptedOnly),
         };
         if (isUpdate)
             identity.McpServers[existingIndex] = local;
@@ -89,6 +103,9 @@ public static class McpAddCommand
             Console.WriteLine($"Updated existing MCP server '{name}' ({commandLine}).");
         else
             Console.WriteLine($"Registered MCP server '{name}' ({commandLine}).");
+
+        if (local.EncryptedOnly)
+            Console.WriteLine($"It accepts only end-to-end encrypted sessions. On the other computer: korat connect \"{name}\" --agent <app> --setup");
 
         // Check whether the node service is running and hint accordingly.
         var ctrl = GetController();

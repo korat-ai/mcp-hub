@@ -23,13 +23,7 @@ internal interface ISessionBridgeGateway
     Task SendMemberPublisherStoppedAsync(MemberPublisherStopped stopped, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
-    Task SendE2eKeyAnswerAsync(
-        string sessionId,
-        uint version,
-        string curve,
-        byte[] pubKey,
-        byte[] confirmTag,
-        CancellationToken cancellationToken = default);
+    Task SendE2eKeyAnswerAsync(E2eKeyAnswer answer, CancellationToken cancellationToken = default);
 
     Task SendFrameAsync(
         string sessionId,

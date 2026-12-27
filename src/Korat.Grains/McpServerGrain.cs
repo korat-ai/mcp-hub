@@ -37,7 +37,8 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         return _state;
     }
 
-    public async Task<McpServer> PublishAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, string command, string args)
+    public async Task<McpServer> PublishAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, string command, string args,
+        bool encryptedOnly = false)
     {
         var now = DateTimeOffset.UtcNow;
         return await SaveAsync(new McpServer
@@ -48,6 +49,7 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
             DisplayName = displayName,
             LaunchCommand = command,
             LaunchArguments = args,
+            EncryptedOnly = encryptedOnly,
             Status = McpServerStatus.Published,
             // 021: a (re)publish always asserts the server — the node is explicitly declaring it.
             IsAsserted = true,
@@ -57,7 +59,8 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         });
     }
 
-    public async Task<McpServer> UpdateCommandAsync(string command, string args, bool currentWasApproved = true)
+    public async Task<McpServer> UpdateCommandAsync(string command, string args, bool currentWasApproved = true,
+        bool encryptedOnly = false)
     {
         if (_state.Id == default)
             throw new KoratDomainException(KoratErrorCode.NotFound);
@@ -85,6 +88,7 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
 
         next.LaunchCommand = command;
         next.LaunchArguments = args;
+        next.EncryptedOnly = encryptedOnly;
         // Disable goes straight to this grain, so it can land after SpaceGrain read the server as
         // enabled. A publisher's re-declaration must not undo the owner's decision.
         if (next.Status != McpServerStatus.Disabled)

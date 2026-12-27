@@ -48,7 +48,8 @@ Korat treats the following as defects and fixes them:
   [trust-and-privacy.md](../trust-and-privacy.md)).
 - Privilege escalation beyond what a presented credential is meant to buy —
   in particular, obtaining the effect of an owner approval without one.
-- Downgrade of a session that was requested with `--e2e=require`.
+- Plaintext in a session of `korat connect`, or its messages changed, repeated,
+  reordered or left out unnoticed by the hub.
 
 ## Not protected — accepted boundaries
 
@@ -130,13 +131,20 @@ which reaches applications that expose no MCP interface of their own.
 in-app capability toggles on the device itself, and grant phone access only to
 agents trusted at that level.
 
-### 5. Traffic is not end-to-end encrypted
+### 5. Only `korat connect` is end-to-end encrypted
 
 HTTP MCP proxying and Space-MCP backend sessions terminate in the Cloud and are
-cloud-readable there. The protocol supports per-session E2E encryption between
-two runtimes, but no current client can start such a session. The promise is **no payload persistence or logging**, not
-that the Cloud can never technically observe bytes. See
-[trust-and-privacy.md](../trust-and-privacy.md).
+cloud-readable there. This includes every employee connection. For them the promise
+is **no payload persistence or logging**, not that the Cloud can never technically
+observe bytes.
+
+Sessions of [`korat connect`](../dev/cli.md#5-connect--encrypted-access-for-one-app)
+are encrypted between the app's computer and the publisher. The Cloud still sees who
+connects to what, when, message sizes and tool names. It also decides who may open a
+session, so a hostile Cloud could open one of its own. The first contact relies on the
+Cloud unless the person passes `--publisher-key`. A publisher can refuse all other
+sessions for a server with `korat mcp add --encrypted-only`. See
+[CRYPTO.md](../../protocol/CRYPTO.md) and [trust-and-privacy.md](../trust-and-privacy.md).
 
 ## Known gaps being closed
 

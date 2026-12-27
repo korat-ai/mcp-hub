@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Korat.Cli.Auth;
 using Korat.Cli;
+using Korat.Cli.Gateway;
 
 namespace Korat.Cli.Commands;
 
@@ -60,6 +61,7 @@ public static class StatusCommand
         }
 
         var identity = new LocalIdentityStore().LoadOrCreate();
+        var (publisherKey, publisherKeyError) = PublisherKey();
 
         var handler = handlerOverride ?? new HttpClientHandler();
         using var http = new HttpClient(handler, disposeHandler: handlerOverride is null)
@@ -108,6 +110,7 @@ public static class StatusCommand
             {
                 RuntimeId = identity.NodeId,
                 NodeId = identity.NodeId,
+                PublisherKey = publisherKey,
                 CloudUrl = creds.CloudUrl,
                 SpaceName = space?.DisplayName,
                 RuntimesOnline = onlineNodes,
@@ -128,6 +131,9 @@ public static class StatusCommand
         // ── Human dashboard (#99) ─────────────────────────────────────────────
         await output.WriteLineAsync("── Korat Status ─────────────────────────────────────────");
         await output.WriteLineAsync($"Runtime  : {identity.NodeId}");
+        // Not shown until this computer has published something: it has no key before that.
+        if ((publisherKey ?? publisherKeyError) is { } key)
+            await output.WriteLineAsync($"Key      : {key}");
         await output.WriteLineAsync($"Cloud    : {creds.CloudUrl}");
 
         if (fetchError is not null)
@@ -150,4 +156,20 @@ public static class StatusCommand
         await output.WriteLineAsync("─────────────────────────────────────────────────────────");
     }
 
+    /// <summary>
+    /// What a person compares with the key that <c>korat connect --setup</c> shows on the other
+    /// computer. It is read here and never taken from the hub, which must not be the one to say it.
+    /// </summary>
+    internal static (string? Fingerprint, string? Error) PublisherKey()
+    {
+        try
+        {
+            using var key = PublisherIdentityStore.Load();
+            return (key?.Fingerprint, null);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return (null, ex.Message);
+        }
+    }
 }

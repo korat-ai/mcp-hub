@@ -96,6 +96,30 @@ public sealed class NodeServiceHostSyncTests
         Assert.Equal("new", runtime.Host.RoutingMap["id-files"].LaunchCommand);
     }
 
+    [Fact]
+    public async Task Refusing_plaintext_applies_at_once_even_when_the_hub_denies_it()
+    {
+        await using var runtime = await Runtime.StartAsync(message => message.PayloadCase == Kind.PublishMcpServer
+            ? [FakeHub.Deny("Not now.", message.PublishMcpServer.RequestId)]
+            : null);
+        await runtime.SyncAsync(Server("files"), Server("notes"));
+        Assert.All((await runtime.Connection.NextAsync(Kind.SyncMcpServers)).SyncMcpServers.Servers,
+            server => Assert.False(server.EncryptedOnly));
+
+        var encrypted = Server("files");
+        encrypted.EncryptedOnly = true;
+        await runtime.ReconcileAsync(encrypted, Server("notes")).WaitAsync(FakeHub.Deadline);
+
+        var published = (await runtime.Connection.NextAsync(Kind.PublishMcpServer)).PublishMcpServer;
+        Assert.Equal(("files", true), (published.DisplayName, published.EncryptedOnly));
+        Assert.True(runtime.Host.RoutingMap["id-files"].EncryptedOnly);
+        Assert.False(runtime.Host.RoutingMap["id-notes"].EncryptedOnly);
+
+        // The complete list, sent on every new connection, carries it too.
+        await runtime.SyncAsync(encrypted);
+        Assert.True((await runtime.Connection.NextAsync(Kind.SyncMcpServers)).SyncMcpServers.Servers[0].EncryptedOnly);
+    }
+
     private static LocalMcpServer Server(string name, string command = "cat") =>
         new() { DisplayName = name, LaunchCommand = command };
 
