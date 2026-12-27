@@ -1491,6 +1491,9 @@ public sealed class SpaceMcpTelemetryTests
             return Result.Response;
         }
 
+        public async Task<MemberToolDispatch> DispatchMemberToolCallAsync(string jsonRpc, CancellationToken ct) =>
+            MemberToolDispatch.FromOrdinary(await DispatchToolCallAsync(jsonRpc));
+
         public async Task<SpaceMcpToolCallResult> DispatchToolCallAsync(string jsonRpc)
         {
             ObservedCalls++;

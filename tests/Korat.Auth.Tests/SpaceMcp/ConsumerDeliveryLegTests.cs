@@ -72,6 +72,8 @@ public class ConsumerDeliveryLegTests
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<string> InitializeAsync(SpaceMcpSessionContext ctx, string clientInitializeJson) => throw new NotSupportedException();
         public Task<string?> DispatchAsync(string jsonRpc) => throw new NotSupportedException();
+        public Task<MemberToolDispatch> DispatchMemberToolCallAsync(string jsonRpc, CancellationToken ct) =>
+            throw new NotSupportedException();
         public Task<SpaceMcpToolCallResult> DispatchToolCallAsync(string jsonRpc) => throw new NotSupportedException();
         public Task<long> NextListChangedAsync(long knownCursor) => throw new NotSupportedException();
         public Task<SpaceMcpNotifications> NextNotificationsAsync(long knownCursor, CancellationToken cancellationToken = default) => throw new NotSupportedException();

@@ -956,8 +956,17 @@ public sealed partial class SpaceMcpAggregatorGrain(
         return await HandleToolCallAsync(msg, attributeTool: true);
     }
 
-    private async Task<SpaceMcpToolCallResult> HandleToolCallAsync(JsonRpcMessage msg, bool attributeTool)
+    private async Task<SpaceMcpToolCallResult> HandleToolCallAsync(JsonRpcMessage msg, bool attributeTool) =>
+        (await DispatchToolRouteAsync(msg, attributeTool)).Ordinary!;
+
+    private async Task<MemberToolDispatch> DispatchToolRouteAsync(JsonRpcMessage msg, bool attributeTool,
+        JsonObject? memberRequest = null, DateTimeOffset expiry = default, CancellationToken ct = default,
+        bool selectedOnly = false)
     {
+        static MemberToolDispatch Ordinary(string? response, SpaceMcpToolCallReason reason,
+            string? server = null, string? tool = null) =>
+            MemberToolDispatch.FromOrdinary(new(response, reason, server, tool));
+
         ToolRoute? route = null;
         string? toolId = null;
         try
@@ -971,52 +980,64 @@ public sealed partial class SpaceMcpAggregatorGrain(
             // first authorization await. This lookup alone never authorizes a route.
             var pin = Member;
             var actionRequest = CaptureActionRequest();
+            ToolRoute? original = null;
             MemberToolSelection? selection = null;
             if (pin is not null)
             {
-                if (!string.IsNullOrEmpty(name) && _catalog.TryResolve(name, out var original))
+                if (!string.IsNullOrEmpty(name) && _catalog.TryResolve(name, out original))
                     selection = SelectMemberTool(original);
-                if (!await PrepareMemberCatalogAsync())
-                    return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
+                if (!await PrepareMemberCatalogAsync(ct).WaitAsync(ct))
+                    return Ordinary(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."), SpaceMcpToolCallReason.GrantUnavailable);
             }
             if (string.IsNullOrEmpty(name))
-                return new(JsonRpcMessage.Error(msg.Id, -32602, "missing tool name"), SpaceMcpToolCallReason.InvalidRequest);
+                return Ordinary(JsonRpcMessage.Error(msg.Id, -32602, "missing tool name"), SpaceMcpToolCallReason.InvalidRequest);
 
             PendingAction? action = null;
             if (pin is not null)
             {
-                // Resolve again after the authority wait. A hidden name and an
+                // Recheck the captured route after the authority wait. A hidden name and an
                 // unknown name have the same response and no tool attribution.
-                if (!_catalog.TryResolve(name, out var candidate) ||
-                    candidate is not { Kind: RouteKind.Tool } || candidate.ServerId != pin.ServerId ||
-                    await SelectActionAsync(actionRequest, candidate, selection) is not { } chosen)
-                    return new(JsonRpcMessage.Error(msg.Id, -32601, "unknown tool"), SpaceMcpToolCallReason.UnresolvedTool);
+                if (original is not { Kind: RouteKind.Tool } || original.ServerId != pin.ServerId ||
+                    !_catalog.TryResolve(name, out var current) || current != original ||
+                    await SelectActionAsync(actionRequest, original, selection, ct).WaitAsync(ct) is not { } chosen)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    return Ordinary(JsonRpcMessage.Error(msg.Id, -32601, "unknown tool"), SpaceMcpToolCallReason.UnresolvedTool);
+                }
                 action = chosen;
-                route = candidate;
+                route = original;
             }
             else if (!_catalog.TryResolve(name, out route) || route is null)
-                return new(JsonRpcMessage.Error(msg.Id, -32601, $"unknown tool: {name}"), SpaceMcpToolCallReason.UnresolvedTool);
+                return Ordinary(JsonRpcMessage.Error(msg.Id, -32601, $"unknown tool: {name}"), SpaceMcpToolCallReason.UnresolvedTool);
 
             // A registered name is metadata supplied by the publisher. Keep its raw value out of telemetry.
             toolId = attributeTool && route.OriginalName is { } originalName
                 ? Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(originalName)))
                 : null;
 
-            // The reader has selected the restricted action. There is no
-            // coordinated sender yet. Never fall through to either transport.
             if (action?.Ticket?.Selection is not null)
-                return new(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."),
+            {
+                if (memberRequest is not null)
+                    return await SendSelectedActionAsync(msg, memberRequest, route, action, expiry, ct);
+                // The two legacy dispatch methods cannot release a selected reply.
+                return Ordinary(JsonRpcMessage.Error(msg.Id, -32000, "Server unavailable."),
                     SpaceMcpToolCallReason.BackendUnavailable, route.ServerId, toolId);
+            }
+            if (selectedOnly || ct.IsCancellationRequested) return MemberToolDispatch.Withheld();
 
             var (response, reason) = route.Kind == RouteKind.Tool
                 ? await HandleToolRouteAsync(msg, route, action)
                 : await HandleRequestAccessRouteAsync(msg, route);
-            return new(response, reason, route.ServerId, toolId);
+            return Ordinary(response, reason, route.ServerId, toolId);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return MemberToolDispatch.Withheld();
         }
         catch (Exception)
         {
             logger.LogWarning("Space-MCP: tools/call failed unexpectedly serverId={ServerId}", route?.ServerId);
-            return new(JsonRpcMessage.Error(msg.Id, -32603, "internal error"),
+            return Ordinary(JsonRpcMessage.Error(msg.Id, -32603, "internal error"),
                 SpaceMcpToolCallReason.InternalError, route?.ServerId, toolId);
         }
     }

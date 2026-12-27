@@ -2,8 +2,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Persistence;
 
-// One initial route per confirmed attempt, plus a receiver for a publication. Invocation clears the
-// edit hold; only an observed return or a proven skip clears the removal hold.
+// One initial route, an optional remote receiver and one final HTTP output per attempt.
+// For HTTP, ReservationId identifies the response write and Digest covers the transformed reply.
+// Invocation clears the edit hold. Only a witnessed return or proven skip settles this output.
 public sealed class MemberActionOutput
 {
     public Guid AttemptId { get; init; }
@@ -24,7 +25,7 @@ public sealed class MemberActionOutput
             b.ToTable("MemberActionOutputs", t =>
             {
                 t.HasCheckConstraint("MemberActionOutputStage", """
-                    "Stage" IN ('local', 'publication', 'receiver')
+                    "Stage" IN ('local', 'publication', 'receiver', 'http')
                     """);
                 t.HasCheckConstraint("MemberActionOutputIdentity", """
                     "AttemptId" <> '00000000-0000-0000-0000-000000000000'

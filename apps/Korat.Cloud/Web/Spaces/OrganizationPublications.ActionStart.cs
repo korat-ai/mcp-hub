@@ -53,7 +53,7 @@ internal sealed partial class OrganizationPublications
     // A response is a new decision. Both releases take the same locks, in
     // the same order, and reconstruct the complete original selection.
     private async Task<PinnedActionDecision?> PinActionDecisionAsync(KoratDbContext db,
-        MemberActionDispatch dispatch, CancellationToken ct)
+        MemberActionDispatch dispatch, CancellationToken ct, ResponseRequest? response = null)
     {
         var evidence = dispatch.Evidence;
         var worker = evidence.Worker;
@@ -70,13 +70,17 @@ internal sealed partial class OrganizationPublications
         if (await PinVerifiedMemberAsync(db, binding, clock.GetUtcNow(), ct, editingActions: true) is not { } member)
             return null;
         var service = member.Service;
+        // Pin the token after the authorization and before receiver/session
+        // locks. Never upgrade a shared activation lock on the HTTP leg.
+        if (response is not null && !await PinResponseIdentityAsync(db, service, response,
+            service.CheckedAt, ct, dispatch.ReceiverId)) return null;
         var scope = ActionScope(service);
         var pin = scope.Pin;
         if (!scope.IsWellFormed() || pin.GrantId != evidence.GrantId || scope.Consumer.Value != evidence.ConsumerId ||
             scope.ActivationVersion != worker.ActivationVersion) return null;
         var handle = await db.Set<MemberBackendIntent>().Where(b => b.SessionId == evidence.SessionId)
             .Select(b => b.Handle).SingleOrDefaultAsync(ct);
-        if (string.IsNullOrWhiteSpace(handle) ||
+        if (string.IsNullOrWhiteSpace(handle) || response is not null && response.Handle != handle ||
             SpaceMcpConsumerIdentity.SyntheticConnectionId(handle).Value != evidence.ConnectionId) return null;
         var key = new MemberToolWitnessKey(pin, evidence.ConsumerId, handle, dispatch.ReceiverId, evidence.SessionId,
             evidence.ConnectionId, dispatch.ObserverId, dispatch.ObservationRevision, dispatch.SnapshotId, worker.StreamId);

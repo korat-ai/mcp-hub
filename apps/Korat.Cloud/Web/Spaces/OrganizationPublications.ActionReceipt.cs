@@ -8,6 +8,27 @@ internal enum MemberReceiptProof { Missing, Withheld, Confirmed }
 
 internal sealed partial class OrganizationPublications
 {
+    // The grain and HTTP writer both require the exact source start and
+    // its admitted output. Only the grain may wait for the invocation.
+    private sealed record ReceiptRow(Guid StartReservation, string State);
+
+    private static IQueryable<ReceiptRow> ActionReceiptRows(KoratDbContext db,
+        Korat.GrainInterfaces.MemberActionDispatch d, MemberActionTicket ticket, string digest)
+    {
+        var e = d.Evidence;
+        return from output in db.Set<MemberActionOutput>()
+               join start in db.Set<MemberActionStart>() on output.AttemptId equals start.AttemptId
+               where output.AttemptId == d.AttemptId && output.Digest == digest &&
+                   output.ActivationId == e.ActivationId && output.GrantId == e.GrantId &&
+                   (output.Stage == "local" || output.Stage == "receiver") &&
+                   start.State == "started" && start.ActivationId == e.ActivationId &&
+                   start.OrganizationId == ticket.Scope.Organization.Value && start.GrantId == e.GrantId &&
+                   start.ActivationVersion == e.Worker.ActivationVersion && start.PolicyRevision == d.PolicyRevision &&
+                   start.SessionId == e.SessionId && start.ExecutionId == e.Worker.ExecutionId &&
+                   start.RequestId == d.RequestId
+               select new ReceiptRow(start.ReservationId, output.State);
+    }
+
     // A callback can outrun the sender's invocation record. A return can
     // only be recorded *after* the callback, so never wait for a return here.
     // Both the source identity and the exact output digest are required.
@@ -15,7 +36,6 @@ internal sealed partial class OrganizationPublications
         Func<bool> stillWaiting, CancellationToken ct)
     {
         var d = reply.Dispatch;
-        var e = d.Evidence;
         var digest = reply.Digest();
         if (d.AdmissionDigest != MemberActionOffer.AdmissionDigest(ticket.Admission, ticket.Scope) ||
             d.ReceiverId != ticket.Admission.ReceiverId || d.Generation != ticket.Selection?.Generation ||
@@ -33,24 +53,14 @@ internal sealed partial class OrganizationPublications
                 o => o.AttemptId == d.AttemptId && (o.Stage != "local" || o.State != "skipped"), token) &&
                 stillWaiting() ? MemberReceiptProof.Confirmed : MemberReceiptProof.Missing;
 
-        var proofs = from output in db.Set<MemberActionOutput>()
-                     join start in db.Set<MemberActionStart>() on output.AttemptId equals start.AttemptId
-                     where output.AttemptId == d.AttemptId && output.Digest == digest &&
-                         output.ActivationId == e.ActivationId && output.GrantId == e.GrantId &&
-                         (output.Stage == "local" || output.Stage == "receiver") &&
-                         start.State == "started" && start.ActivationId == e.ActivationId &&
-                         start.OrganizationId == ticket.Scope.Organization.Value && start.GrantId == e.GrantId &&
-                         start.ActivationVersion == e.Worker.ActivationVersion && start.PolicyRevision == d.PolicyRevision &&
-                         start.SessionId == e.SessionId && start.ExecutionId == e.Worker.ExecutionId &&
-                         start.RequestId == d.RequestId
-                     select output.State;
+        var proofs = ActionReceiptRows(db, d, ticket, digest);
         var delay = 10;
         var matched = false;
         try
         {
             while (stillWaiting())
             {
-                var state = await proofs.SingleOrDefaultAsync(token);
+                var state = (await proofs.SingleOrDefaultAsync(token))?.State;
                 if (!stillWaiting()) break;
                 if (state is "invoked" or "returned") return MemberReceiptProof.Confirmed;
                 if (state != "pending") break;

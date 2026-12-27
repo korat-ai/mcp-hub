@@ -155,6 +155,41 @@ PRODUCT_CASES = {
         "EmployeeActionFieldsCompareBothSidesWithoutChangingSearchOrAudit",
         "EmployeeActionFieldsRequireUnambiguousHeadersAndTwoEligibleVersions",
         "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions",
+        "ActionHttpRpcPreservesOneSelectedCallAndValidatesBothWireForms",
+        "ActionHttpRpcHiddenAndUnknownAreIdenticalAndNotificationHasNoWrite",
+        *((method, f"telemetry: {telemetry}")
+          for method in (
+              "RegisteredActionHttpReturnsExactSelectedBytesInBothTelemetryModes",
+              "RegisteredActionHttpPreservesErrorDataAndDistinguishesRefusal",
+              "RegisteredActionHttpKeepsHiddenAndOrdinaryCallsAndNotificationsSeparate",
+              "RegisteredActionHttpRemainsClosedWithoutDeliveryOptIn",
+              "RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding",
+              "RegisteredActionHttpCancellationAtDispatchNeverBecomesAServerError",
+          ) for telemetry in (False, True)),
+        *(("RegisteredActionHttpRejectsAChangedDecisionBeforeReservation",
+           f'telemetry: {telemetry}, change: "{change}"')
+          for telemetry in (False, True)
+          for change in ("remove", "restore", "close", "withdraw", "generation")),
+        *(("RegisteredActionHttpRetainsOneAttemptAcrossTheCommitGap",
+           f'telemetry: {telemetry}, outcome: "{outcome}"')
+          for telemetry in (False, True)
+          for outcome in ("return", "lost-commit", "cancel", "expire", "withdraw")),
+        *(("RegisteredActionHttpOrdersTheEditWithWriterInvocation",
+           f'telemetry: {telemetry}, outcome: "{outcome}"')
+          for telemetry in (False, True)
+          for outcome in ("return", "withdraw", "partial", "cancel")),
+        *(("RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody",
+           f"telemetry: {telemetry}, afterUpdate: {after}, transient: {transient}")
+          for telemetry in (False, True) for after in (False, True) for transient in (False, True)),
+        *(("RegisteredActionHttpDelayedReturnConfirmationKeepsExactOutstandingWrite",
+           f"telemetry: {telemetry}, timeOut: {timeout}")
+          for telemetry in (False, True) for timeout in (False, True)),
+        *(("RegisteredActionHttpLosesBothInvocationAcknowledgements",
+           f"telemetry: {telemetry}, afterUpdate: {after}")
+          for telemetry in (False, True) for after in (False, True)),
+        *(("RegisteredActionHttpLosesBothReturnProgressAcknowledgementsWithoutInventingConfirmation",
+           f"telemetry: {telemetry}, afterUpdate: {after}")
+          for telemetry in (False, True) for after in (False, True)),
         *(("ActionWaiterStopsDuringDelayedAcknowledgementWithoutStallingTheNextRead", f"expire: {value}")
           for value in (False, True)),
         "ActionWaiterCloseAfterReplyInterruptsTheDelayedAcknowledgement",
@@ -475,6 +510,8 @@ PRODUCT_CASES = {
         "WitnessedPostsIsolateChangesBetweenGrants",
     ),
     f"{AUTH_PROJECT}.SpaceMcp.MemberCatalogTests": (
+        "ActionHttpRpcOrdinaryCallSelectsOnceAndRechecksTheOriginalTicket",
+        "ActionHttpRpcCancelledAuthorityReadDoesNotWaitForProviderOrStartTheTool",
         *(("MemberCatalogActionOrdinaryIdleAndReopenRequiresCurrentRevision",
            f"observed: {observed}, retry: {retry}, revisionChanged: {revision_changed}")
           for observed in (False, True) for retry in (False, True) for revision_changed in (False, True)),
@@ -642,6 +679,9 @@ PRODUCT_CASES = {
         "Get_Unauthenticated_Returns401",
     ),
     f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
+        "MemberActionHttpOutputUpgradePreservesOrdinaryWritesAndLocalHistory",
+        "MemberActionHttpOutputBindsOneWriteAndRollsBackMismatchesAndCoverage",
+        "MemberActionHttpOutputRequiresReceiverInvocationAndNeverConfirmsSkipOrUncertainty",
         "MemberActionTransferUpgradePreservesOldWritersAndLocalHistory",
         "MemberActionTransferBindsOnePublicationAndRejectsOldClaimsAndMixedReceipts",
         "MemberActionTransferSerializesReceiverAdmissionAndWithholdingInBothOrders",
