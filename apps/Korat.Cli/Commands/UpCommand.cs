@@ -6,6 +6,7 @@ using Korat.Cli.Gateway;
 using Korat.Cli.Mcp;
 using Korat.Cli.Service;
 using Korat.Cli.Util;
+using Korat.Protocol;
 using Korat.Relay.V1;
 
 namespace Korat.Cli.Commands;
@@ -70,6 +71,9 @@ public static class UpCommand
         {
             servers = identity.McpServers;
         }
+
+        if (LoadPublisherKey("") is not { } publisherKey) return;
+        using var publisherKeyLifetime = publisherKey;
 
         var nodeName = string.IsNullOrWhiteSpace(displayName) ? Environment.MachineName : displayName;
         using var cts = new CancellationTokenSource();
@@ -143,7 +147,8 @@ public static class UpCommand
                     await using var bridge = new SessionBridge(connection, emptyMap,
                         readServers: connection.MemberDispatchEnabled
                             ? () => store.ReadPublisherServers(identity)
-                            : null);
+                            : null,
+                        identity: publisherKey);
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
                     List<GatewayToNodeMessage>? buffered = null;
@@ -222,6 +227,26 @@ public static class UpCommand
         }
 
         Console.WriteLine("Publisher runtime stopped.");
+    }
+
+    /// <summary>
+    /// The key this computer signs encrypted sessions with. Null after a message to the user:
+    /// starting with another key would look like an attack to every connector.
+    /// </summary>
+    internal static E2ePublisherIdentity? LoadPublisherKey(string prefix)
+    {
+        try
+        {
+            var key = PublisherIdentityStore.LoadOrCreate();
+            Console.WriteLine($"{prefix}Publisher key: {key.Fingerprint}");
+            return key;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine(prefix + ex.Message);
+            Environment.ExitCode = 1;
+            return null;
+        }
     }
 
     private static async Task HeartbeatLoopAsync(NodeGatewayConnection connection, CancellationToken ct)

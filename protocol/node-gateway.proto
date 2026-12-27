@@ -375,12 +375,11 @@ message RegisterPushToken {
 //     The cloud sees: session_id, agent_client_id, publisher_node_id, offer.pub_key,
 //     answer.pub_key, offer.salt, confirm.confirm_tag, all frame ciphertexts + metadata.
 //     With only public keys it cannot compute the ECDH shared secret; K_payload ≡ opaque.
-//   ACTIVE cloud (MITM, key-swap): CAN substitute pub_key in the offer/answer.
-//     The confirm tags (HMAC over the transcript hash that binds both keys) do NOT prevent
-//     this — a key-swapping relay can produce consistent tags on a forged transcript.
-//     This is a DOCUMENTED RESIDUAL. Upgrade path: long-term publisher identity keypair
-//     signs "answer.pub_key || transcript_hash"; agent TOFU-pins the fingerprint;
-//     owner pins via console. That rides in a later additive E2eKeyAnswer field.
+//   ACTIVE cloud (MITM, key-swap): can substitute pub_key in the offer/answer, and the confirm
+//     tags do not reveal it — such a relay produces consistent tags on a forged transcript.
+//     The publisher's identity signature does: the consumer compares identity_key with the key
+//     it saw on first use or was given in advance. Only the first contact without a key given in
+//     advance relies on the relay being honest.
 //   DOWNGRADE (cloud sends E2eNotSupported to honest agent): visible to both sides — agent
 //     emits a loud downgrade warning and, under --e2e=require, closes the session.
 //
@@ -418,6 +417,11 @@ message E2eKeyAnswer {
   // without out-of-band identity resolution. Old clouds omit this field (proto3 default "")
   // → both sides fall back to empty string (same behaviour as before this field existed).
   string publisher_node_id = 6;
+  // Who answered (CRYPTO.md §2.7). A consumer that requires encryption refuses an answer without
+  // these fields. The relay forwards them unchanged; older consumers ignore them.
+  bytes  identity_key       = 7; // the runtime's long-lived P-256 public key, SPKI DER encoding
+  bytes  identity_signature = 8; // ECDSA over the transcript hash and server_name; r || s, 64 bytes
+  string server_name        = 9; // the server this runtime starts for the session
 }
 
 // Agent → cloud → publisher: close the handshake; confirms agent derived the same session key.

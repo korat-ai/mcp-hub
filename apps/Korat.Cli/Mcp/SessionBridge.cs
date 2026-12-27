@@ -84,10 +84,18 @@ internal sealed partial class SessionBridge : IAsyncDisposable
     private volatile bool _disposed;
     private Task? _disposeTask;
 
+    // Signs the handshake, so that a connector can tell this runtime from a relay in between.
+    private readonly E2ePublisherIdentity? _identity;
+
+    // Sessions whose consumer asked for encryption. They never carry plaintext, also when the
+    // handshake fails: otherwise a relay could drop one message of it and continue in the open.
+    private readonly ConcurrentDictionary<string, byte> _encryptedSessions = new();
+
     public SessionBridge(ISessionBridgeGateway gateway, IReadOnlyDictionary<string, McpServerSpec> routingMap,
         Func<McpServerSpec, IMcpServerProcess>? launch = null, TimeProvider? clock = null,
-        Func<IReadOnlyList<LocalMcpServer>>? readServers = null)
+        Func<IReadOnlyList<LocalMcpServer>>? readServers = null, E2ePublisherIdentity? identity = null)
     {
+        _identity = identity;
         _gateway = gateway;
         _routingMap = new Dictionary<string, McpServerSpec>(routingMap);
         _launch = launch;
@@ -158,17 +166,38 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         if (_disposed) return;
         var sessionId = offer.SessionId;
 
-        if (offer.Curve != "p256")
+        if (offer.Version != 1 || offer.Curve != "p256")
         {
             Console.Error.WriteLine(
-                $"[e2e] Unsupported curve '{offer.Curve}' in offer for session {sessionId}.");
+                $"[e2e] Unsupported key offer for session {sessionId} (version {offer.Version}, curve '{offer.Curve}').");
+            Refuse(sessionId, "unsupported-key-offer");
             return;
         }
 
-        if (_e2eConfirmPending.ContainsKey(sessionId) || _e2eCiphers.ContainsKey(sessionId))
+        McpServerSpec? spec;
+        lock (_memberGate)
         {
-            Console.Error.WriteLine(
-                $"[e2e] Duplicate E2eKeyOffer for session {sessionId} — ignoring.");
+            if (_disposed || _closed.Contains(sessionId) || _members.ContainsKey(sessionId)) return;
+            if (_encryptedSessions.ContainsKey(sessionId))
+            {
+                Console.Error.WriteLine(
+                    $"[e2e] Duplicate E2eKeyOffer for session {sessionId} — ignoring.");
+                return;
+            }
+            // The server is settled here and signed below. The relay names a server in every frame
+            // too, and could otherwise start a different one than the consumer was told about.
+            if (!_sessions.ContainsKey(sessionId)
+                && (_sessionSpecs.TryGetValue(sessionId, out spec) || _routingMap.TryGetValue(offer.McpServerId, out spec)))
+            {
+                _sessionSpecs[sessionId] = spec;
+                _encryptedSessions[sessionId] = 0;
+            }
+            else spec = null;
+        }
+        if (spec is null)
+        {
+            Console.Error.WriteLine($"[e2e] Key offer for session {sessionId} names no server that can start — refusing.");
+            Refuse(sessionId, "unexpected-key-offer");
             return;
         }
 
@@ -203,6 +232,7 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         {
             Console.Error.WriteLine(
                 $"[e2e] ECDH derivation failed for session {sessionId}: {ex.Message}");
+            Refuse(sessionId, "encryption-failed");
             return;
         }
 
@@ -232,20 +262,27 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         // Send the answer.
         try
         {
-            await _gateway.SendE2eKeyAnswerAsync(
-                sessionId,
-                version: 1,
-                curve: "p256",
-                pubKey: publisherSpki,
-                confirmTag: publisherTagFinal,
-                cancellationToken: ct);
+            var answer = new E2eKeyAnswer
+            {
+                SessionId = sessionId,
+                Version = 1,
+                Curve = "p256",
+                PubKey = ByteString.CopyFrom(publisherSpki),
+                ConfirmTag = ByteString.CopyFrom(publisherTagFinal),
+            };
+            if (_identity is not null)
+            {
+                answer.ServerName = spec.DisplayName;
+                answer.IdentityKey = ByteString.CopyFrom(_identity.PublicKey);
+                answer.IdentitySignature = ByteString.CopyFrom(_identity.Sign(transcriptHash, spec.DisplayName));
+            }
+            await _gateway.SendE2eKeyAnswerAsync(answer, ct);
         }
         catch (Exception ex)
         {
-            _e2eConfirmPending.TryRemove(sessionId, out _);
-            cipher.Dispose();
             Console.Error.WriteLine(
                 $"[e2e] Failed to send E2eKeyAnswer for session {sessionId}: {ex.Message}");
+            Refuse(sessionId, "encryption-failed");
             return;
         }
 
@@ -260,12 +297,11 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            // Timeout: remove the pending entry and dispose the pre-built cipher
-            // (it was never installed — HandleE2eKeyConfirm never fired or was too slow).
-            if (_e2eConfirmPending.TryRemove(sessionId, out var timedOutPending))
-                timedOutPending.Cipher.Dispose();
+            // Closing the session cancels the signal as well; then there is nothing left to do.
+            if (!_e2eConfirmPending.ContainsKey(sessionId)) return;
             Console.Error.WriteLine(
-                $"[e2e] Timed out waiting for E2eKeyConfirm for session {sessionId} — falling back to plaintext.");
+                $"[e2e] Timed out waiting for E2eKeyConfirm for session {sessionId} — closing session.");
+            Refuse(sessionId, "encryption-timeout");
         }
     }
 
@@ -298,8 +334,9 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         {
             pending.Cipher.Dispose();
             Console.Error.WriteLine(
-                $"[e2e] Agent confirm tag FAILED for session {sessionId} — discarding.");
+                $"[e2e] Agent confirm tag FAILED for session {sessionId} — closing session.");
             pending.ConfirmSignal.TrySetResult();
+            Refuse(sessionId, "encryption-failed");
             return;
         }
 
@@ -384,13 +421,20 @@ internal sealed partial class SessionBridge : IAsyncDisposable
             {
                 Console.Error.WriteLine(
                     $"[e2e] AEAD decryption failed session={sessionId}: {ex.Message} — closing session.");
-                _ = CloseSessionAsync(sessionId);
+                Refuse(sessionId, "encryption-failed");
                 return Task.CompletedTask;
             }
         }
-        else if (enc == 0 && cipher is null)
+        else if (enc == 0 && cipher is null && capturedSpec.EncryptedOnly)
         {
-            // Plaintext path — no E2E negotiated (legacy or --e2e=off).
+            Console.Error.WriteLine(
+                $"[e2e] session={sessionId} is not encrypted, but '{capturedSpec.DisplayName}' accepts only encrypted sessions — refusing.");
+            Refuse(sessionId, "encryption-required");
+            return Task.CompletedTask;
+        }
+        else if (enc == 0 && cipher is null && !_encryptedSessions.ContainsKey(sessionId))
+        {
+            // Plaintext path — the consumer never asked for encryption.
             plaintext = bytes;
         }
         else
@@ -400,7 +444,7 @@ internal sealed partial class SessionBridge : IAsyncDisposable
             // or unexpected enc value. Fail closed without spawning any subprocess.
             Console.Error.WriteLine(
                 $"[e2e] enc/cipher mismatch session={sessionId} enc={enc} cipher={cipher is not null} — closing session (fail-closed).");
-            _ = CloseSessionAsync(sessionId);
+            Refuse(sessionId, "encryption-mismatch");
             return Task.CompletedTask;
         }
 
@@ -597,7 +641,19 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         }
         if (_e2eCiphers.TryRemove(sessionId, out var cipher))
             cipher.Dispose();
+        _encryptedSessions.TryRemove(sessionId, out _);
         return ending;
+    }
+
+    /// <summary>
+    /// Ends a session that must not continue and tells the consumer why. Closing alone reports
+    /// only sessions that have a subprocess, and a refused one usually has none yet.
+    /// </summary>
+    private void Refuse(string sessionId, string reason)
+    {
+        var started = _sessions.ContainsKey(sessionId);
+        _ = CloseSessionAsync(sessionId);
+        if (!started) _ = NotifyClosedAsync(sessionId, reason);
     }
 
     private async Task EndSessionAsync(string sessionId, Lazy<SessionContext> lazy)

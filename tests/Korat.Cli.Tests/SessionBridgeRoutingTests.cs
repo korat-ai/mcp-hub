@@ -264,9 +264,7 @@ public class SessionBridgeRoutingTests
             return Task.CompletedTask;
         }
 
-        public Task SendE2eKeyAnswerAsync(
-            string sessionId, uint version, string curve, byte[] pubKey, byte[] confirmTag,
-            CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task SendE2eKeyAnswerAsync(E2eKeyAnswer answer, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task SendFrameAsync(
             string sessionId, ReadOnlyMemory<byte> ciphertext, ulong sequenceNumber,

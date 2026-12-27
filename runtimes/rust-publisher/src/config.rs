@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{Error, Result, crypto::Identity};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -36,6 +36,7 @@ pub struct Config {
     pub registration_command: String,
     pub session_idle_timeout: Duration,
     pub launch: Launch,
+    pub identity: Identity,
 }
 
 pub struct Launch {
@@ -141,6 +142,7 @@ impl Config {
             registration_name,
             registration_command: format!("rust-stdio-v1:{descriptor}"),
             session_idle_timeout: Duration::from_secs(local.session_idle_timeout_seconds),
+            identity: Identity::derive(&key)?,
             launch: Launch {
                 executable,
                 args: local.args,

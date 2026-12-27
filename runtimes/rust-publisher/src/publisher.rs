@@ -365,7 +365,12 @@ impl Publisher {
                 .reject(offer.session_id, "unapproved-publication")
                 .await;
         }
-        let Ok((answer, key)) = PendingKey::answer(&offer, &self.config.node_id) else {
+        let Ok((answer, key)) = PendingKey::answer(
+            &offer,
+            &self.config.node_id,
+            &self.config.identity,
+            &self.config.registration_name,
+        ) else {
             return self.reject(offer.session_id, "unsupported-key-offer").await;
         };
         self.relay.send(Up::E2eKeyAnswer(answer)).await?;

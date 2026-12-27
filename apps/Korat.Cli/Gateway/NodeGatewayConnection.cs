@@ -447,24 +447,8 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
     /// <summary>
     /// 031: Publisher → cloud: send an E2eKeyAnswer for the given session.
     /// </summary>
-    public Task SendE2eKeyAnswerAsync(
-        string sessionId,
-        uint version,
-        string curve,
-        byte[] pubKey,
-        byte[] confirmTag,
-        CancellationToken cancellationToken = default)
-        => WriteAsync(new NodeToGatewayMessage
-        {
-            E2EKeyAnswer = new E2eKeyAnswer
-            {
-                SessionId = sessionId,
-                Version = version,
-                Curve = curve,
-                PubKey = ByteString.CopyFrom(pubKey),
-                ConfirmTag = ByteString.CopyFrom(confirmTag),
-            }
-        }, cancellationToken);
+    public Task SendE2eKeyAnswerAsync(E2eKeyAnswer answer, CancellationToken cancellationToken = default)
+        => WriteAsync(new NodeToGatewayMessage { E2EKeyAnswer = answer }, cancellationToken);
 
     /// <summary>
     /// 031: Agent → cloud: send E2eKeyConfirm to close the handshake.

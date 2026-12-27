@@ -264,8 +264,7 @@ public sealed partial class MemberPublisherContractTests
         public Task SendCloseSessionAsync(string sessionId, string reason, CancellationToken cancellationToken = default) =>
             FromPublisher.WriteAsync(new() { CloseSession = new() { SessionId = sessionId, Reason = reason } }, cancellationToken);
 
-        public Task SendE2eKeyAnswerAsync(string sessionId, uint version, string curve, byte[] pubKey, byte[] confirmTag,
-            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task SendE2eKeyAnswerAsync(E2eKeyAnswer answer, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task SendE2eFrameAsync(string sessionId, ReadOnlyMemory<byte> wirePayload, ulong sequenceNumber,
             string direction, FrameMetadata meta, CancellationToken cancellationToken = default) => throw new NotSupportedException();

@@ -290,6 +290,12 @@ public sealed class LocalMcpServer
     public string LaunchCommand { get; set; } = string.Empty;
     public string LaunchArguments { get; set; } = string.Empty;
 
+    /// <summary>
+    /// This computer refuses every session for the server that is not end-to-end encrypted,
+    /// whatever the hub asks for. Set with <c>korat mcp add --encrypted-only</c>.
+    /// </summary>
+    public bool EncryptedOnly { get; set; }
+
     // Provisioned only by the local operator. Never inferred from a name or a gateway ack.
     public string? MemberProfileId { get; set; }
     public string? MemberServerId { get; set; }
