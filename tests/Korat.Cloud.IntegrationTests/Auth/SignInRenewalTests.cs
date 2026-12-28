@@ -262,7 +262,7 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
     }
 
     /// <summary>The sign-in provider: which tokens are valid now, and whose they are.</summary>
-    private sealed class Provider : ISsoTokenValidator
+    internal sealed class Provider : ISsoTokenValidator
     {
         private readonly ConcurrentDictionary<string, SsoPrincipal> _tokens = new();
 
