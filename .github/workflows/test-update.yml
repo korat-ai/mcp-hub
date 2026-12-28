@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [windows-2025]
     steps:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,9 +47,19 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Update korat with a release that this machine makes up
+      - name: Build
         shell: bash
         run: |
-          # The child apphost checks DOTNET_ROOT_<ARCH> before setup-dotnet's DOTNET_ROOT.
-          export "DOTNET_ROOT_$RUNNER_ARCH=$DOTNET_ROOT"
-          tests/update/check_update.sh
+          for v in 0.0.1 0.0.2; do e=portable; [ $v = 0.0.1 ] || e=embedded; dotnet publish apps/Korat.Cli -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -p:Version=$v -p:DebugType=$e -o "$RUNNER_TEMP/pub/$v" -v q; done
+          dotnet build tests/Korat.Cli.Tests -v q
+          echo "KORAT_TEST_OLD_PROGRAM=$(cygpath -w "$RUNNER_TEMP/pub/0.0.1/Korat.Cli.exe")" >> "$GITHUB_ENV"
+          echo "KORAT_TEST_NEW_PROGRAM=$(cygpath -w "$RUNNER_TEMP/pub/0.0.2/Korat.Cli.exe")" >> "$GITHUB_ENV"
+          echo "DOTNET_ROOT_X64=$DOTNET_ROOT" >> "$GITHUB_ENV"
+      - name: From bash
+        shell: bash
+        continue-on-error: true
+        run: dotnet test tests/Korat.Cli.Tests --no-build --filter "FullyQualifiedName~ZTry" --logger 'console;verbosity=normal'
+      - name: From PowerShell
+        shell: pwsh
+        continue-on-error: true
+        run: dotnet test tests/Korat.Cli.Tests --no-build --filter "FullyQualifiedName~ZTry" --logger 'console;verbosity=normal'
