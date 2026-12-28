@@ -1,12 +1,14 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 
 namespace Korat.Cli.Service;
 
 /// <summary>
-/// Remembers which process is the background publisher where no service manager does: the
-/// Windows logon fallback. Every korat command runs the same executable, so its path cannot tell
-/// the publisher from an MCP client's `korat connect`, or from the command that wants to stop it.
+/// Remembers which process is the background publisher on Windows. For the logon fallback no service
+/// manager does, and the Task Scheduler tells it only in the language of Windows. Every korat command
+/// runs the same executable, so its path cannot tell the publisher from an MCP client's
+/// `korat connect`, or from the command that wants to stop it.
 /// </summary>
 internal sealed class ServiceProcessFile(string path)
 {
@@ -48,8 +50,15 @@ internal sealed class ServiceProcessFile(string path)
             return null; // not running
         }
 
-        if (Math.Abs(process.StartTime.ToUniversalTime().Ticks - startTicks) <= StartTimeTolerance.Ticks)
-            return process;
+        try
+        {
+            if (Math.Abs(process.StartTime.ToUniversalTime().Ticks - startTicks) <= StartTimeTolerance.Ticks)
+                return process;
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            // It belongs to somebody else, for example to Windows, or has just ended.
+        }
         process.Dispose();
         return null;
     }

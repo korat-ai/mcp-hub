@@ -114,7 +114,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     public async Task One_of_its_MCP_servers_cannot_remove_it(string command)
     {
         SkipWithoutThrowAwayMachine();
-        await SignInAsync($"@\"{Korat}\" service {command} 2>&1\r\n@echo ended with %errorlevel%.\r\n@\"{Child}\" ignore-stdin\r\n");
+        await SignInAsync($"@\"{Korat}\" service {command} 2>&1\r\n@echo ended with %errorlevel%\r\n@\"{Child}\" ignore-stdin\r\n");
         await KoratAsync(0, "installed successfully", "service", "install");
         var runtime = await RuntimeAsync();
         var connection = await _hub.NextConnectionAsync();
@@ -122,10 +122,11 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
         await connection.SendFrameAsync("a", "practice", "hello\n");
         var answer = await connection.ReadUntilAsync("a", "ended with ");
-        if (!answer.EndsWith('.')) answer += await connection.ReadUntilAsync("a", ".");
+        // The end of the line may come later, or may already be there.
+        if (!answer.EndsWith('\n')) answer += await connection.ReadUntilAsync("a", "\n");
 
         Assert.Contains("Nothing was changed. Run the command in a terminal of its own.", answer);
-        Assert.Contains("ended with 1.", answer);
+        Assert.Contains("ended with 1", answer);
         Assert.True(connection.IsOpen);
         Assert.Equal([runtime], await RuntimesAsync());
         Assert.True(await TaskExistsAsync());
@@ -184,7 +185,10 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     {
         SkipWithoutThrowAwayMachine();
         Assert.DoesNotContain("falling back", await KoratAsync(0, "Scheduled task 'KoratNode' registered.", true, "service", "install"));
-        await KoratAsync(0, "Installed : True", true, "service", "status");
+        // After a crash its process id may belong to Windows itself, and an ordinary user cannot look at that process.
+        var home = (await RunAsync("cmd.exe", true, "/d", "/c", "echo %USERPROFILE%")).Output.Trim();
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(home, ".korat")).FullName, "service.pid"), "4 1");
+        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", true, "service", "status"));
         await KoratAsync(0, "Scheduled task 'KoratNode' removed.", true, "service", "uninstall");
         Assert.False(await TaskExistsAsync());
 
