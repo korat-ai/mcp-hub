@@ -78,6 +78,7 @@ public static class UpCommand
         var nodeName = string.IsNullOrWhiteSpace(displayName) ? Environment.MachineName : displayName;
         using var cts = new CancellationTokenSource();
         using var signals = new ShutdownSignals(cts);
+        using var job = WindowsJob.Start();
 
         // ── Outer reconnect loop (Bug 2) ─────────────────────────────────────
         // On stream loss (cloud restart) reconnect rather than exiting — mirrors

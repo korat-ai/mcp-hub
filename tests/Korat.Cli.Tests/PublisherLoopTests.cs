@@ -36,7 +36,7 @@ public sealed class PublisherLoopTests
     [InlineData("up")]
     public async Task A_service_manager_stops_it_together_with_its_MCP_servers(params string[] command)
     {
-        Skip.If(OperatingSystem.IsWindows(), "Windows has no SIGTERM");
+        Skip.If(OperatingSystem.IsWindows(), "Windows has no SIGTERM, see WindowsStopTests");
         await using var hub = await FakeHub.StartAsync();
         await using var home = new KoratHome();
         // Tells its process id, then ignores that its stdin was closed.

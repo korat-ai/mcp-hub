@@ -258,6 +258,7 @@ public static class ServiceCommand
         // ── Cancellation (SIGINT/SIGTERM) ────────────────────────────────────
         using var cts = new CancellationTokenSource();
         using var signals = new ShutdownSignals(cts);
+        using var job = WindowsJob.Start();
 
         if (OperatingSystem.IsWindows())
         {

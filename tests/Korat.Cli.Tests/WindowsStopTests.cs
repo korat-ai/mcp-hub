@@ -23,13 +23,14 @@ public sealed class WindowsStopTests
         await using var home = new KoratHome();
         await PrepareAsync(hub, home);
         var korat = home.Start(command);
-        var servers = await ServeAsync(hub);
+        var servers = await ServeAsync(hub, korat);
 
         using var press = Process.Start(Child, ["press", key, korat.Process.Id.ToString(CultureInfo.InvariantCulture)]);
         await press.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
         Assert.Equal(0, press.ExitCode);
-        await korat.Process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
 
+        // Not WaitForExitAsync: it also waits for the output, which a server left behind keeps open.
+        Assert.True(korat.Process.WaitForExit(Patience), "korat is still running.");
         await AssertGoneAsync(servers);
         Assert.Equal(0, korat.Process.ExitCode);
     }
@@ -45,7 +46,7 @@ public sealed class WindowsStopTests
         await using var home = new KoratHome();
         await PrepareAsync(hub, home);
         var korat = home.Start(command);
-        var servers = await ServeAsync(hub);
+        var servers = await ServeAsync(hub, korat);
 
         korat.Process.Kill(entireProcessTree: false);
 
@@ -59,14 +60,13 @@ public sealed class WindowsStopTests
         await using var hub = await FakeHub.StartAsync();
         await using var home = new KoratHome();
         await PrepareAsync(hub, home);
-        // The scheduler passes no environment on, so a script sets it.
-        var script = Path.Combine(home.Directory, "run.cmd");
-        await File.WriteAllTextAsync(script, string.Join("\r\n",
-            ["@echo off", .. home.Variables.Select(v => $"set \"{v.Key}={v.Value}\""),
-             $"\"{KoratHome.BuiltExecutable("Korat.Cli")}\" service run > \"{home.Directory}\\task.log\" 2>&1", ""]));
+        // The task runs korat's own code, but in the process of a program that first sets the environment.
+        var run = Path.Combine(home.Directory, "run");
+        await File.WriteAllLinesAsync(run, [.. home.Variables.Select(v => $"{v.Key}={v.Value}"),
+            Path.ChangeExtension(KoratHome.BuiltExecutable("Korat.Cli"), ".dll"), "service", "run"]);
         // A name of its own: the installed service of this computer is not touched.
         var task = $"KoratTest-{Guid.NewGuid():N}";
-        await SchedulerAsync("/Create", "/TN", task, "/TR", $"\"{script}\"", "/SC", "ONCE", "/ST", "00:00", "/F");
+        await SchedulerAsync("/Create", "/TN", task, "/TR", $"\"{Child}\" run \"{run}\"", "/SC", "ONCE", "/ST", "00:00", "/F");
         try
         {
             await SchedulerAsync("/Run", "/TN", task);
@@ -82,6 +82,8 @@ public sealed class WindowsStopTests
         }
     }
 
+    // Longer than an orderly stop takes. The server ends by itself only 30 seconds after its start.
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
     private static readonly string Child = Path.Combine(AppContext.BaseDirectory, "PublisherTestChild.exe");
 
     private static async Task PrepareAsync(FakeHub hub, KoratHome home)
@@ -95,10 +97,11 @@ public sealed class WindowsStopTests
     }
 
     /// <summary>Opens a session and returns the server and the <c>cmd.exe</c> that started it.</summary>
-    private static async Task<Process[]> ServeAsync(FakeHub hub)
+    private static async Task<Process[]> ServeAsync(FakeHub hub, RunningKorat? korat = null)
     {
         var connection = await hub.NextConnectionAsync();
-        await connection.NextAsync(Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase.SyncMcpServers);
+        if (korat is not null) await korat.SaysAsync("'stubborn'");
+        else await connection.NextAsync(Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase.SyncMcpServers);
         await connection.SendFrameAsync("a", "stubborn", "hello\n");
         var ready = await connection.ReadUntilAsync("a", "\n");
         var server = Process.GetProcessById(int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture));
@@ -110,8 +113,7 @@ public sealed class WindowsStopTests
 
     private static async Task AssertGoneAsync(Process[] processes)
     {
-        // Longer than an orderly stop takes. The server ends by itself only 30 seconds after its start.
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var deadline = new CancellationTokenSource(Patience);
         foreach (var process in processes)
         {
             try { await process.WaitForExitAsync(deadline.Token); }
