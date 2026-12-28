@@ -85,13 +85,14 @@ public sealed class WindowsStopTests
                 await korat.SaysAsync("Could not confirm local process shutdown");
             }
             Assert.False(opened.HasExited);
+            var started = opened.StartTime;
 
             Assert.Equal(0, await korat.InterruptAsync());
 
             Assert.Contains("Could not confirm local process shutdown", korat.Error);
             await AssertGoneAsync([opened]);
             // By itself it would end 30 seconds after its start.
-            Assert.True(DateTime.Now - opened.StartTime < TimeSpan.FromSeconds(28), "The check took too long.");
+            Assert.True(DateTime.Now - started < TimeSpan.FromSeconds(28), "The check took too long.");
         }
         finally { debugger.Kill(); }
     }
