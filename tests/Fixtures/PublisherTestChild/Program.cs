@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Text.Json;
 
 if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
     return Keyboard.Press(key == "Ctrl+C" ? 0u : 1u, uint.Parse(target, CultureInfo.InvariantCulture));
@@ -9,12 +10,18 @@ if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
 // The task scheduler passes no environment on. This process sets it and then is that program itself.
 if (args is ["run", var lines])
 {
-    var (program, arguments) = (string.Empty, new List<string>());
+    var (program, rest) = (string.Empty, new List<string>());
     foreach (var line in File.ReadAllLines(lines))
-        if (program.Length > 0) arguments.Add(line);
+        if (program.Length > 0) rest.Add(line);
         else if (line.Split('=', 2) is [var name, var value]) Environment.SetEnvironmentVariable(name, value);
         else program = line;
-    return new HostedProgram(program).Run([.. arguments]);
+    return new HostedProgram(program).Run([.. rest]);
+}
+
+if (args is ["print-arguments", .. var arguments])
+{
+    Console.WriteLine(JsonSerializer.Serialize(arguments)); // ASCII only
+    return 0;
 }
 
 if (args is not (["eof", _] or ["ignore-stdin"]))

@@ -565,6 +565,10 @@ Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
 
 The hub writes the list as one string (`McpServerDefinition.Arguments`): an argument that is empty or holds a space or a quote is put in quotes. The owner sees and approves that string, so `["my server"]` and `["my", "server"]` need separate approvals.
 
+The server receives exactly the approved list. On Windows, launchers such as `npx` are `.cmd`
+scripts that only `cmd.exe` can run, so korat quotes every argument for it: `&`, `|`, `^` and `%`
+arrive as they are. A line break cannot be passed to such a script, and the server does not start.
+
 ### Encrypted-only servers
 
 `--encrypted-only` limits a server to [`korat connect`](#5-connect--encrypted-access-for-one-app).
