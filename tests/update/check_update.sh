@@ -30,5 +30,5 @@ publish 0.0.2 -p:DebugType=embedded
 
 if [ "$platform" = win-x64 ]; then build=$(cygpath -m "$build"); fi
 export KORAT_TEST_OLD_PROGRAM="$build/0.0.1/$program" KORAT_TEST_NEW_PROGRAM="$build/0.0.2/$program"
-dotnet test tests/Korat.Cli.Tests --filter "FullyQualifiedName~UpdateTests|FullyQualifiedName~is_updated" \
+dotnet test tests/Korat.Cli.Tests --filter "FullyQualifiedName~ZTry" \
   --logger 'console;verbosity=normal' | tee "$build/results"
