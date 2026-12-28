@@ -4,7 +4,7 @@ using System; using System.Diagnostics; using System.IO; using System.Runtime.In
 public static class Probe {
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-  static volatile bool stop; static Thread thread; static double missing, busy; static int first;
+  static volatile bool stop; static Thread thread; static double missing, busy;
   public static void Start(string file) {
     stop = false; missing = busy = 0;
     thread = new Thread(() => { var w = Stopwatch.StartNew(); double last = 0;
