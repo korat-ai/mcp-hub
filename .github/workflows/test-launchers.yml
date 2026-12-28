@@ -71,5 +71,13 @@ jobs:
           UV_PYTHON: 3.13.18
         run: |
           dotnet test tests/Korat.Cli.Tests --no-build --filter FullyQualifiedName~LauncherTests \
-            --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true | tee "$RUNNER_TEMP/launchers.log"
-          if grep -q "Skipped" "$RUNNER_TEMP/launchers.log"; then echo "A test was skipped." >&2; exit 1; fi
+            --logger "console;verbosity=normal" | tee "$RUNNER_TEMP/launchers.log"
+          # Every one of them has to pass. A test that was skipped or is gone has checked nothing.
+          for launcher in npx uvx; do
+            for test in "A_server_receives_the_approved_arguments_and_answers(launcher: \"$launcher\")" \
+              "After_the_stop_nothing_of_it_is_left(launcher: \"$launcher\", behaviour: \"\")" \
+              "After_the_stop_nothing_of_it_is_left(launcher: \"$launcher\", behaviour: \"ignore-stdin\")"; do
+              grep -qF " Passed Korat.Cli.Tests.LauncherTests.$test [" "$RUNNER_TEMP/launchers.log" ||
+                { echo "Not checked: $test" >&2; exit 1; }
+            done
+          done
