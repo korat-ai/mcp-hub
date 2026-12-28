@@ -127,18 +127,16 @@ public class UpgradeCommandTests
     // DetectPlatform — only validates the format, not which platform we're on
     // ──────────────────────────────────────────────────────────────────────────
 
-    [Fact]
+    [SkippableFact]
     public void DetectPlatform_returns_valid_rid_on_supported_platform()
     {
-        // Skip on unsupported platforms (Windows / exotic arches) where DetectPlatform
-        // would call Environment.Exit — we can't test that path in-process.
+        // Elsewhere DetectPlatform calls Environment.Exit, which would end the test run.
         var isSupported =
             (RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ||
              RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) &&
             RuntimeInformation.OSArchitecture is Architecture.X64 or Architecture.Arm64;
 
-        if (!isSupported)
-            return; // skip gracefully on unsupported hosts
+        Skip.IfNot(isSupported, "`korat upgrade` does not support this system");
 
         var platform = UpgradeCommand.DetectPlatform();
 
@@ -192,11 +190,10 @@ public class UpgradeCommandTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public void GetInstallInfo_on_windows_is_windows_method()
     {
-        if (!OperatingSystem.IsWindows())
-            return; // only meaningful on Windows hosts
+        Skip.IfNot(OperatingSystem.IsWindows(), "checks the result on Windows");
 
         Assert.Equal(UpgradeCommand.InstallMethod.Windows, UpgradeCommand.DetectInstallMethod());
     }

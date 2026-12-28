@@ -14,12 +14,12 @@ namespace Korat.Cli.Tests;
 /// </summary>
 public sealed class PublisherLoopTests
 {
-    [Theory]
+    [SkippableTheory]
     [InlineData("service", "run")]
     [InlineData("up")]
     public async Task A_lost_connection_does_not_turn_a_clean_stop_into_a_failure(params string[] command)
     {
-        if (OperatingSystem.IsWindows()) return; // no way to send Ctrl+C to another process
+        Skip.If(OperatingSystem.IsWindows(), "Windows has no way to send Ctrl+C to another process");
         await using var hub = await FakeHub.StartAsync();
         await using var home = new KoratHome();
         await hub.SignInAsync(home);
@@ -31,12 +31,12 @@ public sealed class PublisherLoopTests
         Assert.Equal(0, await korat.InterruptAsync());
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("service", "run")]
     [InlineData("up")]
     public async Task A_service_manager_stops_it_together_with_its_MCP_servers(params string[] command)
     {
-        if (OperatingSystem.IsWindows()) return; // no SIGTERM to send
+        Skip.If(OperatingSystem.IsWindows(), "Windows has no SIGTERM");
         await using var hub = await FakeHub.StartAsync();
         await using var home = new KoratHome();
         // Tells its process id, then ignores that its stdin was closed.
@@ -248,10 +248,10 @@ public sealed class PublisherLoopTests
         await korat.SaysAsync("online ->");
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task A_command_outside_the_daemons_own_PATH_is_found()
     {
-        if (OperatingSystem.IsWindows()) return; // the script needs a Unix shell
+        Skip.If(OperatingSystem.IsWindows(), "the MCP server is a shell script");
         await using var hub = await FakeHub.StartAsync();
         await using var home = new KoratHome();
         var command = Path.Combine(home.Directory, ".local", "bin", "notes-mcp");

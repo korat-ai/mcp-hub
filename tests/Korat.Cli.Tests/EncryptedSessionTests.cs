@@ -264,10 +264,10 @@ public sealed class EncryptedSessionTests : IAsyncLifetime
         Assert.Equal("refresh-0", _profiles.Load(App)!.RefreshToken);
     }
 
-    [Fact]
+    [SkippableFact]
     public void Only_the_owner_of_the_computer_can_read_a_profile()
     {
-        if (OperatingSystem.IsWindows()) return;
+        Skip.If(OperatingSystem.IsWindows(), "Windows has no Unix file mode");
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(_profiles.FilePath(App)));
     }
 
