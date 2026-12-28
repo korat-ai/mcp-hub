@@ -109,6 +109,7 @@ internal sealed class ServiceProcessFile(string path)
         process.Dispose();
         return null;
     }
+
     private string Read()
     {
         // Also while a publisher that starts holds the file.

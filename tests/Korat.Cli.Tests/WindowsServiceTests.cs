@@ -51,8 +51,8 @@ public sealed class WindowsServiceTests : IAsyncLifetime
             run?.DeleteValue(RunKeyCommand.ValueName, throwOnMissingValue: false);
         foreach (var runtime in await RuntimesAsync())
             try { Process.GetProcessById(runtime).Kill(); } catch (ArgumentException) { /* gone */ }
-        File.Delete(KoratConfigPaths.GetWritePath());
-        File.Delete(Credentials);
+        foreach (var file in new[] { KoratConfigPaths.GetWritePath(), Credentials })
+            if (File.Exists(file)) File.Delete(file);
         await _hub.DisposeAsync();
     }
 
