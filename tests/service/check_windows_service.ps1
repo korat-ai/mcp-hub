@@ -23,7 +23,7 @@ $scenarios = @(
   'It_stays_until_somebody_signs_in'
   'One_of_its_MCP_servers_cannot_remove_it(command: "reinstall")'
   'One_of_its_MCP_servers_cannot_remove_it(command: "uninstall")'
-  'Without_the_Task_Scheduler_it_starts_from_the_registry'
+  'Without_the_right_to_create_a_task_it_starts_from_the_registry'
   'An_ordinary_user_can_install_it_and_is_told_when_an_administrator_did'
 )
 if ((Get-LocalUser $user -ErrorAction SilentlyContinue) -or (Test-Path $place)) {

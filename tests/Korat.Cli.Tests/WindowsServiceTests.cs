@@ -132,38 +132,51 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     }
 
     [SkippableFact]
-    public async Task Without_the_Task_Scheduler_it_starts_from_the_registry()
+    public async Task Without_the_right_to_create_a_task_it_starts_from_the_registry()
     {
         SkipWithoutThrowAwayMachine();
         await SignInAsync();
-        // Windows looks for schtasks.exe next to korat first. This one refuses everything.
-        var elsewhere = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Korat)!, "no scheduler")).FullName;
-        var program = Path.Combine(elsewhere, "korat.exe");
-        File.Copy(Korat!, program, overwrite: true);
-        File.Copy(Path.Combine(Environment.SystemDirectory, "where.exe"), Path.Combine(elsewhere, "schtasks.exe"), overwrite: true);
-        async Task<string> WithoutSchedulerAsync(string says, string command) =>
-            Checked(await RunAsync(program, "service", command), 0, says);
+        var rights = await RefuseNewTasksAsync();
+        (Process Service, Process Server) second;
+        try
+        {
+            await KoratAsync(0, "falling back to per-user registry autostart", "service", "install");
+            var first = await ServeAsync();
+            Assert.Equal($"\"{Korat}\" service run", ScheduledTaskController.ReadRunKeyValue());
+            Assert.False(await TaskExistsAsync());
+            Assert.Contains("Running   : True", await KoratAsync(0, "Installed : True", "service", "status"));
 
-        await WithoutSchedulerAsync("falling back to per-user registry autostart", "install");
-        var first = await ServeAsync();
-        Assert.Equal($"\"{program}\" service run", ScheduledTaskController.ReadRunKeyValue());
-        Assert.False(await TaskExistsAsync());
-        Assert.Contains("Running   : True", await WithoutSchedulerAsync("Installed : True", "status"));
+            await KoratAsync(0, "Publisher runtime stopped.", "service", "uninstall");
+            await AssertGoneAsync(first);
+            Assert.Null(ScheduledTaskController.ReadRunKeyValue());
+            Assert.Contains("Running   : False", await KoratAsync(0, "Installed : False", "service", "status"));
 
-        await WithoutSchedulerAsync("Publisher runtime stopped.", "uninstall");
-        await AssertGoneAsync(first);
-        Assert.Null(ScheduledTaskController.ReadRunKeyValue());
-        Assert.Contains("Running   : False", await WithoutSchedulerAsync("Installed : False", "status"));
+            await KoratAsync(0, "falling back to per-user registry autostart", "service", "install");
+            second = await ServeAsync();
+        }
+        finally { await RootFolderAsync($"$folder.SetSecurityDescriptor('{rights}', 0)"); }
 
-        // The scheduler is available again: the task takes over, and only one runtime is left.
-        await WithoutSchedulerAsync("falling back to per-user registry autostart", "install");
-        var second = await ServeAsync();
+        // Now a task is allowed: it takes over, and only one runtime is left.
         await KoratAsync(0, "Scheduled task 'KoratNode' registered.", "service", "install");
         await AssertGoneAsync(second);
         Assert.Null(ScheduledTaskController.ReadRunKeyValue());
         var third = await ServeAsync();
         Assert.Equal([third.Service.Id], await RuntimesAsync());
     }
+
+    /// <summary>As on a computer where an administrator does not allow it. Returns the earlier rights.</summary>
+    private static async Task<string> RefuseNewTasksAsync()
+    {
+        using var user = WindowsIdentity.GetCurrent();
+        var rights = await RootFolderAsync("$folder.GetSecurityDescriptor(4)");
+        const string createsFiles = "0x2";
+        await RootFolderAsync($"$folder.SetSecurityDescriptor('{rights.Insert(rights.IndexOf('('), $"(D;;{createsFiles};;;{user.User})")}', 0)");
+        return rights;
+    }
+
+    private static async Task<string> RootFolderAsync(string command) => Checked(await RunAsync("powershell.exe", "-NoProfile", "-Command",
+        "$ErrorActionPreference = 'Stop'; $scheduler = New-Object -ComObject Schedule.Service; $scheduler.Connect(); " +
+        $"$folder = $scheduler.GetFolder('\\'); {command}"), 0).Trim();
 
     /// <summary>The ordinary user is not signed in to a desktop here, so Windows does not start the runtime.</summary>
     [SkippableFact]
@@ -295,7 +308,8 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        // Also bounds the output: a runtime that holds it open would block every script that reads it.
+        await Task.WhenAll(output, error, process.WaitForExitAsync()).WaitAsync(TimeSpan.FromSeconds(60));
         return new KoratRun(process.ExitCode, await output, await error);
     }
 }

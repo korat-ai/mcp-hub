@@ -211,6 +211,7 @@ public sealed class PublisherLoopTests
         await korat.SaysAsync("Run `korat login` to sign in again.");
         if (command is ["service", ..] && OperatingSystem.IsWindows())
         {
+            Assert.Equal("Bearer " + hub.Token, (await hub.NextConnectionAsync()).Authorization); // the refused one
             hub.Answer = _ => null;
             await WaitsForASignInAsync(korat, hub, home);
         }
@@ -251,7 +252,10 @@ public sealed class PublisherLoopTests
 
         home.Config.Save(hub.Identity());
         await new CredentialStore(home.KoratDirectory).SaveAsync(hub.Credentials() with { AccessToken = "new" });
-        Assert.Equal("Bearer new", (await hub.NextConnectionAsync()).Authorization);
+        var connection = await hub.NextConnectionAsync();
+        Assert.Equal("Bearer new", connection.Authorization);
+        await connection.NextAsync(Kind.SyncMcpServers);
+        Assert.Equal(asked + 1, hub.Authorizations.Count);
     }
 
     [Fact]

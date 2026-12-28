@@ -38,15 +38,26 @@ internal sealed class ScheduledTaskController : IServiceController
     internal const string RunKeyValueName = RunKeyCommand.ValueName;
     internal const string RunKeyPath      = RunKeyCommand.KeyPath;
 
-    private static ServiceProcessFile ProcessFile =>
+    private readonly string _scheduler;
+    private readonly ServiceProcessFile _processFile;
+
+    // With its directory: Windows would otherwise look for it in the current one first.
+    public ScheduledTaskController()
+        : this(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), DefaultProcessFile) { }
+
+    /// <summary>For tests, with a stand-in for <c>schtasks.exe</c>.</summary>
+    internal ScheduledTaskController(string scheduler, ServiceProcessFile processFile) =>
+        (_scheduler, _processFile) = (scheduler, processFile);
+
+    private static ServiceProcessFile DefaultProcessFile =>
         new(Path.Combine(KoratConfigPaths.BaseDir, "service.pid"));
 
-    /// <summary>Called by <c>korat service run</c>, so that a later command can stop it.</summary>
+    /// <summary>Called by <c>korat service run</c>, so that a later command can find and stop it.</summary>
     internal static void RecordCurrentProcess()
     {
         KoratConfigPaths.EnsureDirSecure(KoratConfigPaths.BaseDir);
         using var current = Process.GetCurrentProcess();
-        ProcessFile.Write(current);
+        DefaultProcessFile.Write(current);
     }
 
     // ── Install ───────────────────────────────────────────────────────────────
@@ -139,7 +150,7 @@ internal sealed class ScheduledTaskController : IServiceController
     {
         try
         {
-            using var publisher = ProcessFile.Find();
+            using var publisher = _processFile.Find();
             using var current = Process.GetCurrentProcess();
             return publisher is not null && publisher.Id != current.Id && WindowsJob.Ties(current, publisher);
         }
@@ -158,7 +169,7 @@ internal sealed class ScheduledTaskController : IServiceController
         if (!taskExists && ReadRunKeyValue() is null)
             return new ServiceStatus(false, false, "Service not installed. Run `korat service install`.");
 
-        using var runtime = ProcessFile.Find();
+        using var runtime = _processFile.Find();
         bool running = runtime is not null;
         var detail = (taskExists, running) switch
         {
@@ -176,7 +187,7 @@ internal sealed class ScheduledTaskController : IServiceController
 
     // ── Task Scheduler ────────────────────────────────────────────────────────
 
-    private static async Task<int> CreateTaskAsync(string exePath, CancellationToken ct)
+    private async Task<int> CreateTaskAsync(string exePath, CancellationToken ct)
     {
         using var user = WindowsIdentity.GetCurrent();
         var file = Path.Combine(Path.GetTempPath(), $"korat-task-{Guid.NewGuid():N}.xml");
@@ -192,11 +203,11 @@ internal sealed class ScheduledTaskController : IServiceController
     }
 
     /// <summary>False as well for the task of another user, which Windows does not show to an ordinary one.</summary>
-    private static async Task<bool> TaskExistsAsync(CancellationToken ct) =>
+    private async Task<bool> TaskExistsAsync(CancellationToken ct) =>
         await RunTaskCommandAsync("/Query", "", ct) == 0;
 
-    private static async Task<int> RunTaskCommandAsync(string command, string arguments, CancellationToken ct) =>
-        (await ShellHelper.RunAsync("schtasks.exe", $"{command} /TN \"{TaskName}\" {arguments}", ct)).ExitCode;
+    private async Task<int> RunTaskCommandAsync(string command, string arguments, CancellationToken ct) =>
+        (await ShellHelper.RunAsync(_scheduler, $"{command} /TN \"{TaskName}\" {arguments}", ct)).ExitCode;
 
     // ── Internal platform helpers (called from unit-testable pure helpers) ─────
 
@@ -250,10 +261,12 @@ internal sealed class ScheduledTaskController : IServiceController
             {
                 FileName = exePath,
                 Arguments = "service run",
-                UseShellExecute = false,
-                CreateNoWindow = true,
+                // The shell hands over no handles. Otherwise the runtime would keep the output of this
+                // command open, and a script that reads it would never go on.
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
             };
-            Process.Start(psi);
+            Process.Start(psi)?.Dispose();
         }
         catch (Exception ex)
         {
@@ -261,11 +274,11 @@ internal sealed class ScheduledTaskController : IServiceController
         }
     }
 
-    private static void StopRecordedProcess()
+    private void StopRecordedProcess()
     {
         try
         {
-            if (ProcessFile.Stop())
+            if (_processFile.Stop())
                 Console.WriteLine("Publisher runtime stopped.");
             else
                 Console.WriteLine(
