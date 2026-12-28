@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Korat.Cli.Config;
 using Korat.Cli;
@@ -47,6 +48,9 @@ public sealed class CredentialStore
 {
     /// <summary>Меняет истёкшие учётные данные на свежие. <see langword="null"/> — не вышло.</summary>
     public delegate Task<CliCredentials?> RefreshDelegate(CliCredentials expired, CancellationToken ct);
+
+    /// <summary>Longer than one renewal takes: two requests to the provider, 15 seconds each.</summary>
+    private static readonly TimeSpan TurnLimit = TimeSpan.FromSeconds(40);
 
     private readonly string _dir;
     private readonly RefreshDelegate _refresh;
@@ -100,18 +104,64 @@ public sealed class CredentialStore
         if (stored is null)
             return null;
 
-        if (!IsExpiring(stored))
+        if (!CanRefresh(stored))
             return stored;
 
-        if (string.IsNullOrWhiteSpace(stored.RefreshToken))
+        // A caller may stop waiting, for example because its connection broke. The renewal goes on:
+        // the provider may already have replaced the refresh token, and the new one must reach the file.
+        return await RenewAsync(stored).WaitAsync(ct);
+    }
+
+    private async Task<CliCredentials?> RenewAsync(CliCredentials? stored)
+    {
+        // A refresh token works once. The service, `korat up` and any other command can all find the
+        // same expired sign-in at the same moment, and only one of them may renew it.
+        using var turn = await WaitForTurnAsync();
+        if (turn is null)
+            return stored;
+        stored = await ReadAsync(default);
+        if (stored is null || !CanRefresh(stored))
             return stored;
 
-        var refreshed = await _refresh(stored, ct);
+        var refreshed = await _refresh(stored, default);
         if (refreshed is null)
             return stored;
 
-        await SaveAsync(refreshed, ct);
+        // `korat login` and `korat logout` do not wait for the provider. What they did meanwhile counts.
+        var latest = await ReadAsync(default);
+        if (latest != stored)
+            return latest;
+
+        await SaveAsync(refreshed);
         return refreshed;
+    }
+
+    private static bool CanRefresh(CliCredentials creds) =>
+        IsExpiring(creds) && !string.IsNullOrWhiteSpace(creds.RefreshToken);
+
+    /// <summary>
+    /// Null when another process holds the lock for too long, or when the directory cannot be
+    /// written, so that a renewed sign-in could not be saved and would be lost.
+    /// </summary>
+    private async Task<FileStream?> WaitForTurnAsync()
+    {
+        var path = FilePath + ".lock";
+        for (var waited = Stopwatch.StartNew(); waited.Elapsed < TurnLimit; await Task.Delay(100))
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // Another process is renewing it.
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+        return null;
     }
 
     /// <summary>Удаляет файл с учётными данными, если он есть.</summary>

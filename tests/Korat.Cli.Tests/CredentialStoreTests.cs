@@ -197,6 +197,71 @@ public class CredentialStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task LoadAsync_refreshes_once_when_several_readers_find_the_same_expired_token()
+    {
+        // The provider accepts a refresh token once. The reader that comes second would fail.
+        var refreshCalls = 0;
+        CredentialStore.RefreshDelegate refresh = async (_, ct) =>
+        {
+            Interlocked.Increment(ref refreshCalls);
+            await Task.Delay(300, ct);
+            return Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2");
+        };
+        await BuildStore().SaveAsync(Expired());
+
+        var loaded = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Task.Run(() => BuildStore(refresh).LoadAsync())));
+
+        Assert.Equal(1, refreshCalls);
+        Assert.All(loaded, creds => Assert.Equal("eyJhbG.renewed.sig", creds!.AccessToken));
+    }
+
+    [Fact]
+    public async Task LoadAsync_saves_the_refreshed_token_also_when_the_caller_stops_waiting()
+    {
+        // The provider has replaced the refresh token by then. Without the new one the user would
+        // have to sign in again.
+        var asked = new TaskCompletionSource();
+        var answer = new TaskCompletionSource<CliCredentials?>();
+        var store = BuildStore((_, _) =>
+        {
+            asked.SetResult();
+            return answer.Task;
+        });
+        await store.SaveAsync(Expired());
+        using var stop = new CancellationTokenSource();
+        var loading = store.LoadAsync(stop.Token);
+        await asked.Task;
+
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loading);
+        answer.SetResult(Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2"));
+
+        // The next reader waits for its turn, and finds the new token.
+        Assert.Equal("refresh-2", (await BuildStore().LoadAsync())!.RefreshToken);
+    }
+
+    [Theory]
+    [InlineData("login")]
+    [InlineData("logout")]
+    public async Task LoadAsync_does_not_undo_what_the_user_did_while_the_provider_was_asked(string command)
+    {
+        var another = Fresh(accessToken: "eyJhbG.another.account", refreshToken: "refresh-of-another");
+        var store = BuildStore(async (_, _) =>
+        {
+            if (command == "login") await BuildStore().SaveAsync(another);
+            else BuildStore().Delete();
+            return Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2");
+        });
+        await store.SaveAsync(Expired());
+
+        var loaded = await store.LoadAsync();
+
+        var expected = command == "login" ? another : null;
+        Assert.Equal(expected, loaded);
+        Assert.Equal(expected, await BuildStore().LoadAsync());
+    }
+
+    [Fact]
     public async Task LoadAsync_keeps_the_expired_token_when_the_refresh_fails()
     {
         // Провайдер недоступен — не повод стирать чужой файл. Команда наверху сама решит,
