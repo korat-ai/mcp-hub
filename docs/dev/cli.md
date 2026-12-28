@@ -464,6 +464,11 @@ A service manager starts the daemon with a short `PATH`. `McpServerProcess` adds
 the usual tool directories (`~/.local/bin`, Homebrew, `/usr/local/bin`;
 `%APPDATA%\npm` on Windows) for the server and also looks its command up there.
 
+When korat stops, it closes the stdin of each server and ends those that are still running after
+three seconds. The Windows task scheduler, the task manager and `korat service uninstall` end korat
+without a warning. So that no server is left, `korat up` and the service put themselves into a
+Windows job (`Util/WindowsJob.cs`), and Windows then ends everything in it.
+
 ---
 
 ## 5. `connect` — Encrypted Access for One App

@@ -131,8 +131,21 @@ internal sealed class RunningKorat
         Assert.Fail($"'{text}' never appeared.\n--- stdout\n{Output}\n--- stderr\n{Error}");
     }
 
-    /// <summary>Presses Ctrl+C and returns the exit code. Unix only.</summary>
-    public Task<int> InterruptAsync() => SignalAsync("-INT");
+    /// <summary>Presses Ctrl+C and returns the exit code.</summary>
+    public Task<int> InterruptAsync() =>
+        OperatingSystem.IsWindows() ? PressAsync("Ctrl+C") : SignalAsync("-INT");
+
+    /// <summary>Presses Ctrl+C or Ctrl+Break in its console and returns the exit code. Windows only.</summary>
+    public async Task<int> PressAsync(string key)
+    {
+        using var press = Process.Start(Path.Combine(AppContext.BaseDirectory, "PublisherTestChild.exe"),
+            ["press", key, Process.Id.ToString()]);
+        await press.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        Assert.Equal(0, press.ExitCode);
+        // WaitForExitAsync would also wait for the output, which a server left behind keeps open.
+        Assert.True(Process.WaitForExit(TimeSpan.FromSeconds(10)), $"It is still running after {key}.");
+        return Process.ExitCode;
+    }
 
     /// <summary>Stops it the way systemd does and returns the exit code. Unix only.</summary>
     public Task<int> TerminateAsync() => SignalAsync("-TERM");

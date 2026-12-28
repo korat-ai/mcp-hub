@@ -25,14 +25,28 @@ public sealed class WindowsStopTests
         var korat = home.Start(command);
         var servers = await ServeAsync(hub, korat);
 
-        using var press = Process.Start(Child, ["press", key, korat.Process.Id.ToString(CultureInfo.InvariantCulture)]);
-        await press.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
-        Assert.Equal(0, press.ExitCode);
+        var exitCode = await korat.PressAsync(key);
 
-        // Not WaitForExitAsync: it also waits for the output, which a server left behind keeps open.
-        Assert.True(korat.Process.WaitForExit(Patience), "korat is still running.");
         await AssertGoneAsync(servers);
-        Assert.Equal(0, korat.Process.ExitCode);
+        Assert.Equal(0, exitCode);
+    }
+
+    /// <summary>For example a browser with a sign-in page. Only a forced end takes it along.</summary>
+    [SkippableFact]
+    public async Task An_orderly_stop_leaves_open_what_a_server_has_started_for_the_user()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "checks a Windows job");
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        // The script itself ends with its stdin, the program that it opened does not.
+        await PrepareAsync(hub, home, $"@start \"\" /b \"{Child}\" ignore-stdin\r\n@findstr \"^\" >nul\r\n");
+        var korat = home.Start("service", "run");
+        using var opened = await OpenSessionAsync(hub, korat);
+
+        Assert.Equal(0, await korat.InterruptAsync());
+
+        Assert.False(opened.WaitForExit(TimeSpan.FromSeconds(2)));
+        opened.Kill();
     }
 
     /// <summary>The task manager does this, and <c>korat service stop</c> without a scheduled task.</summary>
@@ -86,9 +100,9 @@ public sealed class WindowsStopTests
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
     private static readonly string Child = Path.Combine(AppContext.BaseDirectory, "PublisherTestChild.exe");
 
-    private static async Task PrepareAsync(FakeHub hub, KoratHome home)
+    private static async Task PrepareAsync(FakeHub hub, KoratHome home, string? script = null)
     {
-        await File.WriteAllTextAsync(Path.Combine(home.Directory, "stubborn-mcp.cmd"), $"@\"{Child}\" %*\r\n");
+        await File.WriteAllTextAsync(Path.Combine(home.Directory, "stubborn-mcp.cmd"), script ?? $"@\"{Child}\" %*\r\n");
         home.Environment["PATH"] = home.Directory + ";" + Environment.GetEnvironmentVariable("PATH");
         await hub.SignInAsync(home, new LocalMcpServer
         {
@@ -99,16 +113,21 @@ public sealed class WindowsStopTests
     /// <summary>Opens a session and returns the server and the <c>cmd.exe</c> that started it.</summary>
     private static async Task<Process[]> ServeAsync(FakeHub hub, RunningKorat? korat = null)
     {
+        var server = await OpenSessionAsync(hub, korat);
+        var shell = Process.GetProcessById(await ParentAsync(server.Id));
+        Assert.Equal("cmd", shell.ProcessName, ignoreCase: true);
+        Assert.False(server.HasExited || shell.HasExited);
+        return [server, shell];
+    }
+
+    private static async Task<Process> OpenSessionAsync(FakeHub hub, RunningKorat? korat)
+    {
         var connection = await hub.NextConnectionAsync();
         if (korat is not null) await korat.SaysAsync("'stubborn'");
         else await connection.NextAsync(Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase.SyncMcpServers);
         await connection.SendFrameAsync("a", "stubborn", "hello\n");
         var ready = await connection.ReadUntilAsync("a", "\n");
-        var server = Process.GetProcessById(int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture));
-        var shell = Process.GetProcessById(await ParentAsync(server.Id));
-        Assert.Equal("cmd", shell.ProcessName, ignoreCase: true);
-        Assert.False(server.HasExited || shell.HasExited);
-        return [server, shell];
+        return Process.GetProcessById(int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture));
     }
 
     private static async Task AssertGoneAsync(Process[] processes)
