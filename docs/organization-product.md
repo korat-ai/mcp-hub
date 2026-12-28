@@ -43,6 +43,10 @@ See the [product decision](https://github.com/korat-ai/mcp-hub/issues/19).
 The [source license](../LICENSE) and [licensing notes](licensing-notes.md)
 are unchanged.
 
+Document the public interfaces and provide reproducible tests for external
+contributors. The public test suite must run without private infrastructure,
+private packages or a commercial subscription.
+
 | Deployment | Operational responsibility |
 | --- | --- |
 | Hosted | The provider runs the service, maintains it and handles backups. Keep each organization's data and export destinations isolated. |
