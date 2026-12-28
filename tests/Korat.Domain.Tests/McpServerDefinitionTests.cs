@@ -36,6 +36,12 @@ public sealed class McpServerDefinitionTests
         Assert.Equal("3b6e5b2bbf2a377d173e60ab7aa7c468", McpServerDefinition.Digest("Stdio", "npx", "-y server", null, null, null));
 
     [Fact]
+    public void AnOldApprovalOfATextWithQuotes_DoesNotCountForTheNewText() =>
+        // An older hub gave this digest to ["\"a", "b\""], which it wrote as the text "a b" in quotes.
+        Assert.NotEqual("e74475f89aba66186ff4602ef8825c40",
+            McpServerDefinition.Digest("Stdio", "npx", McpServerDefinition.Arguments(["a b"]), null, null, null));
+
+    [Fact]
     public void AFieldCannotReachIntoTheNextOne()
     {
         string[] digests =
@@ -44,6 +50,8 @@ public sealed class McpServerDefinitionTests
             McpServerDefinition.Digest("Stdio", "a\u001fb", "c", null, null, null),
             McpServerDefinition.Digest("Stdio", "a", "b\u001e1c", null, null, null),
             McpServerDefinition.Digest("Stdio", "a", "b", "c", null, null),
+            McpServerDefinition.Digest("Stdio", "a", "\"b\"", null, null, null),
+            McpServerDefinition.Digest("Stdio", "a", "\u001e2\"b\"", null, null, null),
         ];
 
         Assert.Equal(digests.Length, digests.Distinct().Count());

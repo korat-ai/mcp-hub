@@ -236,6 +236,32 @@ public sealed class DefinitionReapprovalTests(KoratIntegrationFixture fixture)
     }
 
     [Fact]
+    public async Task ApprovalOfQuotedTextFromAnOlderHub_IsAskedForAgain()
+    {
+        var r = await SeedAsync();
+        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "\"a b\""))!;
+        var old = await ApproveAsync(r, server.Id);
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            // What an older hub saved for this text.
+            var digest = System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes($"{server.Transport}\u001fnpx\u001f\"a b\"\u001f\u001f\u001f"));
+            (await db.Grants.SingleAsync(g => g.Id == old.Id.Value)).ApprovedDefinitionDigest =
+                Convert.ToHexString(digest)[..McpServerDefinition.DigestHexLength].ToLowerInvariant();
+            await db.SaveChangesAsync();
+        }
+        await r.Space.InvalidateCacheAsync();
+        Assert.IsType<AdmissionResult.Pending>(await AdmitAsync(r, server.Id));
+
+        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", McpServerDefinition.Arguments(["a b"]));
+        Assert.IsType<AdmissionResult.Pending>(await AdmitAsync(r, server.Id));
+
+        await ApproveAsync(r, server.Id);
+        Assert.IsType<AdmissionResult.Opened>(await AdmitAsync(r, server.Id));
+    }
+
+    [Fact]
     public async Task OneNameTakenByAnotherRuntime_DoesNotStopTheRestOfTheDeclaration()
     {
         var r = await SeedAsync();

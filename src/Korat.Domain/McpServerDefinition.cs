@@ -80,7 +80,7 @@ public static class McpServerDefinition
         var input = string.Join('\u001f',
             Field(transport),
             Field(launchCommand),
-            Field(launchArguments),
+            ArgumentsField(launchArguments),
             Field(remoteUrl),
             Field(authMode),
             Field(authHeaderName));
@@ -88,6 +88,12 @@ public static class McpServerDefinition
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(input));
         return Convert.ToHexString(hash)[..DigestHexLength].ToLowerInvariant();
     }
+
+    // Older hubs joined the arguments as they were, so a quote in their text was part of an argument
+    // and now marks where one starts and ends. The mark keeps an approval of the old text from
+    // counting for the new one. Field never writes U+001E with a 2.
+    private static string ArgumentsField(string? value) =>
+        value?.Contains('"') == true ? "\u001e2" + Field(value) : Field(value);
 
     // Values without these two characters are digested as they are, so stored digests stay valid.
     private static string Field(string? value) =>
