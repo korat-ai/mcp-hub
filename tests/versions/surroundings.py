@@ -112,8 +112,10 @@ class Provider(HttpsServer):
             check=True, capture_output=True, text=True).stdout.strip().removeprefix("Modulus=")
         self._modulus = _b64(bytes.fromhex(modulus))
         self._codes: dict[str, dict[str, str]] = {}
-        # What it says about the tokens for the CLI. They really last an hour.
+        # What it says about the tokens for the CLI, and how long they really last.
         self.cli_token_seconds = 3600
+        self.cli_token_expires = 3600
+        self.is_down = False
         self.renewals = 0
         super().__init__(certificate)
         self.issuer = self.address + "/"
@@ -165,9 +167,13 @@ class Provider(HttpsServer):
                 issued = self._codes.pop(form["code"])
                 return {"token_type": "Bearer", "expires_in": 3600, "access_token": "unused",
                         "id_token": self._token({"aud": issued["client"], "nonce": issued["nonce"]})}
+            case "/token" if self.is_down:
+                return None
             case "/token":
                 self.renewals += form["grant_type"] == "refresh_token"
                 return {"token_type": "Bearer", "expires_in": self.cli_token_seconds,
                         "refresh_token": secrets.token_urlsafe(16),
-                        "access_token": self._token({"client_id": form["client_id"], "scope": "openid email"})}
+                        "access_token": self._token({
+                            "client_id": form["client_id"], "scope": "openid email",
+                            "exp": int(time.time()) + self.cli_token_expires})}
         return None

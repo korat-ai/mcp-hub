@@ -217,8 +217,6 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
             hello.Capabilities.Add("inference");
         // 031: advertise E2E capability on all connections (publisher + agent).
         hello.Capabilities.Add("e2e-v1");
-        if (nodeKind == "publisher")
-            hello.Capabilities.Add(SignInRenewal.Capability);
         var members = nodeIdOverride is null && SupportsMemberDispatch(identity, nodeKind);
         if (members)
             hello.Capabilities.Add(MemberDispatchProtocol.Capability);

@@ -117,21 +117,24 @@ public sealed class CredentialStore
     /// решение, что с этим делать, принимает команда. Молча стирать чужой файл из-за того,
     /// что провайдер сейчас недоступен, хранилище не вправе.
     /// </summary>
-    public async Task<CliCredentials?> LoadAsync(CancellationToken ct = default)
+    public Task<CliCredentials?> LoadAsync(CancellationToken ct = default) => LoadAsync(DeviceFlowClient.ExpiryLeeway, ct);
+
+    /// <summary>The same for a token that has to last for at least <paramref name="validFor"/>.</summary>
+    public async Task<CliCredentials?> LoadAsync(TimeSpan validFor, CancellationToken ct = default)
     {
         var stored = await ReadAsync(ct);
         if (stored is null)
             return null;
 
-        if (!CanRefresh(stored))
+        if (!CanRefresh(stored, validFor))
             return stored;
 
         // A caller may stop waiting, for example because its connection broke. The renewal goes on:
         // the provider may already have replaced the refresh token, and the new one must reach the file.
-        return await RenewAsync(stored).WaitAsync(ct);
+        return await RenewAsync(stored, validFor).WaitAsync(ct);
     }
 
-    private async Task<CliCredentials?> RenewAsync(CliCredentials? stored)
+    private async Task<CliCredentials?> RenewAsync(CliCredentials? stored, TimeSpan validFor)
     {
         // A refresh token works once. The service, `korat up` and any other command can all find the
         // same expired sign-in at the same moment, and only one of them may renew it.
@@ -139,7 +142,7 @@ public sealed class CredentialStore
         if (turn is null)
             return stored;
         stored = await ReadAsync(default);
-        if (stored is null || !CanRefresh(stored))
+        if (stored is null || !CanRefresh(stored, validFor))
             return stored;
 
         var refreshed = await _refresh(stored, default);
@@ -165,8 +168,8 @@ public sealed class CredentialStore
         }
     }
 
-    private static bool CanRefresh(CliCredentials creds) =>
-        IsExpiring(creds) && !string.IsNullOrWhiteSpace(creds.RefreshToken);
+    private static bool CanRefresh(CliCredentials creds, TimeSpan validFor) =>
+        IsExpiring(creds, validFor) && !string.IsNullOrWhiteSpace(creds.RefreshToken);
 
     /// <summary>
     /// Null when another process holds the lock for too long, or when the directory cannot be
@@ -203,8 +206,9 @@ public sealed class CredentialStore
     }
 
     /// <summary>Истёк ли пропуск — с запасом, чтобы команда не осталась без него на середине.</summary>
-    internal static bool IsExpiring(CliCredentials creds) =>
-        creds.ExpiresAt - DeviceFlowClient.ExpiryLeeway <= DateTimeOffset.UtcNow;
+    internal static bool IsExpiring(CliCredentials creds, TimeSpan validFor = default) =>
+        creds.ExpiresAt - DateTimeOffset.UtcNow <=
+        (validFor > DeviceFlowClient.ExpiryLeeway ? validFor : DeviceFlowClient.ExpiryLeeway);
 
     /// <summary>
     /// То, что лежит в файле, без обновления истёкшего пропуска. Для выхода: обновлять пропуск

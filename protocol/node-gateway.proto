@@ -181,8 +181,9 @@ message GatewayHello {
 }
 
 // A new token of the sign-in provider for a stream that is already open, sent before the old one
-// expires. The hub checks it like the one that opened the stream. It has to belong to the same
-// person: a token of somebody else ends the stream. Never log this message.
+// expires, because the hub then ends the stream. The hub checks it like the one that opened the
+// stream. It has to belong to the same person: a token of somebody else ends the stream. Never log
+// this message.
 message RenewSignIn {
   string access_token = 1;
   // Comes back with the answer, so that a late one does not count for the next token.

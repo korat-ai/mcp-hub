@@ -74,8 +74,11 @@ internal sealed class ConnectionContext
     /// </summary>
     public string AgentId { get; set; } = string.Empty;
 
-    /// <summary>The stream was opened with a token of the sign-in provider, which expires long before it.</summary>
-    public bool CanRenewSignIn { get; set; }
+    /// <summary>
+    /// When the stream ends unless its runtime renews the sign-in. Null for a stream that was not
+    /// opened with a token of the sign-in provider.
+    /// </summary>
+    public DateTimeOffset? SignInEnds { get; set; }
 
     /// <summary>User-facing runtime/consumer name captured from NodeHello.</summary>
     public string DisplayName { get; set; } = string.Empty;
@@ -203,7 +206,6 @@ public sealed class NodeGatewayService(
             apps: apps);
         conn.BearerUserId = bearerResult.UserId;
         conn.App = bearerResult.App;
-        conn.CanRenewSignIn = bearerResult.SsoSubject is not null;
         conn.BearerPresentButInvalid = bearerResult.Outcome == BearerOutcome.Invalid;
 
         // The stream outlives the check above by days, so it ends when its credential does.
@@ -211,6 +213,8 @@ public sealed class NodeGatewayService(
         using var streamLifetime = CancellationTokenSource.CreateLinkedTokenSource(
             context.CancellationToken, credentialLost.Token, peerStalled.Token);
         var streamToken = streamLifetime.Token;
+        if (bearerResult.SsoAcceptedUntil is { } acceptedUntil)
+            EndWithSignIn(conn, credentialLost, acceptedUntil);
         using var tracked = await TrackCredentialAsync(bearerResult, credentialLost, streamToken);
         var recheck = bearerResult.Outcome == BearerOutcome.Valid
             ? RecheckCredentialAsync(bearerResult, credentialLost, streamToken)
@@ -307,7 +311,8 @@ public sealed class NodeGatewayService(
                         await HandleHeartbeatAsync(message.Heartbeat, conn, responseStream, streamToken);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.RenewSignIn:
-                        if (await RenewSignInAsync(message.RenewSignIn, bearerResult, responseStream, streamToken))
+                        if (await RenewSignInAsync(
+                                message.RenewSignIn, bearerResult, conn, credentialLost, responseStream, streamToken))
                             break;
                         logger.LogInformation(
                             "Node stream closed: the new sign-in is not that of its account user={UserId}",
@@ -570,23 +575,43 @@ public sealed class NodeGatewayService(
         }
 
         if (credentialLost.IsCancellationRequested && !context.CancellationToken.IsCancellationRequested)
+        {
+            if (conn.SignInEnds <= DateTimeOffset.UtcNow)
+                logger.LogInformation(
+                    "Node stream closed: its sign-in expired and was not renewed user={UserId}", bearerResult.UserId);
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid node auth token"));
+        }
         // Trailers would wait behind the data the peer does not read. A reset does not.
         if (peerStalled.IsCancellationRequested)
             context.GetHttpContext().Abort();
     }
 
+    /// <summary>
+    /// Ends the stream when its sign-in expires. Another call moves that moment. Once it has come,
+    /// nothing brings the stream back: the runtime connects again.
+    /// </summary>
+    private static void EndWithSignIn(
+        ConnectionContext conn, CancellationTokenSource credentialLost, DateTimeOffset acceptedUntil)
+    {
+        conn.SignInEnds = acceptedUntil;
+        var left = acceptedUntil - DateTimeOffset.UtcNow;
+        // The timer takes at most 49 days. Tokens live for hours.
+        credentialLost.CancelAfter(TimeSpan.FromTicks(Math.Clamp(left.Ticks, 0, TimeSpan.TicksPerDay * 49)));
+    }
+
     /// <summary>Answers a new sign-in on an open stream. False when the stream must end instead.</summary>
     private async Task<bool> RenewSignInAsync(RenewSignIn renewal, GrpcBearerResult credential,
+        ConnectionContext conn, CancellationTokenSource credentialLost,
         IServerStreamWriter<GatewayToNodeMessage> responseStream, CancellationToken ct)
     {
         RenewalOutcome outcome;
+        DateTimeOffset acceptedUntil = default;
         // The other messages of this stream wait meanwhile, and the provider may not answer.
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(10));
         try
         {
-            outcome = await GrpcAuthHelper.RenewAsync(
+            (outcome, acceptedUntil) = await GrpcAuthHelper.RenewAsync(
                 credential, renewal.AccessToken, ssoTokens, ssoIdentities, limit.Token);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -596,6 +621,7 @@ public sealed class NodeGatewayService(
             outcome = RenewalOutcome.NotVerified;
         }
         if (outcome == RenewalOutcome.Refused) return false;
+        if (outcome == RenewalOutcome.Accepted) EndWithSignIn(conn, credentialLost, acceptedUntil);
         await responseStream.WriteAsync(new GatewayToNodeMessage
         {
             SignInRenewed = new SignInRenewed
@@ -928,7 +954,7 @@ public sealed class NodeGatewayService(
                 // from the Bearer token above); this makes it observable to the client.
                 ResolvedSpaceId = conn.SpaceId.Value,
                 ConsumerId = conn.App?.ConsumerId.Value ?? "",
-                AcceptsSignInRenewal = conn.CanRenewSignIn,
+                AcceptsSignInRenewal = conn.SignInEnds is not null,
             }
         }, cancellationToken);
         return true;

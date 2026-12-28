@@ -111,6 +111,45 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
         Assert.Equal(StatusCode.Unauthenticated, await EndAsync(call));
     }
 
+    [Theory]
+    [InlineData("no renewal")]
+    [InlineData("a renewal that cannot be verified")]
+    [InlineData("a renewal that is still being checked")]
+    public async Task WithoutANewSignIn_TheStreamEndsWhenTheOldOneExpires(string why)
+    {
+        await SeedAsync("me");
+        var expires = DateTimeOffset.UtcNow.AddSeconds(4);
+        _provider.Issue("first", "me", expires);
+        using var call = await ConnectAsync("first", "publisher", NodeId.New());
+        if (why == "a renewal that cannot be verified")
+            Assert.False(await RenewAsync(call, "not a token"));
+        if (why == "a renewal that is still being checked")
+            await SendAsync(call, "the provider does not answer");
+        else
+            await AssertAliveAsync(call);
+
+        // Well before the hub would have looked at the credential of the stream again.
+        Assert.Equal(StatusCode.Unauthenticated, await EndAsync(call));
+        Assert.InRange(DateTimeOffset.UtcNow, expires, expires.AddSeconds(5));
+    }
+
+    [Fact]
+    public async Task ARenewedSignIn_CountsUntilItsOwnExpiry()
+    {
+        await SeedAsync("me");
+        var expires = DateTimeOffset.UtcNow.AddSeconds(3);
+        _provider.Issue("first", "me", expires);
+        using var call = await ConnectAsync("first", "publisher", NodeId.New());
+        _provider.Issue("second", "me", expires.AddSeconds(4));
+
+        Assert.True(await RenewAsync(call, "second"));
+
+        await Task.Delay(expires.AddSeconds(1) - DateTimeOffset.UtcNow);
+        await AssertAliveAsync(call);
+        Assert.Equal(StatusCode.Unauthenticated, await EndAsync(call));
+        Assert.InRange(DateTimeOffset.UtcNow, expires.AddSeconds(4), expires.AddSeconds(9));
+    }
+
     [Fact]
     public async Task AStreamOfACliToken_HasNothingToRenew()
     {
@@ -221,7 +260,7 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
     /// <summary>The sign-in provider: which tokens are valid now, and whose they are.</summary>
     private sealed class Provider : ISsoTokenValidator
     {
-        private readonly ConcurrentDictionary<string, string> _tokens = new();
+        private readonly ConcurrentDictionary<string, SsoPrincipal> _tokens = new();
 
         // The tests of this class share a database.
         private readonly string _test = Guid.NewGuid().ToString("N");
@@ -230,14 +269,17 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
 
         public string Subject(string person) => $"{person}-{_test}";
 
-        public void Issue(string token, string person) => _tokens[token] = Subject(person);
+        public void Issue(string token, string person, DateTimeOffset? until = null) =>
+            _tokens[token] = new(Subject(person), null, null, [], until ?? DateTimeOffset.UtcNow.AddHours(1));
 
         public void Withdraw(string token) => _tokens.TryRemove(token, out _);
 
-        public Task<SsoPrincipal?> ValidateAsync(string token, CancellationToken ct) =>
-            token == "the provider cannot be asked"
-                ? throw new HttpRequestException("no answer")
-                : Task.FromResult(_tokens.TryGetValue(token, out var subject)
-                    ? new SsoPrincipal(subject, null, null, []) : null);
+        public async Task<SsoPrincipal?> ValidateAsync(string token, CancellationToken ct)
+        {
+            if (token == "the provider cannot be asked") throw new HttpRequestException("no answer");
+            if (token == "the provider does not answer") await Task.Delay(Timeout.Infinite, ct);
+            return _tokens.TryGetValue(token, out var person) && person.AcceptedUntil > DateTimeOffset.UtcNow
+                ? person : null;
+        }
     }
 }

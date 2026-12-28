@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
+using Grpc.Core;
 using Korat.Cli.Auth;
 using Korat.Cli.Gateway;
 using Korat.Relay.V1;
@@ -38,12 +39,66 @@ public sealed class SignInRenewalTests : IDisposable
 
         var connection = await hub.NextConnectionAsync();
         Assert.Equal("Bearer access-2", connection.Authorization);
-        Assert.Contains("renew-sign-in", connection.Hello.Capabilities);
         Assert.Equal("access-3", (await connection.NextAsync(Kind.RenewSignIn)).RenewSignIn.AccessToken);
         Assert.True(connection.IsOpen);
         Assert.Single(hub.Authorizations);
         Assert.Equal("access-3", (await new CredentialStore(home.KoratDirectory).LoadAsync())!.AccessToken);
     }
+
+    [Theory]
+    [InlineData("service", "run")]
+    [InlineData("up")]
+    public async Task A_runtime_whose_sign_in_expired_comes_back_when_the_provider_does(params string[] command)
+    {
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        // Every token is about to expire, so every attempt to connect asks for the next one.
+        var provider = new Provider(hub);
+        for (var i = 0; i < 50; i++) provider.Lifetimes.Enqueue(TimeSpan.FromSeconds(30));
+        await SignInAsync(hub, home);
+        var korat = home.Start(command);
+        var connection = await hub.NextConnectionAsync();
+
+        provider.IsDown = true;
+        hub.Answer = message => message.PayloadCase == Kind.Hello ? [FakeHub.Deny("Invalid node auth token")] : null;
+        connection.Drop(StatusCode.Unauthenticated);
+        await korat.SaysAsync("The gateway refused this runtime: Invalid node auth token. Run `korat login`");
+        var refused = hub.Authorizations.Last();
+        hub.Answer = _ => null;
+        provider.IsDown = false;
+
+        while ((connection = await hub.NextConnectionAsync()).Authorization == refused) { }
+        Assert.False(korat.Process.HasExited);
+    }
+
+    [Fact]
+    public async Task It_starts_long_before_the_token_expires()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        AcceptRenewals(hub);
+        var old = Expiring(hub) with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10) };
+        var store = new CredentialStore(_directory, (_, _) => Task.FromResult<CliCredentials?>(
+            old with { AccessToken = "new", ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) }));
+        await store.SaveAsync(old);
+        Assert.Equal(old, await store.LoadAsync()); // long enough for a command
+        await using var connection = await NodeGatewayConnection.ConnectAsync(hub.Identity(), "node", default, old);
+        using var stop = new CancellationTokenSource();
+
+        var renewal = SignInRenewal.RunAsync(connection, store, old, Assert.Fail, stop.Token, Soon,
+            firstLead: SignInRenewal.LeadFor(TimeSpan.FromHours(1)));
+
+        Assert.Equal("new", (await (await hub.NextConnectionAsync()).NextAsync(Kind.RenewSignIn)).RenewSignIn.AccessToken);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => renewal);
+    }
+
+    [Theory]
+    [InlineData(8 * 60, 15)]
+    [InlineData(60, 15)]
+    [InlineData(20, 10)]
+    [InlineData(4, 2)]
+    public void A_short_lived_token_is_not_renewed_all_the_time(int lifetimeMinutes, int leadMinutes) =>
+        Assert.Equal(TimeSpan.FromMinutes(leadMinutes), SignInRenewal.LeadFor(TimeSpan.FromMinutes(lifetimeMinutes)));
 
     [Fact]
     public async Task Two_processes_that_find_the_same_expired_sign_in_renew_it_once()
@@ -230,6 +285,11 @@ public sealed class SignInRenewalTests : IDisposable
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
+            if (IsDown)
+            {
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                return;
+            }
             var token = (await context.Request.ReadFormAsync())["refresh_token"].ToString();
             Presented.Enqueue(token);
             await Task.Delay(Pause);
@@ -248,6 +308,7 @@ public sealed class SignInRenewalTests : IDisposable
             });
         };
 
+        public bool IsDown { get; set; }
         public TimeSpan Pause { get; init; }
         public ConcurrentQueue<TimeSpan> Lifetimes { get; } = new();
         public ConcurrentQueue<string> Presented { get; } = new();

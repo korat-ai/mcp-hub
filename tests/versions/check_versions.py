@@ -487,6 +487,21 @@ def with_current_hub(stage: Stage, older: Path, current: Path, report: Report) -
         expect(program.text.count(" online -> ") == 1, f"The publisher connected again:\n{program.text}")
     report.check(WORKS, "a publisher renews its sign-in and stays connected", renewed)
 
+    def ended() -> None:
+        late = Computer("late-publisher", current, stage)
+        stage.provider.cli_token_seconds = stage.provider.cli_token_expires = 5
+        late.sign_in()
+        late.add("letters")
+        program = late.publish("letters")
+        stage.provider.is_down = True
+        # The hub allows 30 seconds for clocks that differ.
+        wait_for("the hub to end the connection", lambda: "Disconnected" in program.text or None, 60)
+        wait_for("another attempt", lambda: "The gateway refused this runtime" in program.text or None)
+        stage.provider.cli_token_seconds = stage.provider.cli_token_expires = 3600
+        stage.provider.is_down = False
+        wait_for("a new connection", lambda: program.text.count(" online -> ") == 2 or None, 60)
+    report.check(WORKS, "a publisher whose sign-in expired is disconnected, and returns with a new one", ended)
+
     def expired() -> None:
         # The hub turns down this token with the words of an older hub. They must not stop the app.
         another_app.app_token = "expired"
