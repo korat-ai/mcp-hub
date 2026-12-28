@@ -31,6 +31,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
     private FakeHub _hub = null!;
     private HubConnection _connection = null!;
+    private readonly List<Process> _byHand = [];
 
     public async Task InitializeAsync()
     {
@@ -49,6 +50,11 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         if (await TaskExistsAsync()) await SchedulerAsync("/Delete", "/F");
         using (var run = Registry.CurrentUser.OpenSubKey(RunKeyCommand.KeyPath, writable: true))
             run?.DeleteValue(RunKeyCommand.ValueName, throwOnMissingValue: false);
+        foreach (var process in _byHand)
+        {
+            process.Kill();
+            process.Dispose();
+        }
         foreach (var runtime in await RuntimesAsync())
             try { Process.GetProcessById(runtime).Kill(); } catch (ArgumentException) { /* gone */ }
         foreach (var file in new[] { KoratConfigPaths.GetWritePath(), Credentials })
@@ -86,8 +92,17 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         var third = await ServeAsync();
         Assert.Equal([third.Service.Id], await RuntimesAsync());
 
+        // Neither belongs to the service: a publisher in a terminal, and an MCP client that waits for the hub.
+        var up = StartByHand("up");
+        await (await _hub.NextConnectionAsync()).NextAsync(SyncMcpServers);
+        _hub.Rest = context => Task.Delay(Timeout.Infinite, context.RequestAborted);
+        var client = StartByHand("connect", "--server-id", "made-up");
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        Assert.False(up.HasExited || client.HasExited);
+
         await KoratAsync(0, "Scheduled task 'KoratNode' removed.", "service", "uninstall");
         await AssertGoneAsync(third);
+        Assert.False(up.HasExited || client.HasExited);
         Assert.False(await TaskExistsAsync());
         Assert.Contains("Running   : False", await KoratAsync(0, "Installed : False", "service", "status"));
         await Task.Delay(NextMinute);
@@ -186,12 +201,87 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         }
         finally { await RootFolderAsync($"$folder.SetSecurityDescriptor('{rights}', 0)"); }
 
+        await AssertNothingWaitsForASignInAsync();
+    }
+
+    /// <summary>`schtasks /End` ends only a runtime that the task has started.</summary>
+    [SkippableFact]
+    public async Task Its_removal_also_ends_a_runtime_that_was_started_by_hand()
+    {
+        SkipWithoutThrowAwayMachine();
+        await KoratAsync(0, "installed successfully", "service", "install");
+        await RuntimeAsync();
+        // The task starts its own again with the next full minute, so there has to be time until then.
+        while (DateTime.Now.Second is < 3 or > 20) await Task.Delay(500);
+
+        var byHand = StartByHand("service", "run");
+        for (var waited = Stopwatch.StartNew(); await TaskStateAsync() != "Ready"; )
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(15), "The task still runs.");
+        Assert.Equal([byHand.Id], await RuntimesAsync());
+
+        await KoratAsync(0, "Publisher runtime stopped.", "service", "uninstall");
+
+        Assert.False(await TaskExistsAsync());
+        Assert.True(byHand.HasExited);
+        await AssertNothingWaitsForASignInAsync();
+    }
+
+    /// <summary>In two terminals. Afterwards the service is either there, with its runtime, or it is not.</summary>
+    [SkippableFact]
+    public async Task Installed_and_removed_at_the_same_time_nothing_is_left_halfway()
+    {
+        SkipWithoutThrowAwayMachine();
+        var rights = await RefuseNewTasksAsync();
+        try
+        {
+            Task<string> install, uninstall;
+            var turn = Path.Combine(Directory.CreateDirectory(Path.Combine(Home, ".korat")).FullName, "service.pid.lock");
+            using (new FileStream(turn, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                (install, uninstall) = (KoratAsync(0, "", "service", "install"), KoratAsync(0, "", "service", "uninstall"));
+                await Task.Delay(TimeSpan.FromSeconds(5));
+                Assert.False(install.IsCompleted || uninstall.IsCompleted, "It did not wait for its turn.");
+                Assert.Null(ScheduledTaskController.ReadRunKeyValue());
+                Assert.Empty(await RuntimesAsync());
+            }
+            await AssertAllOrNothingAsync(install, uninstall);
+
+            // The removal at one moment of the installation after the other.
+            for (var later = 0; later <= 1500; later += 100)
+            {
+                install = KoratAsync(0, "", "service", "install");
+                await Task.Delay(later);
+                await AssertAllOrNothingAsync(install, KoratAsync(0, "", "service", "uninstall"));
+            }
+        }
+        finally { await RootFolderAsync($"$folder.SetSecurityDescriptor('{rights}', 0)"); }
+
+        static async Task AssertAllOrNothingAsync(Task install, Task uninstall)
+        {
+            await Task.WhenAll(install, uninstall);
+            Assert.Equal(ScheduledTaskController.ReadRunKeyValue() is null ? 0 : 1, (await RuntimesAsync()).Length);
+        }
+    }
+
+    private async Task AssertNothingWaitsForASignInAsync()
+    {
         Assert.Empty(await RuntimesAsync());
         await SignInAsync();
         await Task.Delay(TimeSpan.FromSeconds(15)); // a runtime that waits looks for a sign-in every 5 seconds
         Assert.Empty(_hub.Authorizations);
         Assert.Empty(await RuntimesAsync());
     }
+
+    private Process StartByHand(params string[] arguments)
+    {
+        var process = Process.Start(new ProcessStartInfo(Korat!, arguments) { CreateNoWindow = true })!;
+        _byHand.Add(process);
+        return process;
+    }
+
+    /// <summary>Not from schtasks, which says it in the language of Windows.</summary>
+    private static async Task<string> TaskStateAsync() => Checked(await RunAsync("powershell.exe", "-NoProfile", "-Command",
+        $"(Get-ScheduledTask -TaskName {SchTasksCommand.TaskName}).State"), 0).Trim();
 
     /// <summary>As on a computer where an administrator does not allow it. Returns the earlier rights.</summary>
     private static async Task<string> RefuseNewTasksAsync()
@@ -269,6 +359,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
     /// <summary>Said by a script in place of schtasks: the Task Scheduler of Windows cannot be switched off.</summary>
     [SkippableTheory]
+    [InlineData(NoSuchFile, false)] // as after a removal that could not stop the runtime
     [InlineData(NoSuchFile, true)]
     [InlineData(NoSuchPath, true)]
     [InlineData(NoAnswer, true)]
@@ -293,15 +384,14 @@ public sealed class WindowsServiceTests : IAsyncLifetime
             else
                 await service.UninstallAsync();
 
-            // The registry fallback is removed in any case, and nothing else is touched.
+            // The runtime and the registry fallback are gone in any case.
             Assert.Null(ScheduledTaskController.ReadRunKeyValue());
-            Assert.Equal(fallback, runtime.HasExited);
+            Assert.True(runtime.HasExited);
             Assert.Equal(["/Query"], await File.ReadAllLinesAsync(Path.Combine(directory, "commands")));
             if (answer == NoAnswer)
                 await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetStatusAsync());
             else
                 Assert.False((await service.GetStatusAsync()).IsInstalled);
-            if (!fallback) runtime.Kill();
         });
     }
 

@@ -61,7 +61,6 @@ internal sealed class ScheduledTaskController : IServiceController
     /// </summary>
     internal static void TakeOver()
     {
-        KoratConfigPaths.EnsureDirSecure(KoratConfigPaths.BaseDir);
         using var current = Process.GetCurrentProcess();
         DefaultProcessFile.TakeOver(current);
     }
@@ -72,6 +71,7 @@ internal sealed class ScheduledTaskController : IServiceController
     {
         var exePath = Environment.ProcessPath
             ?? throw new InvalidOperationException("Cannot determine current executable path.");
+        using var turn = _processFile.WaitForTurn();
 
         // ── Primary: schtasks /Create ──────────────────────────────────────────
         var rc = await CreateTaskAsync(exePath, ct);
@@ -80,8 +80,8 @@ internal sealed class ScheduledTaskController : IServiceController
         {
             Console.WriteLine($"Scheduled task '{TaskName}' registered.");
 
-            // An earlier fallback would start a second runtime next to the task.
-            RemoveFallback();
+            // An earlier fallback would start its own runtime at every sign-in.
+            if (ReadRunKeyValue() is not null) StopAndRemoveFallback();
 
             // Start immediately so the daemon is live without needing to log out.
             if (await RunTaskCommandAsync("/Run", "", ct) != 0)
@@ -122,6 +122,8 @@ internal sealed class ScheduledTaskController : IServiceController
 
     public async Task UninstallAsync(CancellationToken ct = default)
     {
+        using var turn = _processFile.WaitForTurn();
+
         // 1. The scheduled task.
         var query = await QueryTaskAsync(ct);
         bool taskRemoved = query == 0;
@@ -135,8 +137,9 @@ internal sealed class ScheduledTaskController : IServiceController
             Console.WriteLine($"Scheduled task '{TaskName}' removed.");
         }
 
-        // 2. The fallback, also when the Task Scheduler does not answer: it was perhaps chosen for that reason.
-        bool fallbackRemoved = RemoveFallback();
+        // 2. The runtime and the fallback, also when the Task Scheduler does not answer: the fallback was
+        // perhaps chosen for that reason. `/End` alone would leave a runtime that somebody started by hand.
+        bool fallbackRemoved = StopAndRemoveFallback();
 
         if (!taskRemoved && !IsMissing(query)) throw TaskIsUnknown(query);
         if (!taskRemoved && !fallbackRemoved)
@@ -246,16 +249,17 @@ internal sealed class ScheduledTaskController : IServiceController
     }
 
     /// <summary>
-    /// Ends the runtime that the Run key started, which no service manager does, and removes the key.
-    /// In this order: while the key is there, a command that failed can be repeated.
+    /// Ends the runtime on record, whatever has started it, and removes the Run key. In this order: while
+    /// the key is there, a command that failed can be repeated. False when there was neither.
     /// </summary>
-    private bool RemoveFallback()
+    private bool StopAndRemoveFallback()
     {
-        if (ReadRunKeyValue() is null) return false;
-        Console.WriteLine(_processFile.Stop()
-            ? "Publisher runtime stopped."
-            : "Note: no running publisher runtime is on record. One that an older korat version started " +
-              "keeps running until you sign out.");
+        var stopped = _processFile.Stop();
+        if (stopped) Console.WriteLine("Publisher runtime stopped.");
+        if (ReadRunKeyValue() is null) return stopped;
+        if (!stopped)
+            Console.WriteLine("Note: no running publisher runtime is on record. One that an older korat version started " +
+                              "keeps running until you sign out.");
         using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
         key?.DeleteValue(RunKeyValueName, throwOnMissingValue: false);
         Console.WriteLine("Logon autostart registry entry removed.");

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using Korat.Cli.Config;
 
 namespace Korat.Cli.Service;
 
@@ -19,13 +20,19 @@ internal sealed class ServiceProcessFile(string path)
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// For the commands that install and remove the service: one waits until the other has ended. Otherwise
+    /// a removal could come between the registration and the start of the runtime, and find nothing to stop.
+    /// </summary>
+    public IDisposable WaitForTurn() => Open(path + ".lock", FileShare.None, TimeSpan.FromMinutes(1));
+
+    /// <summary>
     /// Makes a publisher that starts the only one: ends the recorded one and records this one in its
     /// place. A second one next to it would not be on record, and nothing could stop it.
     /// </summary>
     public void TakeOver(Process current)
     {
         // Held until the end: of two that start together, the later one has to see the earlier one.
-        using var file = OpenForChange();
+        using var file = Open(path, FileShare.Read, Patience);
         using (var earlier = Find())
             if (earlier is not null && earlier.Id != current.Id) End(earlier);
         file.SetLength(0);
@@ -33,17 +40,18 @@ internal sealed class ServiceProcessFile(string path)
             CultureInfo.InvariantCulture, $"{current.Id} {current.StartTime.ToUniversalTime().Ticks}")));
     }
 
-    private FileStream OpenForChange()
+    private static FileStream Open(string file, FileShare share, TimeSpan patience)
     {
+        KoratConfigPaths.EnsureDirSecure(Path.GetDirectoryName(file)!);
         for (var waited = Stopwatch.StartNew(); ; Thread.Sleep(50))
         {
             try
             {
-                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+                return new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, share);
             }
-            catch (IOException) when (waited.Elapsed < Patience)
+            catch (IOException) when (waited.Elapsed < patience)
             {
-                // Another publisher starts at this moment.
+                // Another process has it at this moment.
             }
         }
     }
@@ -55,6 +63,8 @@ internal sealed class ServiceProcessFile(string path)
     /// </summary>
     public bool Stop()
     {
+        // Not in the middle of a TakeOver: the new publisher is not on record yet then.
+        using var file = Open(path, FileShare.Read, Patience);
         using var process = Find();
         if (process is null || process.Id == Environment.ProcessId)
             return false;
@@ -68,12 +78,12 @@ internal sealed class ServiceProcessFile(string path)
         try
         {
             publisher.Kill(entireProcessTree: false);
-            if (publisher.WaitForExit(Patience)) return;
         }
         catch (Win32Exception ex)
         {
-            reason = ex.Message;
+            reason = ex.Message; // also when somebody else is ending it at this moment
         }
+        if (publisher.WaitForExit(Patience)) return;
         throw new InvalidOperationException(
             $"The publisher runtime with the process id {publisher.Id} could not be stopped: {reason} If it was started " +
             "in a terminal opened as administrator, open one like that and run the command there.");
