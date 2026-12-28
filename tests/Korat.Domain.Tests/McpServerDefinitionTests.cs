@@ -41,6 +41,21 @@ public sealed class McpServerDefinitionTests
         Assert.NotEqual("e74475f89aba66186ff4602ef8825c40",
             McpServerDefinition.Digest("Stdio", "npx", McpServerDefinition.Arguments(["a b"]), null, null, null));
 
+    [Theory]
+    [InlineData("", true)] // before digests were kept
+    [InlineData("e74475f89aba66186ff4602ef8825c40", true)] // the same text on an older hub
+    [InlineData("3b6e5b2bbf2a377d173e60ab7aa7c468", false)] // another definition
+    [InlineData(null, false)] // the current digest
+    public void AnApprovalFromAnOlderHub_IsRecognised(string? approved, bool expected)
+    {
+        var server = new Entities.McpServer
+        {
+            Transport = "Stdio", LaunchCommand = "npx", LaunchArguments = McpServerDefinition.Arguments(["a b"])
+        };
+
+        Assert.Equal(expected, McpServerDefinition.IsApprovalFromOlderHub(approved ?? McpServerDefinition.Digest(server), server));
+    }
+
     [Fact]
     public void AFieldCannotReachIntoTheNextOne()
     {

@@ -180,7 +180,9 @@ public static class SpaceOverviewEndpoints
                             r.PublisherNodeId.Value[..Math.Min(8, r.PublisherNodeId.Value.Length)]),
                     r.Status,
                     r.RequestedAt,
-                    hasDefinitionChange = changedServerIds.Contains(r.McpServerId)
+                    hasDefinitionChange = changedServerIds.Contains(r.McpServerId),
+                    reapprovalReason = AccessRequestEndpoints.ProjectReapprovalReason(
+                        r, servers.FirstOrDefault(s => s.Id == r.McpServerId), grantsTask.Result)
                 })
             });
         }).RequireSpaceOwner()
@@ -993,6 +995,8 @@ public static class AccessRequestEndpoints
                 // one-click yes.
                 definitionChange = ProjectDefinitionChange(
                     r.Status, listServerDefinitions.GetValueOrDefault(r.McpServerId.Value), grantsTask.Result),
+                reapprovalReason = ProjectReapprovalReason(
+                    r, listServerDefinitions.GetValueOrDefault(r.McpServerId.Value), grantsTask.Result),
                 definition = ProjectDefinition(
                     r.Status, listServerDefinitions.GetValueOrDefault(r.McpServerId.Value))
             }));
@@ -1056,6 +1060,7 @@ public static class AccessRequestEndpoints
                     ? null : (publisherNode?.DisplayName ?? request.PublisherNodeId.Value),
                 requestedAt = request.RequestedAt,
                 definitionChange = ProjectDefinitionChange(request.Status, server, grants),
+                reapprovalReason = ProjectReapprovalReason(request, server, grants),
                 definition = ProjectDefinition(request.Status, server)
             });
         }).RequireSpaceOwner()
@@ -1174,6 +1179,27 @@ public static class AccessRequestEndpoints
         var digest = McpServerDefinition.Digest(server);
         return !grants.Any(g => g.McpServerId == server.Id
             && string.Equals(g.ApprovedDefinitionDigest, digest, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Why the owner is asked again when there is no change to show: this consumer's last permission
+    /// was approved on an older hub and does not count any more. Names the reason only, never the
+    /// launch command. A permission the owner revoked explains itself.
+    /// </summary>
+    internal static string? ProjectReapprovalReason(
+        Domain.Entities.AccessRequest request,
+        Domain.Entities.McpServer? server,
+        IReadOnlyList<Domain.Entities.Grant> grants)
+    {
+        if (request.Status != AccessRequestStatus.Pending || server is null)
+            return null;
+        var last = grants
+            .Where(g => g.ConsumerId == request.ConsumerId && g.McpServerId == server.Id)
+            .MaxBy(g => g.ApprovedAt);
+        return last is { RevokedByUserId: null }
+            && McpServerDefinition.IsApprovalFromOlderHub(last.ApprovedDefinitionDigest, server)
+                ? "older_hub_approval"
+                : null;
     }
 
     /// <summary>

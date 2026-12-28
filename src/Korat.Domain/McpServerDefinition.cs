@@ -77,15 +77,34 @@ public static class McpServerDefinition
         string? authMode,
         string? authHeaderName)
     {
-        var input = string.Join('\u001f',
+        return Hash(
             Field(transport),
             Field(launchCommand),
             ArgumentsField(launchArguments),
             Field(remoteUrl),
             Field(authMode),
             Field(authHeaderName));
+    }
 
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+    /// <summary>
+    /// True when <paramref name="approvedDigest"/> was given on an older hub for what
+    /// <paramref name="server"/> reads today, and no longer counts only because this version
+    /// compares more strictly. The owner is asked again although nothing on the screen differs, so
+    /// the request has to say why. An empty digest is an approval from before digests were kept.
+    /// </summary>
+    public static bool IsApprovalFromOlderHub(string approvedDigest, McpServer server) =>
+        approvedDigest.Length == 0
+        || (approvedDigest != Digest(server) && approvedDigest == Hash(
+            server.Transport,
+            server.LaunchCommand,
+            server.LaunchArguments,
+            server.RemoteUrl,
+            server.AuthMode,
+            server.AuthHeaderName));
+
+    private static string Hash(params string?[] fields)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\u001f', fields)));
         return Convert.ToHexString(hash)[..DigestHexLength].ToLowerInvariant();
     }
 
