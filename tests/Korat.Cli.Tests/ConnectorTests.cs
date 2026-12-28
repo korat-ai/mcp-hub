@@ -110,8 +110,7 @@ public sealed class ConnectorTests
     [InlineData(false)] // for example no network, for longer than an app should wait
     public async Task Without_a_session_the_app_gets_the_reason_and_the_connector_ends(bool final)
     {
-        await using var run = new Run(patience: TimeSpan.FromSeconds(1));
-        run.Refuse(new ConnectorException("Not \"allowed\"", final));
+        await using var run = new Run(patience: TimeSpan.FromSeconds(1), refusal: new("Not \"allowed\"", final));
         await run.SayAsync(Initialize);
 
         var error = JsonDocument.Parse(await run.HearAsync()).RootElement;
@@ -213,8 +212,10 @@ public sealed class ConnectorTests
         private volatile ConnectorException? _refusal;
         private volatile Task _hold = Task.CompletedTask;
 
-        public Run(TimeSpan? patience = null)
+        /// <param name="refusal">What the first attempt gets. It starts here, so a later <see cref="Refuse"/> can miss it.</param>
+        public Run(TimeSpan? patience = null, ConnectorException? refusal = null)
         {
+            _refusal = refusal;
             _heard = new StreamReader(_toApp.Reader.AsStream());
             _running = Task.Run(() => new Connector.Connector(
                 async ct =>
