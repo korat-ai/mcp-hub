@@ -78,6 +78,16 @@ internal sealed class EncryptedSession : IServerSession
         {
             return await ConnectAsync(app, profile, ct);
         }
+        catch (GatewayRefusedException ex) when (ex.Reason == "Missing NodeId")
+        {
+            // An app has no node id, and the hub fills it in for an app that it recognises. A hub from
+            // before `korat connect` recognises none, a newer one turns down a bad token the same way.
+            // The token is new here, so say what fits both.
+            throw new ConnectorException(
+                $"The hub at {profile.HubUrl} does not recognise '{app}', even with a renewed sign-in. " +
+                "A hub that is too old for `korat connect` answers like this: check its version and upgrade it. " +
+                "If it is up to date, run `korat connect` with --setup again.");
+        }
         catch (GatewayRefusedException ex)
         {
             throw new ConnectorException($"The hub does not let '{app}' in: {ConnectorException.Quote(ex.Reason)}");
