@@ -23,12 +23,26 @@ internal sealed record WindowsCommand(string FileName, string Arguments)
     {
         var known = (string.IsNullOrWhiteSpace(extensions) ? DefaultExtensions : extensions)
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        // The server starts in the working directory, so an entry that is not a full path counts from
+        // there. An empty entry then adds nothing.
+        var directories = Directories(path).Select(d => Path.Combine(workingDirectory, d));
         // What is not found is left to Windows, which says so.
-        var file = Find(command, [workingDirectory, .. Directories(path)], known) ?? command;
+        var file = Find(command, [workingDirectory, .. directories], known) ?? command;
         return HasExtension(file, known) && !HasExtension(file, [".exe", ".com"])
             ? new(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
                 ForScript(file, Commands.McpAddCommand.TokenizeArgs(arguments)))
             : new(file, arguments);
+    }
+
+    /// <summary>
+    /// Puts the directories that <paramref name="path"/> does not have yet in front of it. The value
+    /// itself stays as it is, because its parts can only be told apart with their quotes.
+    /// </summary>
+    public static string ExtendPath(string path, IEnumerable<string> directories)
+    {
+        var known = Directories(path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var missing = directories.Where(d => !known.Contains(d)).Select(d => d.Contains(';') ? $"\"{d}\"" : d);
+        return string.Join(';', [.. missing, path]);
     }
 
     private static string? Find(string command, IEnumerable<string> directories, string[] extensions)

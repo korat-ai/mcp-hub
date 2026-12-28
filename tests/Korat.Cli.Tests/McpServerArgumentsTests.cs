@@ -80,6 +80,8 @@ public sealed class McpServerArgumentsTests(McpServerArgumentsTests.Programs pro
         {
             _script = AddScript("plain");
             _quoted = AddScript("quoted;directory");
+            // The same text after the ";", which must not hide the directories that follow in PATH.
+            var alsoQuoted = _directory.CreateSubdirectory("also quoted;directory");
             _percent = AddScript("%OS% 100% & ^ (x)");
             // What the name of that directory becomes when cmd.exe replaces the variable in it.
             var wrong = Directory.CreateDirectory(Environment.ExpandEnvironmentVariables(Path.GetDirectoryName(_percent)!));
@@ -88,7 +90,7 @@ public sealed class McpServerArgumentsTests(McpServerArgumentsTests.Programs pro
             // Stays for the rest of the run: other tests read PATH at the same time.
             Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator,
                 Environment.GetEnvironmentVariable("PATH"), AppContext.BaseDirectory, Path.GetDirectoryName(_script),
-                $"\"{Path.GetDirectoryName(_quoted)}\"", Path.GetDirectoryName(_percent)));
+                $"\"{alsoQuoted.FullName}\"", $"\"{Path.GetDirectoryName(_quoted)}\"", Path.GetDirectoryName(_percent)));
         }
 
         private string AddScript(string directory)
