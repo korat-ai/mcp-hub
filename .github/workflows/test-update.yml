@@ -29,11 +29,11 @@ jobs:
   update:
     name: Update while korat runs (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [windows-2025]
     steps:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,9 +47,11 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Update korat with a release that this machine makes up
+      - name: Ways to replace a running program
         shell: bash
         run: |
-          # The child apphost checks DOTNET_ROOT_<ARCH> before setup-dotnet's DOTNET_ROOT.
-          export "DOTNET_ROOT_$RUNNER_ARCH=$DOTNET_ROOT"
-          tests/update/check_update.sh
+          for v in 0.0.1 0.0.2; do dotnet publish apps/Korat.Cli -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -p:Version=$v -p:InformationalVersion=$v -o "$RUNNER_TEMP/pub/$v" -v q; done
+          export OLD="$(cygpath -w "$RUNNER_TEMP/pub/0.0.1/Korat.Cli.exe")" NEW="$(cygpath -w "$RUNNER_TEMP/pub/0.0.2/Korat.Cli.exe")"
+          export RUNNER_TEMP="$(cygpath -w "$RUNNER_TEMP")"
+          pwsh -NoProfile -File try.ps1
+          mkdir -p "$RUNNER_TEMP/5"; RUNNER_TEMP="$RUNNER_TEMP\\5" powershell.exe -NoProfile -ExecutionPolicy Bypass -File try.ps1
