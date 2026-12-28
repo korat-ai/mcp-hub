@@ -30,7 +30,7 @@ clean_up() {
   sudo systemctl stop "user@$uid.service"
   sudo rm -f "/etc/sudoers.d/$user"
   # Fails if a process of the user is left.
-  sudo userdel --remove "$user" || status=1
+  sudo userdel --remove "$user" || { echo "Something of $user is left." >&2; status=1; }
   rm -rf "$build"
   exit "$status"
 }
@@ -48,9 +48,16 @@ sudo chown -R "$user:" "$home"
 new_session="/usr/bin/systemctl restart user@$uid.service"
 echo "$user ALL=(root) NOPASSWD: $new_session" | sudo install -m 0440 /dev/stdin "/etc/sudoers.d/$user"
 sudo loginctl enable-linger "$user" # starts the user's own systemd, as a login does
-for _ in $(seq 50); do [ -S "/run/user/$uid/systemd/private" ] && break; sleep 0.2; done
+as_user=(sudo -u "$user" env -i HOME="$home" USER="$user" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$uid")
+for _ in $(seq 50); do "${as_user[@]}" systemctl --user is-active --quiet default.target && break; sleep 0.2; done
+variables=$("${as_user[@]}" systemctl --user show-environment)
+if ! grep -qx KORAT_TELEMETRY=0 <<< "$variables" || grep -q "^XDG_CONFIG_HOME=" <<< "$variables"; then
+  echo "The service would not get the configuration of $user from systemd:" >&2
+  echo "$variables" >&2
+  exit 1
+fi
 
-sudo -u "$user" env -i HOME="$home" USER="$user" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$uid" \
+"${as_user[@]}" \
   DOTNET_ROOT="$(dirname "$dotnet")" DOTNET_CLI_TELEMETRY_OPTOUT=1 KORAT_TELEMETRY=0 NO_PROXY=127.0.0.1,localhost \
   KORAT_TEST_SERVICE_PROGRAM="$home/.local/bin/korat" KORAT_TEST_NEW_SESSION="sudo -n $new_session" \
   sh -c 'cd && exec "$0" test tests/Korat.Cli.Tests.dll --filter FullyQualifiedName~LinuxServiceTests \

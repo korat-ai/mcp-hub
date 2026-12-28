@@ -30,9 +30,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # The check runs as a user of its own, which cannot read the runner's directories.
-      - name: Prepare a directory for the .NET SDK
-        run: sudo install -d -o "$USER" /opt/dotnet
+      # The check runs as a user of its own, which cannot read the runner's directories. The machine
+      # names the runner's configuration directory to every user.
+      - name: Prepare the machine for a second user
+        run: |
+          sudo install -d -o "$USER" /opt/dotnet
+          sudo sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment
 
       - name: Install .NET SDK
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
