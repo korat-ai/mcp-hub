@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Korat.Cli.Commands;
 using Korat.Cli.Mcp;
+using Korat.Cli.Util;
 
 namespace Korat.Cli.Tests;
 
@@ -81,8 +82,8 @@ public sealed class LauncherTests(LauncherTests.Launchers launchers) : IClassFix
     private static async Task<int> ParentAsync(int process)
     {
         if (OperatingSystem.IsWindows()) return await WindowsStopTests.ParentAsync(process);
-        var parent = (await File.ReadAllLinesAsync($"/proc/{process}/status")).Single(line => line.StartsWith("PPid:", StringComparison.Ordinal));
-        return int.Parse(parent["PPid:".Length..], CultureInfo.InvariantCulture);
+        var (_, parent, _) = await ShellHelper.RunAsync("ps", $"-o ppid= -p {process}"); // also on macOS, which has no /proc
+        return int.Parse(parent, CultureInfo.InvariantCulture);
     }
 
     /// <summary>
