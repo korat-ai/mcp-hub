@@ -240,7 +240,8 @@ try {
     $unique = [System.Guid]::NewGuid().ToString('N')
     $exeNew = "$exeDst.$unique.new"
     $exeOld = "$exeDst.$unique.old"
-    Move-Item -LiteralPath $exeSrc -Destination $exeNew
+    # A moved file would keep the permissions of the temporary directory, where nobody else can start it.
+    Copy-Item -LiteralPath $exeSrc -Destination $exeNew
     # On the disk before it gets the name, so that a power failure does not leave an empty korat.exe.
     $written = [System.IO.File]::Open($exeNew, 'Open', 'ReadWrite')
     $written.Flush($true)

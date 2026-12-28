@@ -125,6 +125,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
         Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
         await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
+        await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", ordinary: true, "version"); // everybody could start it before
         await _connection.SendFrameAsync("a", "practice", "after the update\n");
         await _connection.ReadUntilAsync("a", "heard after the update");
         using var another = await StartServerAsync("b");
