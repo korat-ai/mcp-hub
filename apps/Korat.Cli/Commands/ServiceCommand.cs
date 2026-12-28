@@ -201,6 +201,19 @@ public static class ServiceCommand
         }
     }
 
+    /// <summary><see langword="false"/> also when the system does not tell.</summary>
+    internal static async Task<bool> IsInstalledAsync()
+    {
+        try
+        {
+            return TryGetController() is { } controller && (await controller.GetStatusAsync()).IsInstalled;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private static async Task StatusAsync()
     {
         var ctrl = TryGetController();
@@ -273,6 +286,7 @@ public static class ServiceCommand
                 return;
             }
         }
+        ProgramFile.LoadAll();
 
         // ── Credentials & identity ──────────────────────────────────────────
         var credStore = new CredentialStore();

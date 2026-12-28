@@ -319,6 +319,9 @@ public static class UpgradeCommand
         // SIGBUS on macOS. The SHA-256 check above already proves the replacement's integrity, so a
         // post-swap `korat version` would add risk without adding assurance.
         Console.WriteLine($"Upgraded to {latestVersion} (checksum verified). Run `korat version` to confirm.");
+        if (await ServiceCommand.IsInstalledAsync())
+            Console.WriteLine("The background service still runs the version before. Start the new one with:\n" +
+                              "  korat service reinstall   (ends the sessions that are open)");
 
         // Step 11: atomic self-replace — the LAST filesystem op — then exit immediately (#91).
         File.Move(newPath, finalPath, overwrite: true);

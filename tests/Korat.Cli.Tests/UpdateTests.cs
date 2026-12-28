@@ -1,5 +1,4 @@
 using Korat.Cli.Commands;
-using static Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase;
 
 namespace Korat.Cli.Tests;
 
@@ -13,25 +12,16 @@ public sealed class UpdateTests : IAsyncLifetime
     private readonly KoratHome _home = new();
 
     public static TheoryData<string> Ways => [.. MadeUpRelease.Ways];
-
-    public static TheoryData<string, string> Problems
-    {
-        get
-        {
-            var problems = new TheoryData<string, string>();
-            foreach (var way in MadeUpRelease.Ways)
-                foreach (var problem in new[] { "another checksum", "no checksum for it", "no checksums", "half of the program" })
-                    problems.Add(way, problem);
-            return problems;
-        }
-    }
+    public static TheoryData<string, string> WaysAndRuntimes => Each(MadeUpRelease.Ways, "service run", "up");
+    public static TheoryData<string, string> WaysAndProblems => Each(MadeUpRelease.Ways,
+        "another checksum", "no checksum for it", "no checksums", "half of the program");
 
     public Task InitializeAsync() => Task.CompletedTask;
     public Task DisposeAsync() => _home.DisposeAsync().AsTask();
 
     [SkippableTheory]
-    [MemberData(nameof(Ways))]
-    public async Task What_runs_goes_on_and_what_starts_is_new(string way)
+    [MemberData(nameof(WaysAndRuntimes))]
+    public async Task What_runs_goes_on_and_what_starts_is_new(string way, string runtime)
     {
         await using var release = await MadeUpRelease.StartAsync(_home);
         await using var hub = await FakeHub.StartAsync();
@@ -40,27 +30,33 @@ public sealed class UpdateTests : IAsyncLifetime
             DisplayName = "practice", LaunchArguments = "ignore-stdin",
             LaunchCommand = Path.Combine(AppContext.BaseDirectory, "PublisherTestChild" + (OperatingSystem.IsWindows() ? ".exe" : "")),
         });
-        var publisher = _home.Start("service", "run");
+        var publisher = _home.Start(runtime.Split(' '));
         var connection = await hub.NextConnectionAsync();
-        await connection.NextAsync(SyncMcpServers);
 
         var update = await release.UpdateAsync(way);
 
         Assert.True(update.ExitCode == 0, update.ToString());
+        Assert.DoesNotContain("korat service reinstall", update.Output); // none is installed
         await AssertVersionAsync(MadeUpRelease.NewVersion);
         // It has not started a server before, and has to load what that needs.
         await connection.SendFrameAsync("a", "practice", "hello\n");
         await connection.ReadUntilAsync("a", "READY");
         connection.Drop();
         connection = await hub.NextConnectionAsync();
-        await connection.NextAsync(SyncMcpServers);
         await connection.SendFrameAsync("b", "practice", "hello\n");
         await connection.ReadUntilAsync("b", "READY");
         Assert.Equal(0, await publisher.InterruptAsync());
+
+        if (!OperatingSystem.IsWindows()) return;
+        // Windows keeps the old file as long as it runs. The next installation removes it.
+        Assert.Single(Contents().Keys, name => name.EndsWith(".old", StringComparison.Ordinal));
+        update = await release.UpdateAsync(way);
+        Assert.True(update.ExitCode == 0, update.ToString());
+        Assert.Equal(["korat.exe"], Contents().Keys);
     }
 
     [SkippableTheory]
-    [MemberData(nameof(Problems))]
+    [MemberData(nameof(WaysAndProblems))]
     public async Task Nothing_changes_when_the_download_is_not_right(string way, string problem)
     {
         await using var release = await MadeUpRelease.StartAsync(_home);
@@ -116,6 +112,15 @@ public sealed class UpdateTests : IAsyncLifetime
         var update = await release.UpdateAsync(way);
         Assert.True(update.ExitCode == 0 || way == "korat upgrade", update.ToString());
         await AssertVersionAsync(MadeUpRelease.NewVersion);
+    }
+
+    private static TheoryData<string, string> Each(string[] ways, params string[] cases)
+    {
+        var all = new TheoryData<string, string>();
+        foreach (var way in ways)
+            foreach (var one in cases)
+                all.Add(way, one);
+        return all;
     }
 
     private async Task AssertVersionAsync(string version) =>

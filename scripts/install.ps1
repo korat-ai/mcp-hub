@@ -16,7 +16,8 @@
 #   2. Resolves the exact release version.
 #   3. Downloads korat-cli-<version>-win-x64.zip + SHA256SUMS.
 #   4. Verifies SHA-256 (mandatory; no skip path).
-#   5. Extracts Korat.Cli.exe to KORAT_INSTALL_DIR, renames to korat.exe.
+#   5. Extracts Korat.Cli.exe to KORAT_INSTALL_DIR, renames to korat.exe. A korat that is running
+#      goes on with the old file, which the next installation removes.
 #   6. Adds KORAT_INSTALL_DIR to the user-scope PATH (persisted in registry).
 #   7. Prints next steps.
 
@@ -183,10 +184,26 @@ try {
         exit 1
     }
 
-    $exeDst = Join-Path $installDir 'korat.exe'
-    Move-Item -Path $exeSrc -Destination $exeDst -Force
+    # File.Replace does not know the current directory of PowerShell.
+    $exeDst = Join-Path (Convert-Path -LiteralPath $installDir) 'korat.exe'
+    $exeNew = "$exeDst.new"
+    Move-Item -LiteralPath $exeSrc -Destination $exeNew -Force
+    $isUpdate = Test-Path -LiteralPath $exeDst
+    if ($isUpdate) {
+        # Windows does not let a running program be overwritten or deleted, but it can get another name.
+        [System.IO.File]::Replace($exeNew, $exeDst, "$exeDst.$([System.Guid]::NewGuid().ToString('N')).old")
+    } else {
+        Move-Item -LiteralPath $exeNew -Destination $exeDst
+    }
+    # Those that still run cannot be removed yet.
+    Get-ChildItem -LiteralPath (Split-Path $exeDst) -Filter 'korat.exe.*.old' |
+        Remove-Item -Force -ErrorAction SilentlyContinue
 
     Write-Host "Installed korat to $exeDst"
+    if ($isUpdate -and (& $exeDst service status) -contains 'Installed : True') {
+        Write-Host 'The background service still runs the version before. Start the new one with:'
+        Write-Host '  korat service reinstall   (ends the sessions that are open)'
+    }
 
     # ── Add to user PATH (persisted) ──────────────────────────────────────────
 

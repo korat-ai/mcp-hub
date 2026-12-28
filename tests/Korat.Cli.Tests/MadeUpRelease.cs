@@ -65,18 +65,18 @@ internal sealed class MadeUpRelease : IAsyncDisposable
     /// <summary>The program has been sent, and what follows happens on the computer alone.</summary>
     public TaskCompletionSource Sent { get; private set; } = new();
 
-    /// <summary>Installs the older korat in <paramref name="home"/> and offers the newer one.</summary>
+    /// <summary>Gives <paramref name="home"/> the older korat and offers the newer one.</summary>
     public static async Task<MadeUpRelease> StartAsync(KoratHome home)
     {
-        Skip.If(Old is null || New is null, "needs two released programs, see tests/update/check_update.sh");
         home.Program = Path.Combine(Directory.CreateDirectory(Path.Combine(home.Directory, "my bin")).FullName,
             OperatingSystem.IsWindows() ? "korat.exe" : "korat");
-        File.Copy(Old, home.Program);
         return await StartAsync(home.Program, home.Variables);
     }
 
     public static async Task<MadeUpRelease> StartAsync(string program, IEnumerable<KeyValuePair<string, string?>> variables)
     {
+        Skip.If(Old is null || New is null, "needs two released programs, see tests/update/check_update.sh");
+        File.Copy(Old, program, overwrite: true);
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=github.com", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var names = new SubjectAlternativeNameBuilder();
@@ -120,7 +120,9 @@ internal sealed class MadeUpRelease : IAsyncDisposable
                 $ProgressPreference = 'SilentlyContinue'
                 {(way == "powershell.exe"
                     ? $"[Net.WebRequest]::DefaultWebProxy = New-Object Net.WebProxy '{proxy}'; " +
-                      "[Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }"
+                      // A script block cannot answer: the question comes on a thread without PowerShell.
+                      "Add-Type 'public class Trust { public static void All() { " +
+                      "System.Net.ServicePointManager.ServerCertificateValidationCallback = (a, b, c, d) => true; } }'; [Trust]::All()"
                     : "$PSDefaultParameterValues['*:SkipCertificateCheck'] = $true")}
                 Get-Content -Raw -Encoding UTF8 '{script}' | Invoke-Expression
                 """]),

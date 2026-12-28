@@ -112,6 +112,30 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
     /// <summary>Windows opens a window for every start, so a runtime that nobody signed in must not end and start again.</summary>
     [SkippableFact]
+    public async Task Its_update_ends_no_session_and_names_the_reinstallation()
+    {
+        SkipWithoutThrowAwayMachine();
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        await SignInAsync();
+        await KoratAsync(0, "installed successfully", "service", "install");
+        var first = await ServeAsync();
+        Assert.Equal(MadeUpRelease.OldVersion, _connection.Hello.CliVersion);
+
+        var update = await release.UpdateAsync("powershell.exe");
+
+        Assert.True(update.ExitCode == 0 && update.Output.Contains("korat service reinstall"), update.ToString());
+        await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
+        using var another = await StartServerAsync("b");
+        Assert.False(first.Server.HasExited || another.HasExited);
+        Assert.Equal([first.Service.Id], await RuntimesAsync());
+
+        await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
+        await AssertGoneAsync(first);
+        await ServeAsync();
+        Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
+    }
+
+    [SkippableFact]
     public async Task It_stays_until_somebody_signs_in()
     {
         SkipWithoutThrowAwayMachine();

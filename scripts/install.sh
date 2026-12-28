@@ -162,6 +162,8 @@ printf '  OK (%s)\n' "${EXPECTED}"
 
 printf 'Installing to %s...\n' "${KORAT_INSTALL_DIR}"
 mkdir -p "${KORAT_INSTALL_DIR}"
+is_update=0
+if [ -e "${KORAT_INSTALL_DIR}/korat" ]; then is_update=1; fi
 tar -xzf "${TMPDIR_KORAT}/${ASSET}" -C "${KORAT_INSTALL_DIR}"
 mv "${KORAT_INSTALL_DIR}/Korat.Cli" "${KORAT_INSTALL_DIR}/korat"
 chmod +x "${KORAT_INSTALL_DIR}/korat"
@@ -175,6 +177,11 @@ fi
 # ── Done — add to PATH (persist) ──────────────────────────────────────────────
 
 printf '\nInstalled korat to %s\n' "${KORAT_INSTALL_DIR}/korat"
+
+if [ "${is_update}" -eq 1 ] && "${KORAT_INSTALL_DIR}/korat" service status 2>/dev/null | grep -x 'Installed : True' > /dev/null; then
+  printf 'The background service still runs the version before. Start the new one with:\n'
+  printf '  korat service reinstall   (ends the sessions that are open)\n'
+fi
 
 case ":${PATH}:" in
   *":${KORAT_INSTALL_DIR}:"*) on_path=1 ;;
