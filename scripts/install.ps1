@@ -133,15 +133,6 @@ $sumsUrl  = "${baseUrl}/SHA256SUMS"
 # Windows changes in one step where a name leads to, so that it never leads nowhere. Neither .NET nor
 # PowerShell offers that step for a program that runs: it needs a second name before.
 $exchange = @'
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct RenameInfo
-    {
-        public uint Flags;
-        public IntPtr Root;
-        public uint Length;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32768)] public string Name;
-    }
-
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool MoveFileExW(string from, string to, uint flags);
 
@@ -154,7 +145,7 @@ $exchange = @'
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetFileInformationByHandle(
-        Microsoft.Win32.SafeHandles.SafeFileHandle file, int kind, ref RenameInfo info, int size);
+        Microsoft.Win32.SafeHandles.SafeFileHandle file, int kind, byte[] info, int size);
 
     /// False when Windows refuses it, as it does while the program there runs.
     public static bool Replace(string from, string to)
@@ -175,11 +166,14 @@ $exchange = @'
         const int FileRenameInfoEx = 22;
         using (var file = CreateFileW(from, Delete, ShareAll, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero))
         {
-            var info = new RenameInfo
-            {
-                Flags = ReplaceExisting | PosixSemantics, Root = IntPtr.Zero, Length = (uint)to.Length * 2, Name = to
-            };
-            if (file.IsInvalid || !SetFileInformationByHandle(file, FileRenameInfoEx, ref info, Marshal.SizeOf(info)))
+            // FILE_RENAME_INFO: the flags, a handle that is not used, the length of the name and the name.
+            var name = System.Text.Encoding.Unicode.GetBytes(to);
+            var length = 2 * IntPtr.Size;
+            var info = new byte[length + 4 + name.Length + 2];
+            BitConverter.GetBytes(ReplaceExisting | PosixSemantics).CopyTo(info, 0);
+            BitConverter.GetBytes(name.Length).CopyTo(info, length);
+            name.CopyTo(info, length + 4);
+            if (file.IsInvalid || !SetFileInformationByHandle(file, FileRenameInfoEx, info, info.Length))
                 throw new System.ComponentModel.Win32Exception();
         }
     }

@@ -513,7 +513,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     {
         await _connection.SendFrameAsync(session, "practice", "hello\n");
         var ready = await _connection.ReadUntilAsync(session, "\n");
-        return Process.GetProcessById(int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture));
+        return Process.GetProcessById(int.Parse(ready.Split(' ', '\r', '\n')[1], CultureInfo.InvariantCulture));
     }
 
     private static async Task AssertGoneAsync((Process Service, Process Server) processes)

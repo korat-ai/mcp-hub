@@ -177,7 +177,7 @@ public sealed class LinuxServiceTests : IAsyncLifetime
     {
         await _connection.SendFrameAsync(session, "practice", "hello\n");
         var ready = await _connection.ReadUntilAsync(session, "\n");
-        return int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture);
+        return int.Parse(ready.Split(' ', '\r', '\n')[1], CultureInfo.InvariantCulture);
     }
 
     private static async Task<int> MainProcessAsync() => int.Parse((await RunAsync("systemctl", "--user", "show",

@@ -147,10 +147,27 @@ public sealed class UpdateTests : IAsyncLifetime
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "mv replaces a program in one step");
         await using var release = await MadeUpRelease.StartAsync(_home);
-        var stops = new List<(string Version, string[] Files)>();
+        var stops = new List<(int Line, string Version, string[] Left)>();
         foreach (var line in MadeUpRelease.InstallingLines())
+            if (await StopBeforeAsync(line) is var (version, left)) stops.Add((line, version, left));
+
+        var (old, updated) = ($"korat {MadeUpRelease.OldVersion}", $"korat {MadeUpRelease.NewVersion}");
+        Assert.Equal([old, updated], stops.Select(stop => stop.Version).Distinct());
+        // At one stop the old program already has its second name, and korat.exe does not lead to the new one yet.
+        var between = Assert.Single(stops, stop =>
+            stop.Version == old && stop.Left.Any(IsOldProgram) && stop.Left.Any(IsNewProgram)).Line;
+
+        // The next installation removes what such a stop has left.
+        Assert.Equal(2, (await StopBeforeAsync(between))!.Value.Left.Length);
+        var update = await release.UpdateAsync(way);
+        Assert.True(update.ExitCode == 0, update.ToString());
+        Assert.Equal(["korat.exe"], Contents().Keys);
+
+        // The version that starts then, and the files that this attempt has left. Null: it does not come to that line.
+        async Task<(string Version, string[] Left)?> StopBeforeAsync(int line)
         {
             await release.InstallOldAsync();
+            var before = Contents().Keys;
             var running = _home.Start("service", "run"); // waits for a sign-in, and its file is in use
             using var process = release.Begin(way, stopBefore: line);
             Assert.True(process.WaitForExit(FakeHub.Deadline));
@@ -158,18 +175,12 @@ public sealed class UpdateTests : IAsyncLifetime
 
             var version = await _home.RunAsync("version");
             Assert.True(version.ExitCode == 0, $"Stopped before line {line}: {version}");
-            if (process.ExitCode == -1) stops.Add((version.Output.Split('+')[0], [.. Contents().Keys]));
+            var left = Contents().Keys.Except(before).ToArray();
             Assert.False(running.Process.HasExited);
             running.Process.Kill();
             Assert.True(running.Process.WaitForExit(FakeHub.Deadline));
+            return process.ExitCode == 0 ? null : (version.Output.Split('+')[0], left);
         }
-        Assert.Equal([$"korat {MadeUpRelease.OldVersion}", $"korat {MadeUpRelease.NewVersion}"], stops.Select(stop => stop.Version).Distinct());
-        // One stop was where the old program has its second name and the new one has not got its place.
-        Assert.Contains(stops, stop => stop.Files.Any(IsOldProgram) && stop.Files.Any(IsNewProgram));
-
-        var update = await release.UpdateAsync(way);
-        Assert.True(update.ExitCode == 0, update.ToString());
-        Assert.Equal(["korat.exe"], Contents().Keys);
     }
 
     [SkippableTheory]
