@@ -52,7 +52,7 @@ start_session="/usr/bin/systemctl start user@$uid.service"
 echo "$user ALL=(root) NOPASSWD: $end_session, $start_session" | sudo install -m 0440 /dev/stdin "/etc/sudoers.d/$user"
 sudo loginctl enable-linger "$user" # starts the user's own systemd, as a login does
 as_user=(sudo -u "$user" env -i HOME="$home" USER="$user" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$uid")
-for _ in $(seq 50); do "${as_user[@]}" systemctl --user is-active --quiet default.target && break; sleep 0.2; done
+for _ in $(seq 50); do "${as_user[@]}" systemctl --user is-active --quiet default.target 2> /dev/null && break; sleep 0.2; done
 variables=$("${as_user[@]}" systemctl --user show-environment)
 if ! grep -qx KORAT_TELEMETRY=0 <<< "$variables" || grep -q "^XDG_CONFIG_HOME=" <<< "$variables"; then
   echo "The service would not get the configuration of $user from systemd:" >&2
