@@ -1,5 +1,25 @@
 using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Text.Json;
+
+if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
+    return Keyboard.Press(key == "Ctrl+C" ? 0u : 1u, uint.Parse(target, CultureInfo.InvariantCulture));
+
+if (args is ["hold-exit", var held] && OperatingSystem.IsWindows())
+    return Debugger.HoldExit(uint.Parse(held, CultureInfo.InvariantCulture));
+
+// The task scheduler passes no environment on. This process sets it and then is that program itself.
+if (args is ["run", var lines])
+{
+    var (program, rest) = (string.Empty, new List<string>());
+    foreach (var line in File.ReadAllLines(lines))
+        if (program.Length > 0) rest.Add(line);
+        else if (line.Split('=', 2) is [var name, var value]) Environment.SetEnvironmentVariable(name, value);
+        else program = line;
+    return new HostedProgram(program).Run([.. rest]);
+}
 
 if (args is ["print-arguments", .. var arguments])
 {
@@ -38,3 +58,78 @@ if (!markerDirectory.StartsWith("publisher-child-", StringComparison.Ordinal) ||
 // The test owns this temporary directory. CreateNew never overwrites an existing file.
 using var marker = File.Open(Path.Combine(Path.GetTempPath(), markerDirectory, "eof"), FileMode.CreateNew);
 return 23;
+
+/// <summary>Runs a built .NET program inside this process.</summary>
+internal sealed class HostedProgram(string path) : AssemblyLoadContext
+{
+    private readonly AssemblyDependencyResolver _dependencies = new(path);
+
+    public int Run(string[] arguments) =>
+        LoadFromAssemblyPath(path).EntryPoint!.Invoke(null, [arguments]) as int? ?? Environment.ExitCode;
+
+    protected override Assembly? Load(AssemblyName name) =>
+        _dependencies.ResolveAssemblyToPath(name) is { } file ? LoadFromAssemblyPath(file) : null;
+}
+
+/// <summary>
+/// Lets another program run, but not end: Windows asks a debugger first, and this one does not answer
+/// until it ends itself.
+/// </summary>
+internal static class Debugger
+{
+    private const int ExceptionEvent = 1, ExitProcessEvent = 5, Breakpoint = unchecked((int)0x80000003);
+    private const uint Continue = 0x00010002, NotHandled = 0x80010001;
+
+    public static int HoldExit(uint process)
+    {
+        if (!DebugActiveProcess(process)) return Marshal.GetLastPInvokeError();
+        Console.WriteLine("READY");
+        Console.Out.Flush();
+        // DEBUG_EVENT: the kind, the process, the thread, and from the fifth number on the details.
+        for (var details = new int[64]; WaitForDebugEvent(details, uint.MaxValue);)
+        {
+            if (details[0] == ExitProcessEvent)
+                Thread.Sleep(TimeSpan.FromSeconds(60));
+            var unknown = details[0] == ExceptionEvent && details[4] != Breakpoint;
+            ContinueDebugEvent((uint)details[1], (uint)details[2], unknown ? NotHandled : Continue);
+        }
+        return Marshal.GetLastPInvokeError();
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DebugActiveProcess(uint process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool WaitForDebugEvent([Out] int[] details, uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ContinueDebugEvent(uint process, uint thread, uint status);
+}
+
+/// <summary>Presses a key in the console of another program, as a person in front of it would.</summary>
+internal static class Keyboard
+{
+    public static int Press(uint key, uint process)
+    {
+        FreeConsole();
+        // The key also reaches this process, which now shares that console.
+        return AttachConsole(process) && SetConsoleCtrlHandler(Ignore, true) && GenerateConsoleCtrlEvent(key, 0)
+            ? 0
+            : Marshal.GetLastPInvokeError();
+    }
+
+    private delegate bool Handler(uint key);
+    private static readonly Handler Ignore = _ => true;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeConsole();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(uint process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleCtrlHandler(Handler handler, bool add);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GenerateConsoleCtrlEvent(uint key, uint processGroup);
+}

@@ -14,12 +14,11 @@ namespace Korat.Cli.Tests;
 /// </summary>
 public sealed class PublisherLoopTests
 {
-    [SkippableTheory]
+    [Theory]
     [InlineData("service", "run")]
     [InlineData("up")]
     public async Task A_lost_connection_does_not_turn_a_clean_stop_into_a_failure(params string[] command)
     {
-        Skip.If(OperatingSystem.IsWindows(), "Windows has no way to send Ctrl+C to another process");
         await using var hub = await FakeHub.StartAsync();
         await using var home = new KoratHome();
         await hub.SignInAsync(home);
@@ -36,7 +35,7 @@ public sealed class PublisherLoopTests
     [InlineData("up")]
     public async Task A_service_manager_stops_it_together_with_its_MCP_servers(params string[] command)
     {
-        Skip.If(OperatingSystem.IsWindows(), "Windows has no SIGTERM");
+        Skip.If(OperatingSystem.IsWindows(), "Windows has no SIGTERM, see WindowsStopTests");
         await using var hub = await FakeHub.StartAsync();
         await using var home = new KoratHome();
         // Tells its process id, then ignores that its stdin was closed.

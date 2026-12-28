@@ -78,6 +78,7 @@ public static class UpCommand
         var nodeName = string.IsNullOrWhiteSpace(displayName) ? Environment.MachineName : displayName;
         using var cts = new CancellationTokenSource();
         using var signals = new ShutdownSignals(cts);
+        using var job = WindowsJob.Start();
 
         // ── Outer reconnect loop (Bug 2) ─────────────────────────────────────
         // On stream loss (cloud restart) reconnect rather than exiting — mirrors
@@ -148,7 +149,8 @@ public static class UpCommand
                         readServers: connection.MemberDispatchEnabled
                             ? () => store.ReadPublisherServers(identity)
                             : null,
-                        identity: publisherKey);
+                        identity: publisherKey,
+                        exitUnconfirmed: () => job?.KeepForUnconfirmedExit());
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
                     List<GatewayToNodeMessage>? buffered = null;

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -33,6 +34,51 @@ public class PublisherProcessExitTests
 
         Assert.True(child.Process.HasExited, "Shutdown completed before the child exited.");
         Assert.True(timer.Elapsed >= ShutdownGrace / 2, "Shutdown killed the child before giving it time to exit.");
+    }
+
+    /// <summary>
+    /// The direct child may only be the shell in between. Its end does not show that the server behind
+    /// it has ended too, and on Windows korat then has to keep the job that ends the rest.
+    /// </summary>
+    [Theory]
+    [InlineData(true)] // the shell ended, the server behind it did not
+    [InlineData(false)] // nothing ended, and korat then ends the shell alone
+    public async Task An_end_of_only_the_direct_child_is_not_a_confirmed_end(bool childEnded)
+    {
+        await using var child = await StartAsync("ignore-stdin");
+        var refused = new AggregateException(new Win32Exception("Access is denied."));
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            McpServerProcess.ForceExitAsync(child.Process, KillTree, wholeTree: true).WaitAsync(TestTimeout));
+
+        Assert.Same(refused, error.InnerException);
+        Assert.True(child.Process.HasExited);
+
+        void KillTree()
+        {
+            if (childEnded)
+            {
+                child.Process.Kill();
+                child.Process.WaitForExit(TestTimeout);
+            }
+            throw refused;
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false)] // everything ended
+    [InlineData(false, true)] // no shell in between, as on Linux
+    public async Task The_end_of_the_direct_child_is_enough_without_a_failure_or_a_shell(bool wholeTree, bool fails)
+    {
+        await using var child = await StartAsync("ignore-stdin");
+
+        await McpServerProcess.ForceExitAsync(child.Process, () =>
+        {
+            child.Process.Kill(entireProcessTree: true);
+            if (fails) throw new AggregateException(new Win32Exception("Access is denied."));
+        }, wholeTree).WaitAsync(TestTimeout);
+
+        Assert.True(child.Process.HasExited);
     }
 
     [Fact]

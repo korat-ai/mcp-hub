@@ -30,7 +30,8 @@ internal sealed class ServiceProcessFile(string path)
         return true;
     }
 
-    private Process? Find()
+    /// <summary>The recorded publisher, if it still runs.</summary>
+    public Process? Find()
     {
         if (!File.Exists(path) || File.ReadAllText(path).Split(' ') is not [var id, var ticks] ||
             !int.TryParse(id, CultureInfo.InvariantCulture, out var processId) ||
