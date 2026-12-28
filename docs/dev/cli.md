@@ -340,7 +340,7 @@ Three properties are easy to get wrong and are covered by tests:
 
 - Only one process renews at a time, because the second one would present a refresh token that is already dead. `LoadAsync` takes `~/.korat/credentials.lock`, reads the file again, and asks the provider only if the token is still expired. If `korat login` or `korat logout` changed the file while the provider was asked, their result stays: the last comparison and the write happen under `credentials.write.lock`, which login and logout take as well. Nobody holds that one while the provider is asked, so logout does not wait for the network. A command that does not get it within five seconds changes nothing and says so.
 
-`up` and `service run` also hand the renewed token to the hub over the open connection (`SignInRenewal`), so the sessions on it go on. The hub ends a connection whose token has expired, so they start 15 minutes before that at most: when less than half an hour is left, they start after half of that time. If the renewal fails, they say so once and try again after a pause of at most two minutes, and of at most half of the time that is left. After the hub has ended the connection they go on trying to connect, with a new token as soon as the provider gives one. They stop only when the hub turns down a sign-in that has not expired. Older hubs do not announce `accepts_sign_in_renewal` and get no token this way.
+`up` and `service run` also hand the renewed token to the hub over the open connection (`SignInRenewal`), so the sessions on it go on. The hub ends a connection whose token has expired, so they start 15 minutes before that at most: when less than half an hour is left, they start after half of that time. If the renewal fails, they say so once and try again after a pause of at most two minutes, and of at most half of the time that is left, but not less than five seconds. In the last minute they start at once. After the hub has ended the connection they go on trying to connect, with a new token as soon as the provider gives one. They stop only when the hub turns down a sign-in that has not expired. Older hubs do not announce `accepts_sign_in_renewal` and get no token this way.
 
 A credentials file written before the move to the provider carries no usable token under the new field names; `LoadAsync` reports it as not-logged-in and asks for `korat login`.
 
@@ -363,7 +363,7 @@ The service mechanism differs by OS:
 | OS | Mechanism | Details |
 |---|---|---|
 | macOS | launchd `LaunchAgent` | `~/Library/LaunchAgents/ai.korat.node.plist`; `KeepAlive=true`; PATH captured at install. |
-| Linux | `systemd --user` | `~/.config/systemd/user/korat-node.service`; `Restart=on-failure`. |
+| Linux | `systemd --user` | `~/.config/systemd/user/korat-node.service`; `Restart=on-failure`; PATH captured at install. A service installed before the CLI wrote paths with spaces correctly keeps its old file until `korat service reinstall`. |
 | Windows | Per-user Scheduled Task | Task name `KoratNode`; trigger `ONLOGON`; `/RL LIMITED /IT` (user session, no admin). Runs in the user's interactive session so per-user `npx`/`uvx`/`node` installs resolve correctly. Note: no auto-restart on crash — the daemon reconnects on stream loss; a hard crash restarts at next logon. Where the Task Scheduler is not available, a registry Run entry starts the daemon instead. The daemon records its process id in `~/.korat/service.pid`, and `service uninstall` stops only that process. |
 
 Source: `apps/Korat.Cli/Commands/UpCommand.cs`, `apps/Korat.Cli/Commands/ServiceCommand.cs`, `apps/Korat.Cli/Gateway/NodeGatewayConnection.cs`.
@@ -471,7 +471,9 @@ the usual tool directories (`~/.local/bin`, Homebrew, `/usr/local/bin`;
 `%APPDATA%\npm` on Windows) for the server and also looks its command up there.
 
 When korat stops, it closes the stdin of each server and ends those that are still running after
-three seconds. The Windows task scheduler, the task manager and `korat service uninstall` end korat
+three seconds. On Windows it first looks up everything that the server has started
+(`Util/WindowsProcessTree.cs`): `npx` and `uvx` take only their own child with them, and the server
+behind it would not be found any more. The Windows task scheduler, the task manager and `korat service uninstall` end korat
 without a warning. So that no server is left, `korat up` and the service put themselves into a
 Windows job (`Util/WindowsJob.cs`), and Windows then ends everything in it. After an orderly stop they
 release what is left, for example a browser that a server has opened. They do not if the end of a
@@ -828,6 +830,7 @@ Tests live in `tests/Korat.Cli.Tests/` and use xUnit 2.9. The project references
 | `LoginCommandTests`, `DeviceFlowClientTests`, `CredentialStoreTests`, `FreshBearerHandlerTests` | Sign-in, renewal, logout, and what is stored |
 | `LocalConfigTests`, `ResolvedSpaceIdTests` | `config.json`: unreadable files, the Space id |
 | `ExitCodeTests`, `LaunchdInstallTests`, `ScheduledTaskControllerTests`, `ServiceProcessFileTests` | Exit codes and the OS services |
+| `LinuxServiceTests` | The installed service with the real systemd, see below |
 | `GatewayConnectionTests` | Message size, hello, heartbeat and ping limits of the gateway stream |
 | `PublisherLoopTests` | The reconnect loops of `service run` and `up` |
 | `NodeServiceHost*Tests` | Sync, publish and live reconcile |
@@ -858,6 +861,8 @@ dotnet test tests/Korat.Cli.Tests/ \
 dotnet test tests/Korat.Cli.Tests/ \
   --filter "FullyQualifiedName~DeviceFlowClientTests"
 ```
+
+`LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does.
 
 `LauncherTests` needs `npx`, `uvx` and the two small servers from `tests/launchers`, and is skipped without them. The [workflow](../../.github/workflows/test-launchers.yml) pins the versions. To run it yourself:
 
