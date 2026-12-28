@@ -240,11 +240,11 @@ public static class ServiceCommand
         if (status.Detail is not null)
             Console.WriteLine($"Detail    : {status.Detail}");
 
-        // Show locally-registered MCP server count.
-        var identityStore = new LocalIdentityStore();
-        var identity = identityStore.LoadOrCreate();
-        Console.WriteLine($"Servers   : {identity.McpServers.Count} registered locally");
-        foreach (var s in identity.McpServers)
+        // Show locally-registered MCP server count. The installers ask for the status on every
+        // computer, and a question does not make it a publisher.
+        var servers = new LocalIdentityStore().Load()?.McpServers ?? [];
+        Console.WriteLine($"Servers   : {servers.Count} registered locally");
+        foreach (var s in servers)
             Console.WriteLine($"            - {s.DisplayName}");
     }
 

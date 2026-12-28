@@ -128,6 +128,63 @@ $baseUrl = "https://github.com/korat-ai/homebrew-tap/releases/download/${resolve
 $assetUrl = "${baseUrl}/${assetName}"
 $sumsUrl  = "${baseUrl}/SHA256SUMS"
 
+# ── Exchange of an installed program ──────────────────────────────────────────
+
+# Windows changes in one step where a name leads to, so that it never leads nowhere. Neither .NET nor
+# PowerShell offers that step for a program that runs: it needs a second name before.
+$exchange = @'
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct RenameInfo
+    {
+        public uint Flags;
+        public IntPtr Root;
+        public uint Length;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32768)] public string Name;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileExW(string from, string to, uint flags);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateHardLinkW(string name, string file, IntPtr security);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+        string file, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file, int kind, ref RenameInfo info, int size);
+
+    /// False when Windows refuses it, as it does while the program there runs.
+    public static bool Replace(string from, string to)
+    {
+        const uint ReplaceExisting = 1;
+        return MoveFileExW(from, to, ReplaceExisting);
+    }
+
+    public static void AddName(string name, string file)
+    {
+        if (!CreateHardLinkW(name, file, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception();
+    }
+
+    /// The program there runs and has another name.
+    public static void ReplaceRunning(string from, string to)
+    {
+        const uint Delete = 0x10000, ShareAll = 7, OpenExisting = 3, ReplaceExisting = 1, PosixSemantics = 2;
+        const int FileRenameInfoEx = 22;
+        using (var file = CreateFileW(from, Delete, ShareAll, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero))
+        {
+            var info = new RenameInfo
+            {
+                Flags = ReplaceExisting | PosixSemantics, Root = IntPtr.Zero, Length = (uint)to.Length * 2, Name = to
+            };
+            if (file.IsInvalid || !SetFileInformationByHandle(file, FileRenameInfoEx, ref info, Marshal.SizeOf(info)))
+                throw new System.ComponentModel.Win32Exception();
+        }
+    }
+'@
+
 # ── Temp dir + cleanup ────────────────────────────────────────────────────────
 
 $tmpDir = Join-Path $env:TEMP ([System.Guid]::NewGuid().ToString())
@@ -184,28 +241,41 @@ try {
         exit 1
     }
 
-    # File.Replace does not know the current directory of PowerShell.
+    # Windows does not know the current directory of PowerShell.
     $exeDst = Join-Path (Convert-Path -LiteralPath $installDir) 'korat.exe'
-    $exeNew = "$exeDst.new"
-    Move-Item -LiteralPath $exeSrc -Destination $exeNew -Force
-    # On the disk before it takes the place: File.Replace waits for that, and nobody can start korat meanwhile.
+    $unique = [System.Guid]::NewGuid().ToString('N')
+    $exeNew = "$exeDst.$unique.new"
+    $exeOld = "$exeDst.$unique.old"
+    Move-Item -LiteralPath $exeSrc -Destination $exeNew
+    # On the disk before it gets the name, so that a power failure does not leave an empty korat.exe.
     $written = [System.IO.File]::Open($exeNew, 'Open', 'ReadWrite')
     $written.Flush($true)
     $written.Dispose()
     $isUpdate = Test-Path -LiteralPath $exeDst
-    if ($isUpdate) {
-        # Windows does not let a running program be overwritten or deleted, but it can get another name.
-        [System.IO.File]::Replace($exeNew, $exeDst, "$exeDst.$([System.Guid]::NewGuid().ToString('N')).old")
-    } else {
+    if (-not $isUpdate) {
         Move-Item -LiteralPath $exeNew -Destination $exeDst
+    } else {
+        # At every moment korat.exe is the old or the new program, wherever this script is stopped.
+        try {
+            Add-Type -Namespace KoratInstaller -Name Program -MemberDefinition $exchange
+            if (-not [KoratInstaller.Program]::Replace($exeNew, $exeDst)) {
+                [KoratInstaller.Program]::AddName($exeOld, $exeDst)
+                [KoratInstaller.Program]::ReplaceRunning($exeNew, $exeDst)
+            }
+        } catch {
+            Remove-Item -LiteralPath $exeNew, $exeOld -Force -ErrorAction SilentlyContinue
+            throw "korat was not updated, and the version before is still there. " +
+                "End every korat that runs and try again. Windows says: $($_.Exception.GetBaseException().Message)"
+        }
     }
-    # Those that still run cannot be removed yet.
-    Get-ChildItem -LiteralPath (Split-Path $exeDst) -Filter 'korat.exe.*.old' |
+    # What earlier installations have left. A program that still runs cannot be removed yet.
+    Get-ChildItem -LiteralPath (Split-Path $exeDst) |
+        Where-Object { $_.Name -cmatch '^korat\.exe\.[0-9a-f]{32}\.(old|new)$' } |
         Remove-Item -Force -ErrorAction SilentlyContinue
 
     Write-Host "Installed korat to $exeDst"
     if ($isUpdate -and (& $exeDst service status) -contains 'Installed : True') {
-        Write-Host 'The background service still runs the version before. Start the new one with:'
+        Write-Host 'The background service is installed. If it runs, it is still the version before. Start the new one with:'
         Write-Host '  korat service reinstall   (ends the sessions that are open)'
     }
 

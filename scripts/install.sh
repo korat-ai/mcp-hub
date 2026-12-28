@@ -179,7 +179,7 @@ fi
 printf '\nInstalled korat to %s\n' "${KORAT_INSTALL_DIR}/korat"
 
 if [ "${is_update}" -eq 1 ] && "${KORAT_INSTALL_DIR}/korat" service status 2>/dev/null | grep -x 'Installed : True' > /dev/null; then
-  printf 'The background service still runs the version before. Start the new one with:\n'
+  printf 'The background service is installed. If it runs, it is still the version before. Start the new one with:\n'
   printf '  korat service reinstall   (ends the sessions that are open)\n'
 fi
 

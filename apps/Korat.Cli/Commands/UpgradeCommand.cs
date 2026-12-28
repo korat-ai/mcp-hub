@@ -320,7 +320,7 @@ public static class UpgradeCommand
         // post-swap `korat version` would add risk without adding assurance.
         Console.WriteLine($"Upgraded to {latestVersion} (checksum verified). Run `korat version` to confirm.");
         if (await ServiceCommand.IsInstalledAsync())
-            Console.WriteLine("The background service still runs the version before. Start the new one with:\n" +
+            Console.WriteLine("The background service is installed. If it runs, it is still the version before. Start the new one with:\n" +
                               "  korat service reinstall   (ends the sessions that are open)");
 
         // Step 11: atomic self-replace — the LAST filesystem op — then exit immediately (#91).

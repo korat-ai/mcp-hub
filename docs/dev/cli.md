@@ -802,7 +802,7 @@ The script:
 2. Resolves the latest stable version via a GitHub redirect.
 3. Downloads `korat-cli-<version>-win-x64.zip` and `SHA256SUMS`.
 4. Verifies SHA-256 using `Get-FileHash` (mandatory, no skip path).
-5. Extracts `Korat.Cli.exe` to `%LOCALAPPDATA%\Programs\korat`, renames to `korat.exe`. Windows does not let a running program be overwritten, so an update gives it another name in the same step (`File.Replace`): `korat.exe.<random>.old`. The first installation after it has ended removes it.
+5. Extracts `Korat.Cli.exe` to `%LOCALAPPDATA%\Programs\korat`, renames to `korat.exe`. Windows does not let a running program be overwritten. An update gives it a second name, `korat.exe.<random>.old`, and then lets `korat.exe` lead to the new file, in a single step of Windows. So `korat.exe` is the old or the new program at every moment, also when the script is stopped. When Windows refuses the step, the script fails and the old program stays. The next installation removes the files with exactly these names that nothing uses any more.
 6. After an update: names `korat service reinstall` if the background service is installed.
 7. Adds the install directory to the user-scope `Path` registry entry (persisted; no admin required).
 8. Prints next steps.
