@@ -55,6 +55,8 @@ public sealed class DiContainerCompletenessTests(KoratIntegrationFixture fixture
     /// </summary>
     private static readonly Type[] OnlyWithTheirFeature =
     [
+        typeof(Korat.Cloud.Mcp.Space.MemberInvalidationQueue),
+        typeof(Korat.Cloud.Mcp.Space.MemberSessionInvalidation),
         typeof(Korat.Cloud.Mcp.Space.MemberInvalidationRunner),
         typeof(Korat.Cloud.Web.Oauth.MemberAuthorizationIssuer),
     ];
