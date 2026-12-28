@@ -41,12 +41,57 @@ public sealed class WindowsStopTests
         // The script itself ends with its stdin, the program that it opened does not.
         await PrepareAsync(hub, home, $"@start \"\" /b \"{Child}\" ignore-stdin\r\n@findstr \"^\" >nul\r\n");
         var korat = home.Start("service", "run");
-        using var opened = await OpenSessionAsync(hub, korat);
+        var (_, opened) = await OpenSessionAsync(hub, korat);
 
         Assert.Equal(0, await korat.InterruptAsync());
 
         Assert.False(opened.WaitForExit(TimeSpan.FromSeconds(2)));
         opened.Kill();
+    }
+
+    /// <summary>
+    /// Then a server may still run, so Windows has to end everything that korat has started. The
+    /// server here cannot end, because a debugger holds it.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(false, "service", "run")]
+    [InlineData(false, "up")]
+    [InlineData(true, "service", "run")]
+    [InlineData(true, "up")]
+    public async Task Without_a_confirmed_end_of_a_server_nothing_is_left_open(bool reconnects, params string[] command)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "checks a Windows job");
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        // The shell in between ends at once, so korat does not find the opened program as a child of
+        // the server. 259 is the exit code that Windows also reports for a program that still runs.
+        await PrepareAsync(hub, home,
+            $"@cmd /c start \"\" /b \"{Child}\" ignore-stdin\r\n@findstr \"^\" >nul\r\n@exit 259\r\n");
+        var korat = home.Start(command);
+        var (connection, opened) = await OpenSessionAsync(hub, korat);
+        var server = int.Parse(await PowerShellAsync(
+            $"(Get-CimInstance Win32_Process -Filter 'ParentProcessId={korat.Process.Id} AND Name=\"cmd.exe\"').ProcessId"),
+            CultureInfo.InvariantCulture);
+        using var debugger = Process.Start(new ProcessStartInfo(Child, ["hold-exit", $"{server}"]) { RedirectStandardOutput = true })!;
+        try
+        {
+            Assert.Equal("READY", await debugger.StandardOutput.ReadLineAsync().WaitAsync(FakeHub.Deadline));
+            if (reconnects)
+            {
+                connection.Drop();
+                await hub.NextConnectionAsync();
+                await korat.SaysAsync("Could not confirm local process shutdown");
+            }
+            Assert.False(opened.HasExited);
+
+            Assert.Equal(0, await korat.InterruptAsync());
+
+            Assert.Contains("Could not confirm local process shutdown", korat.Error);
+            await AssertGoneAsync([opened]);
+            // By itself it would end 30 seconds after its start.
+            Assert.True(DateTime.Now - opened.StartTime < TimeSpan.FromSeconds(28), "The check took too long.");
+        }
+        finally { debugger.Kill(); }
     }
 
     /// <summary>The task manager does this, and <c>korat service stop</c> without a scheduled task.</summary>
@@ -113,21 +158,21 @@ public sealed class WindowsStopTests
     /// <summary>Opens a session and returns the server and the <c>cmd.exe</c> that started it.</summary>
     private static async Task<Process[]> ServeAsync(FakeHub hub, RunningKorat? korat = null)
     {
-        var server = await OpenSessionAsync(hub, korat);
+        var (_, server) = await OpenSessionAsync(hub, korat);
         var shell = Process.GetProcessById(await ParentAsync(server.Id));
         Assert.Equal("cmd", shell.ProcessName, ignoreCase: true);
         Assert.False(server.HasExited || shell.HasExited);
         return [server, shell];
     }
 
-    private static async Task<Process> OpenSessionAsync(FakeHub hub, RunningKorat? korat)
+    private static async Task<(HubConnection Connection, Process Answered)> OpenSessionAsync(FakeHub hub, RunningKorat? korat)
     {
         var connection = await hub.NextConnectionAsync();
         if (korat is not null) await korat.SaysAsync("'stubborn'");
         else await connection.NextAsync(Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase.SyncMcpServers);
         await connection.SendFrameAsync("a", "stubborn", "hello\n");
         var ready = await connection.ReadUntilAsync("a", "\n");
-        return Process.GetProcessById(int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture));
+        return (connection, Process.GetProcessById(int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture)));
     }
 
     private static async Task AssertGoneAsync(Process[] processes)
@@ -140,9 +185,11 @@ public sealed class WindowsStopTests
         }
     }
 
-    private static async Task<int> ParentAsync(int process) => int.Parse(await RunAsync("powershell.exe",
-        "-NoProfile", "-Command", $"(Get-CimInstance Win32_Process -Filter 'ProcessId={process}').ParentProcessId"),
-        CultureInfo.InvariantCulture);
+    private static async Task<int> ParentAsync(int process) => int.Parse(await PowerShellAsync(
+        $"(Get-CimInstance Win32_Process -Filter 'ProcessId={process}').ParentProcessId"), CultureInfo.InvariantCulture);
+
+    private static Task<string> PowerShellAsync(string command) =>
+        RunAsync("powershell.exe", "-NoProfile", "-Command", command);
 
     private static Task SchedulerAsync(params string[] arguments) => RunAsync("schtasks.exe", arguments);
 

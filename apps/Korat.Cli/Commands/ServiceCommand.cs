@@ -354,7 +354,8 @@ public static class ServiceCommand
                         readServers: connection.MemberDispatchEnabled
                             ? () => identityStore.ReadPublisherServers(identity)
                             : null,
-                        identity: publisherKey);
+                        identity: publisherKey,
+                        exitUnconfirmed: () => job?.KeepForUnconfirmedExit());
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
                     // ── Config watcher (phase 2: live reconcile) ──────────────────────

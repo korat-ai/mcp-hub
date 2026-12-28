@@ -7,6 +7,9 @@ using System.Text.Json;
 if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
     return Keyboard.Press(key == "Ctrl+C" ? 0u : 1u, uint.Parse(target, CultureInfo.InvariantCulture));
 
+if (args is ["hold-exit", var held] && OperatingSystem.IsWindows())
+    return Debugger.HoldExit(uint.Parse(held, CultureInfo.InvariantCulture));
+
 // The task scheduler passes no environment on. This process sets it and then is that program itself.
 if (args is ["run", var lines])
 {
@@ -66,6 +69,41 @@ internal sealed class HostedProgram(string path) : AssemblyLoadContext
 
     protected override Assembly? Load(AssemblyName name) =>
         _dependencies.ResolveAssemblyToPath(name) is { } file ? LoadFromAssemblyPath(file) : null;
+}
+
+/// <summary>
+/// Lets another program run, but not end: Windows asks a debugger first, and this one does not answer
+/// until it ends itself.
+/// </summary>
+internal static class Debugger
+{
+    private const int ExceptionEvent = 1, ExitProcessEvent = 5, Breakpoint = unchecked((int)0x80000003);
+    private const uint Continue = 0x00010002, NotHandled = 0x80010001;
+
+    public static int HoldExit(uint process)
+    {
+        if (!DebugActiveProcess(process)) return Marshal.GetLastPInvokeError();
+        Console.WriteLine("READY");
+        Console.Out.Flush();
+        // DEBUG_EVENT: the kind, the process, the thread, and from the fifth number on the details.
+        for (var details = new int[64]; WaitForDebugEvent(details, uint.MaxValue);)
+        {
+            if (details[0] == ExitProcessEvent)
+                Thread.Sleep(TimeSpan.FromSeconds(60));
+            var unknown = details[0] == ExceptionEvent && details[4] != Breakpoint;
+            ContinueDebugEvent((uint)details[1], (uint)details[2], unknown ? NotHandled : Continue);
+        }
+        return Marshal.GetLastPInvokeError();
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DebugActiveProcess(uint process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool WaitForDebugEvent([Out] int[] details, uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ContinueDebugEvent(uint process, uint thread, uint status);
 }
 
 /// <summary>Presses a key in the console of another program, as a person in front of it would.</summary>

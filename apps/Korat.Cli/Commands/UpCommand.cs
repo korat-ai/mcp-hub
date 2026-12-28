@@ -149,7 +149,8 @@ public static class UpCommand
                         readServers: connection.MemberDispatchEnabled
                             ? () => store.ReadPublisherServers(identity)
                             : null,
-                        identity: publisherKey);
+                        identity: publisherKey,
+                        exitUnconfirmed: () => job?.KeepForUnconfirmedExit());
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
                     List<GatewayToNodeMessage>? buffered = null;

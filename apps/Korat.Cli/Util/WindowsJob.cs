@@ -17,6 +17,7 @@ internal sealed class WindowsJob : IDisposable
 
     // Never closed here: Windows does it when this process has ended, however it ended.
     private readonly nint _job;
+    private volatile bool _serverMayRun;
 
     [SupportedOSPlatform("windows")]
     private WindowsJob()
@@ -44,12 +45,18 @@ internal sealed class WindowsJob : IDisposable
     }
 
     /// <summary>
+    /// An MCP server got no confirmed end, now or on an earlier connection. Windows then has to end
+    /// it with this process, together with everything else in the job.
+    /// </summary>
+    public void KeepForUnconfirmedExit() => _serverMayRun = true;
+
+    /// <summary>
     /// After an orderly stop, which ends the servers one by one. A browser that a server opened for
     /// a sign-in belongs to the job as well and stays open.
     /// </summary>
     public void Dispose()
     {
-        if (OperatingSystem.IsWindows()) Limit(0);
+        if (OperatingSystem.IsWindows() && !_serverMayRun) Limit(0);
     }
 
     [SupportedOSPlatform("windows")]

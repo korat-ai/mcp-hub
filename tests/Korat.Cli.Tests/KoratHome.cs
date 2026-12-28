@@ -143,7 +143,7 @@ internal sealed class RunningKorat
         await press.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
         Assert.Equal(0, press.ExitCode);
         // WaitForExitAsync would also wait for the output, which a server left behind keeps open.
-        Assert.True(Process.WaitForExit(TimeSpan.FromSeconds(10)), $"It is still running after {key}.");
+        Assert.True(Process.WaitForExit(TimeSpan.FromSeconds(20)), $"It is still running after {key}.");
         return Process.ExitCode;
     }
 
