@@ -21,9 +21,13 @@ permissions:
 
 jobs:
   service:
-    name: Installed service (ubuntu-24.04)
+    name: Experiment (${{ matrix.break }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        break: [skipped, missing, crash, build]
     steps:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,5 +48,24 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Install, crash, reinstall and remove the service
-        run: tests/service/check_linux_service.sh
+      - name: Break it
+        run: |
+          t=tests/Korat.Cli.Tests/LinuxServiceTests.cs
+          case ${{ matrix.break }} in
+            skipped) sed -i 's|    public async Task One_of_its_MCP_servers_cannot_remove_it(string command)|&|; s|await SignInAsync(\$"""|Skip.If(command == "uninstall", "experiment"); &|' $t;;
+            missing) sed -i '/InlineData("uninstall")/d' $t;;
+            crash) sed -i 's|var first = await ServeAsync();|& Environment.FailFast("experiment");|' $t
+              sed -i 's#| tee "$build/results"#|| exit 37#' tests/service/check_linux_service.sh;;
+            build) sed -i 's|^dotnet build .*|false|' tests/service/check_linux_service.sh;;
+          esac
+          git diff
+      - name: Run
+        run: |
+          ls /tmp | sort > ~/before
+          set +e
+          tests/service/check_linux_service.sh; code=$?
+          echo "EXPERIMENT ${{ matrix.break }}: exit code $code"
+          echo "EXPERIMENT account: $(getent passwd korat-check || echo gone), home: $(ls -d /home/korat-check 2>/dev/null || echo gone), sudo: $(sudo ls /etc/sudoers.d/korat-check 2>/dev/null || echo gone), linger: $(ls /var/lib/systemd/linger 2>/dev/null | tr '\n' ' ')"
+          for id in 1001 1002 1003; do echo "EXPERIMENT uid $id: $(getent passwd $id || echo no account), processes $(pgrep -u $id | wc -l), files $(sudo find / -xdev -uid $id 2>/dev/null | wc -l)"; done
+          echo "EXPERIMENT new in /tmp: $(ls /tmp | sort | comm -13 ~/before - | tr '\n' ' ')"
+          exit $code
