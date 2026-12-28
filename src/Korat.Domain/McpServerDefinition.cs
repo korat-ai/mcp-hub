@@ -40,9 +40,22 @@ public static class McpServerDefinition
     public const int DigestHexLength = 32;
 
     /// <summary>
+    /// Writes a declared argument list as the one string that is stored, shown to the owner and
+    /// covered by the digest. Different lists never give the same string, so an approval holds for
+    /// exactly the arguments that were declared.
+    ///
+    /// <para>An argument that is empty or holds a space or a quote is put in quotes, with a quote
+    /// inside it doubled. All others are written as they are: a list without such arguments keeps
+    /// the text, and with it the approvals, that it had when arguments were joined with a space.
+    /// </para>
+    /// </summary>
+    public static string Arguments(IEnumerable<string> args) => string.Join(' ', args.Select(arg =>
+        arg.Length > 0 && !arg.Contains(' ') && !arg.Contains('"') ? arg : $"\"{arg.Replace("\"", "\"\"")}\""));
+
+    /// <summary>
     /// Stable digest of <paramref name="server"/>'s definition. Field values are joined with the
-    /// ASCII unit separator (U+001F), which cannot occur in any of them, so that
-    /// <c>("ab", "c")</c> and <c>("a", "bc")</c> cannot collide.
+    /// ASCII unit separator (U+001F), so that <c>("ab", "c")</c> and <c>("a", "bc")</c> cannot
+    /// collide. Inside a value that character is escaped, because the publisher chooses the values.
     /// </summary>
     public static string Digest(McpServer server) => Digest(
         server.Transport,
@@ -65,14 +78,18 @@ public static class McpServerDefinition
         string? authHeaderName)
     {
         var input = string.Join('\u001f',
-            transport ?? string.Empty,
-            launchCommand ?? string.Empty,
-            launchArguments ?? string.Empty,
-            remoteUrl ?? string.Empty,
-            authMode ?? string.Empty,
-            authHeaderName ?? string.Empty);
+            Field(transport),
+            Field(launchCommand),
+            Field(launchArguments),
+            Field(remoteUrl),
+            Field(authMode),
+            Field(authHeaderName));
 
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(input));
         return Convert.ToHexString(hash)[..DigestHexLength].ToLowerInvariant();
     }
+
+    // Values without these two characters are digested as they are, so stored digests stay valid.
+    private static string Field(string? value) =>
+        (value ?? string.Empty).Replace("\u001e", "\u001e0").Replace("\u001f", "\u001e1");
 }

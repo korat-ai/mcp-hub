@@ -7,6 +7,7 @@ using Korat.Domain.Auth;
 using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
+using Korat.Relay.V1;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -187,6 +188,51 @@ public sealed class DefinitionReapprovalTests(KoratIntegrationFixture fixture)
         Assert.IsType<AdmissionResult.Pending>(await AdmitAsync(r, server.Id));
         await ApproveAsync(r, server.Id);
         Assert.IsType<AdmissionResult.Opened>(await AdmitAsync(r, server.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ArgumentsSplitDifferently_NeedANewApproval(bool sync)
+    {
+        var r = await SeedAsync();
+        using var publisher = GrpcTestClient.Create(fixture.Factory)
+            .Connect(GrpcTestClient.BearerCallOptions(await fixture.IssueCliTokenAsync(r.User)));
+        await publisher.RequestStream.WriteAsync(new() { Hello = new() { NodeId = r.Publisher.Value, DisplayName = "publisher" } });
+        Assert.NotNull((await NextAsync()).Hello);
+
+        var server = await DeclareAsync("--name", "my server");
+        await ApproveAsync(r, server);
+        Assert.Equal(server, await DeclareAsync("--name", "my server"));
+        Assert.IsType<AdmissionResult.Opened>(await AdmitAsync(r, server));
+
+        Assert.Equal(server, await DeclareAsync("--name", "my", "server"));
+        Assert.IsType<AdmissionResult.Pending>(await AdmitAsync(r, server));
+
+        // The owner can see what changed.
+        using var http = await fixture.CreateAuthenticatedClientAsync(r.User);
+        var pending = await r.Space.CreateAccessRequestAsync(r.Consumer, server, r.Agent);
+        var change = (await http.GetFromJsonAsync<JsonElement>($"/api/access-requests/{pending.Id.Value}"))
+            .GetProperty("definitionChange");
+        Assert.Equal("--name \"my server\"", change.GetProperty("previousArguments").GetString());
+        Assert.Equal("--name my server", change.GetProperty("currentArguments").GetString());
+
+        async Task<McpServerId> DeclareAsync(params string[] args)
+        {
+            await publisher.RequestStream.WriteAsync(sync
+                ? new() { SyncMcpServers = new() { Servers = { new ServerDesc { DisplayName = "fs", Command = "npx", Args = { args } } } } }
+                : new() { PublishMcpServer = new() { RequestId = "r", DisplayName = "fs", Command = "npx", Args = { args } } });
+            GatewayToNodeMessage message;
+            do message = await NextAsync(); while (message.PublishMcpServerAck is null);
+            return new(message.PublishMcpServerAck.McpServerId);
+        }
+
+        async Task<GatewayToNodeMessage> NextAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Assert.True(await publisher.ResponseStream.MoveNext(timeout.Token));
+            return publisher.ResponseStream.Current;
+        }
     }
 
     [Fact]

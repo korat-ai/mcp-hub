@@ -546,7 +546,7 @@ Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
 
 ### Command parsing
 
-`McpAddCommand.ShellSplit` splits the `--command` string into `(executable, remaining-arguments-string)`. It honors one layer of double-quoting for the executable token. `TokenizeArgs` then breaks the remaining-arguments string into individual tokens for the `PublishMcpServer.Args` repeated field:
+`McpAddCommand.ShellSplit` splits the `--command` string into `(executable, remaining-arguments-string)`. It honors one layer of double-quoting for the executable token. `TokenizeArgs` then breaks the remaining-arguments string into individual tokens for the `PublishMcpServer.Args` repeated field. It follows the rules of `ProcessStartInfo.Arguments`, which starts the process, so the hub is told exactly the arguments the server receives:
 
 ```
 "dotnet run --project apps/Korat.Demo.EchoMcp"
@@ -557,6 +557,8 @@ Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
   → ShellSplit  → ("my server.exe", "--port 9000")
   → TokenizeArgs → ["--port", "9000"]
 ```
+
+The hub writes the list as one string (`McpServerDefinition.Arguments`): an argument that is empty or holds a space or a quote is put in quotes. The owner sees and approves that string, so `["my server"]` and `["my", "server"]` need separate approvals.
 
 ### Encrypted-only servers
 
