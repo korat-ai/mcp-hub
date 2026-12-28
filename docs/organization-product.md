@@ -1,7 +1,7 @@
 # Organization product contract
 
 Proposed scope for [organization sharing](https://github.com/korat-ai/mcp-hub/issues/13) and
-[Community compatibility](https://github.com/korat-ai/mcp-hub/issues/19).
+[hosted and self-managed deployments](https://github.com/korat-ai/mcp-hub/issues/19).
 This document describes acceptance criteria. See the [Orleans design](architecture/README.md)
 for the current baseline, schema changes, rollout and limitations.
 
@@ -35,46 +35,47 @@ grant can authorize an operation. The same rule applies to SDKs and built-in cli
 
 ## Distribution
 
-These are proposed delivery boundaries. The repository remains under
-[Apache-2.0](../LICENSE). See [licensing notes](licensing-notes.md).
-No entitlement is required to build, modify, run or redistribute the current
-Community code under its license.
+Korat Hub has one feature set for personal use and teamwork. Hosted and
+self-managed installations differ in who operates the service. Apply the
+same access rules in both. A pricing plan, account segment, commercial
+subscription or build label must never determine which features are available.
+See the [product decision](https://github.com/korat-ai/mcp-hub/issues/19).
+The [source license](../LICENSE) and [licensing notes](licensing-notes.md)
+are unchanged.
 
-| Surface | Proposed responsibility |
+| Deployment | Operational responsibility |
 | --- | --- |
-| Community self-managed | Keep the protocol, publisher, SDK interfaces, ordinary sharing, access enforcement, revocation, local audit access, basic operational export, backup and recovery usable without vendor contact. Provide reproducible tests and documented interfaces for community contributors. |
-| Hosted | The operator owns availability, maintenance and backups. Customers manage their own identities, publications and permissions. Isolate data and operational export destinations per organization. |
-| Optional self-managed extensions | Enable separately delivered services such as supported directory automation, managed retention and fleet administration. Support offline installations. Never require private infrastructure for the Community test suite. |
+| Hosted | The provider runs the service, maintains it and handles backups. Keep each organization's data and export destinations isolated. |
+| Self-managed | The operator installs, monitors, updates and backs up the service. Support disconnected installation from a local artifact mirror. |
 
-An optional extension may request a named capability. The capability is
-scoped to a deployment and organization, validated locally against pinned
-public keys and a defined time window, then combined with normal authorization.
-Neither a subscription nor a license claim can grant data access. The issuer
-and private signing keys remain outside this repository.
+In both cases, administrators configure identity sources, publications and
+permissions. A directory needs an authorized source and current data.
+An employee needs an approved application and a live grant. Personal Spaces
+stay independent when a user joins or leaves an organization.
 
-## Release tests for each edition
+The earlier proposal for paid extensions is on hold. Treat experiments with
+subscription checks for scheduled directory imports as design history. Before
+enabling scheduling, verify that it works without a commercial entitlement.
+Keep source approval, freshness limits, suspension and revocation in force.
 
-1. Install Community in an isolated network. Use a local artifact mirror.
-   Share a fixture, deny an unrelated user, revoke, inspect history, export
-   configuration and create a backup without any licensing service.
-2. Restore into an empty environment. Preserve assignment generations, audit
-   records, revocation state and data-protection material. Reconcile identity
-   changes and revoke stale sessions before serving. Test rollback with an
-   older compatible reader and a verified backup. Reject incompatible policy
-   versions rather than assuming more permissive defaults.
-3. Add an optional extension without changing Community data ownership.
-   Try expired, malformed, tampered, wrong-installation and wrong-organization
-   evidence. Deny new paid actions, allow administrative recovery, auditing and
-   revocation. Keep previously configured enforcement active. If freshness can
-   no longer be established, suspend affected access until revalidated.
-4. Renew offline, rotate a verification key and test removal of the extension.
-   Preserve historical evidence. Require an explicit, reviewed replacement
-   for mandatory policies before removing their enforcement. Verify that a
-   failed renewal cannot turn enterprise restrictions into unrestricted access.
-5. Repeat denial and continuity checks across two hosted organizations, with
-   independent billing and telemetry routing. Test the customer-facing traffic
-   budget while the internal client is working. Report what was measured on
-   each installation separately.
+## Release checks for both deployments
+
+1. Use the same release, synthetic data, equivalent settings and approved
+   identities. Compare the catalog and a known read-only tool response.
+   Record missing dependencies, unsupported paths and skipped checks for
+   each deployment. Keep any unverified outcome open.
+2. Confirm that an unrelated user cannot see or call the tool. Revoke one
+   employee's grant. Check the open client and a new connection, a colleague
+   who can still read, and the permitted audit history. Repeat across two
+   organizations and check data and telemetry isolation.
+3. Install in an isolated network from the mirror. Verify local administration,
+   export, backup and restore without a subscription service. Exercise upgrades
+   and rollback on both deployments with a compatible reader and a verified
+   backup. Preserve assignment generations, audit records, revocations,
+   pending invalidations and data-protection material.
+4. Reconcile identity changes and invalidate stale sessions before resuming
+   service. Keep affected access closed on stale directory data or incompatible
+   policies. Test customer-facing traffic limits while an internal client works.
 
 The first proof targets one read-only service. It does not establish upstream
 row-level permissions, universal client compatibility, continuous availability
