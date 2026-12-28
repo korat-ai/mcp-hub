@@ -34,13 +34,18 @@ clean_up() {
     if [ "$status" != 0 ]; then sudo journalctl --no-pager -n 100 "_UID=$uid"; fi
     sudo loginctl disable-linger "$user" || problem "$user would still be started with the machine"
     sudo systemctl stop "user@$uid.service" "user-runtime-dir@$uid.service" || problem "the systemd of $user did not stop"
-    if pgrep -l -u "$uid"; then
+    # After a crash the machine still writes its report, as this user.
+    for _ in $(seq 50); do running > /dev/null || break; sleep 0.2; done
+    if running; then
       problem "these processes of $user were still running"
       sudo pkill -KILL -u "$uid"
+      sudo pkill -KILL -U "$uid"
       sleep 1
     fi
     sudo rm -f "$rights" || problem "$rights is left"
-    sudo find /tmp /var/tmp -user "$uid" -delete || problem "temporary files of $user are left"
+    for directory in /tmp /var/tmp /var/crash; do
+      [ ! -d "$directory" ] || sudo find "$directory" -user "$uid" -delete || problem "files of $user are left in $directory"
+    done
     sudo userdel --remove "$user" || problem "$user or the home directory is left"
   fi
   if [ -n "$build" ]; then rm -rf "$build" || problem "$build is left"; fi
@@ -48,6 +53,7 @@ clean_up() {
   if [ "$status" = 0 ] && [ "$problems" != 0 ]; then status=1; fi
   exit "$status"
 }
+running() { pgrep -l -u "$uid" || pgrep -l -U "$uid"; } # the effective or the real user
 problem() {
   echo "Clean-up: $1." >&2
   problems=$((problems + 1))
