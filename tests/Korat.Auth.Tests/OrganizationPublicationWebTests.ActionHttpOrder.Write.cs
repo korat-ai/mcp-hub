@@ -67,6 +67,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
             await held.PipelineFinished.Task.WaitAsync(ct);
             var final = Assert.IsType<MemberActionOutput>(await ReadHttpOutputAsync(entry, mapped));
+            if (outcome == "withdraw") await entry.Source.ExpectWorkerClosedAsync();
             Assert.Equal(invoked.ReservationId, final.ReservationId);
             Assert.Equal(invoked.InvokedAt, final.InvokedAt);
             var writes = await entry.WritesAsync();

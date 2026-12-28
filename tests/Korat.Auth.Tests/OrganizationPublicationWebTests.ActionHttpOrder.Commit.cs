@@ -62,6 +62,7 @@ public sealed partial class OrganizationPublicationWebTests
             finally { gate.Resume.TrySetResult(); }
 
             var reply = await read.WaitAsync(ct);
+            if (outcome is "expire" or "withdraw") await entry.Source.ExpectWorkerClosedAsync();
             Assert.Single(entry.Dispatches);
             Assert.Single(entry.Queue.OfferedReplies);
             var final = Assert.IsType<MemberActionOutput>(await ReadHttpOutputAsync(entry, mapped));

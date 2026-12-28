@@ -74,6 +74,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Single(entry.Dispatches);
                 Assert.Equal("skipped", (await ReadHttpOutputAsync(entry, result))?.State);
                 Assert.Single((await entry.WritesAsync()).Where(w => w.ConfirmedAt is null));
+                if (change is "withdraw" or "late-withdraw") await source.ExpectWorkerClosedAsync();
                 await entry.AssertPeerAsync();
             }
             finally { if (deliver is not null) await deliver(); }

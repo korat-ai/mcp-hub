@@ -67,6 +67,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Empty(entry.Output.Returned);
             Assert.Single(entry.Dispatches);
             Assert.Null(await ReadHttpOutputAsync(entry, mapped));
+            if (change == "withdraw") await source.ExpectWorkerClosedAsync();
             if (change != "restore") return;
 
             // Same client request ID, fresh decision. Only this second result may be sent.

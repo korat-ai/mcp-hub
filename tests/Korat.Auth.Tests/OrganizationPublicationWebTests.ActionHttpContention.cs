@@ -59,6 +59,7 @@ public sealed partial class OrganizationPublicationWebTests
             finally { busy.Resume.TrySetResult(); }
 
             var response = await read.WaitAsync(ct);
+            if (stage == "expire") await source.ExpectWorkerClosedAsync();
             var result = await AssertOneActionSourceAsync(entry);
             if (stage is "remove" or "expire" or "cancel")
             {

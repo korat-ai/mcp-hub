@@ -361,6 +361,9 @@ public sealed partial class OrganizationPublicationWebTests
         // Withdrawal and a fresh provider cannot turn a writer return with
         // missing confirmation into a confirmed delivery or another body.
         await entry.Member.Opening.Withdraw().WaitAsync(entry.Token);
+        // The notification lease observes the withdrawal independently of the POST.
+        // Require its one matching close before checking for stray ordinary replies.
+        await entry.Source.ExpectWorkerClosedAsync();
         var pin = entry.Member.Opening.Pin;
         var page = Assert.IsType<MemberOpeningRecovery.Page>(await new MemberOpeningRecovery(
             entry.Writer.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>())
