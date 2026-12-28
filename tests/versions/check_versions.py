@@ -1,0 +1,520 @@
+"""Runs an older CLI with the current hub and the current CLI with an older hub.
+
+    python3 tests/versions/check_versions.py <older checkout> <current checkout>
+
+Build apps/Korat.Cloud and apps/Korat.Cli in both checkouts first. Every hub is a real process
+with a database of its own, HTTPS and a sign-in provider (surroundings.py) and home directories of
+its own, all on loopback. Needs Docker for PostgreSQL, and openssl. All accounts and data are made up.
+
+Prints which scenarios work and which are refused. Ends with 1 when one of them does not do that.
+"""
+
+import base64
+import hashlib
+import html
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from surroundings import EMAIL, Certificate, Provider, Proxy
+
+HERE = Path(__file__).resolve().parent
+WAIT = 60.0
+
+
+class Failure(Exception):
+    pass
+
+
+def expect(condition: object, message: str) -> None:
+    if not condition:
+        raise Failure(message)
+
+
+def wait_for[T](what: str, attempt: Callable[[], T | None], seconds: float = WAIT) -> T:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if (result := attempt()) is not None:
+            return result
+        time.sleep(0.2)
+    raise Failure(f"Waited {seconds:.0f} s for {what}.")
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class Program:
+    """A program that runs in the background and writes to a file."""
+
+    def __init__(self, arguments: list[str], environment: dict[str, str], directory: Path, log: Path) -> None:
+        self._log = log
+        with log.open("wb") as output:
+            self._process = subprocess.Popen(
+                arguments, env=environment, cwd=directory, stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT)
+
+    @property
+    def text(self) -> str:
+        return self._log.read_text(encoding="utf-8", errors="replace")
+
+    def says(self, pattern: str) -> re.Match[str]:
+        def look() -> re.Match[str] | None:
+            ended = self._process.poll() is not None
+            found = re.search(pattern, self.text)
+            expect(found or not ended, f"It ended before it said {pattern!r}:\n{self.text[-3000:]}")
+            return found
+        return wait_for(f"{pattern!r} in {self._log.name}", look)
+
+    @property
+    def exit_code(self) -> int | None:
+        return self._process.poll()
+
+    def stop(self) -> None:
+        if self._process.poll() is None:
+            self._process.terminate()
+            try:
+                self._process.wait(10)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+                self._process.wait()
+
+
+class Browser:
+    """The owner's browser."""
+
+    def __init__(self, hub: str, certificate: Certificate) -> None:
+        self.hub = hub
+        self._trust = ssl.create_default_context(cafile=str(certificate.file))
+        self._cookies: dict[str, str] = {}
+
+    def send(self, method: str, address: str, body: bytes | None = None,
+             headers: dict[str, str] | None = None) -> tuple[int, http.client.HTTPMessage, str]:
+        target = urlsplit(address if "://" in address else self.hub + address)
+        host, port = target.hostname or "", target.port
+        connection = (http.client.HTTPSConnection(host, port, timeout=WAIT, context=self._trust)
+                      if target.scheme == "https" else http.client.HTTPConnection(host, port, timeout=WAIT))
+        cookies = "; ".join(f"{name}={value}" for name, value in self._cookies.items())
+        connection.request(method, target.path + (f"?{target.query}" if target.query else ""), body,
+                           {"Cookie": cookies, **(headers or {})})
+        response = connection.getresponse()
+        text = response.read().decode("utf-8", "replace")
+        for cookie in response.headers.get_all("Set-Cookie") or []:
+            name, _, value = cookie.partition(";")[0].partition("=")
+            self._cookies[name] = value
+        connection.close()
+        return response.status, response.headers, text
+
+    def submit(self, address: str, fields: list[tuple[str, str]]) -> tuple[int, http.client.HTTPMessage, str]:
+        return self.send("POST", address, urlencode(fields).encode(),
+                         {"Content-Type": "application/x-www-form-urlencoded"})
+
+    def sign_in(self, provider: Provider) -> None:
+        status, headers, text = self.send("GET", "/signin/korat")
+        expect(status == 302, f"The hub did not send the browser to the provider: {status} {text[:500]}")
+        callback, form = provider.authorize(headers["Location"])
+        status, headers, text = self.submit(callback, list(form.items()))
+        for _ in range(3):
+            if status != 302 or "/app/" in headers["Location"]:
+                break
+            status, headers, text = self.send("GET", headers["Location"])
+        expect("__Host-korat_session" in self._cookies, f"The browser is not signed in: {status} {headers} {text[:500]}")
+
+    def get(self, path: str) -> object:
+        status, _, text = self.send("GET", path)
+        expect(status == 200, f"GET {path}: {status} {text[:500]}")
+        return json.loads(text)
+
+    def allow_app(self, address: str) -> str:
+        """Agrees on the consent page and returns the address that the hub sends the browser to."""
+        status, _, page = self.send("GET", address)
+        expect(status == 200, f"No consent page: {status} {page[:500]}")
+        fields = [(html.unescape(name), html.unescape(value)) for name, value in
+                  re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)" />', page)]
+        if space := re.search(r'name="korat_space"[^>]*value="([^"]+)"|<option value="([^"]+)"', page):
+            fields.append(("korat_space", html.unescape(space[1] or space[2])))
+        status, headers, text = self.submit("/connect/authorize", [*fields, ("submit", "allow")])
+        expect(status in (302, 303), f"The hub did not accept the consent: {status} {text[:500]}")
+        return headers["Location"]
+
+    def approve_pending(self, server: str) -> bool:
+        """Approves a request for the server, if there is one."""
+        requests = [item for item in self.get("/api/access-requests") if server in json.dumps(item)]
+        for request in requests:
+            self.send("GET", "/app/access")  # any page of the console hands out the token that a change needs
+            status, _, text = self.send("POST", f"/api/access-requests/{request['id']['value']}/approve", b"",
+                                        {"X-XSRF-TOKEN": self._cookies["__Host-XSRF-TOKEN"]})
+            expect(status == 200, f"The approval failed: {status} {text[:500]}")
+        return bool(requests)
+
+
+class App:
+    """An MCP client that uses the hub's own endpoint, so its sessions end in the hub."""
+
+    def __init__(self, owner: Browser) -> None:
+        self._owner = owner
+        self._id = 0
+        hub = owner.hub
+        resource = json.loads(owner.send("GET", "/.well-known/oauth-protected-resource/mcp")[2])["resource"]
+        redirect = "http://127.0.0.1:45123/callback"
+        _, _, text = owner.send("POST", "/connect/register", json.dumps({
+            "client_name": "version-check", "redirect_uris": [redirect], "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+        }).encode(), {"Content-Type": "application/json"})
+        client = json.loads(text)["client_id"]
+        verifier = secrets.token_hex(32)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        location = owner.allow_app(f"{hub}/connect/authorize?" + urlencode({
+            "response_type": "code", "client_id": client, "redirect_uri": redirect, "scope": "korat:mcp",
+            "resource": resource, "code_challenge": challenge, "code_challenge_method": "S256", "state": "s"}))
+        code = parse_qs(urlsplit(location).query)["code"][0]
+        _, _, text = owner.submit("/connect/token", [
+            ("grant_type", "authorization_code"), ("code", code), ("code_verifier", verifier),
+            ("redirect_uri", redirect), ("client_id", client), ("resource", resource)])
+        self._headers = {
+            "Authorization": f"Bearer {json.loads(text)['access_token']}", "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
+        self._call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                  "clientInfo": {"name": "version-check", "version": "1"}})
+        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def _send(self, message: dict[str, object]) -> str:
+        status, headers, text = self._owner.send("POST", "/mcp", json.dumps(message).encode(), self._headers)
+        expect(status in (200, 202), f"{message['method']}: {status} {text[:500]}")
+        if session := headers["Mcp-Session-Id"]:
+            self._headers["Mcp-Session-Id"] = session
+        return text
+
+    def _call(self, method: str, parameters: dict[str, object]) -> dict[str, object]:
+        self._id += 1
+        text = self._send({"jsonrpc": "2.0", "id": self._id, "method": method, "params": parameters})
+        if text.startswith(("event:", "data:")):
+            text = next(line[5:] for line in text.splitlines() if line.startswith("data:"))
+        return json.loads(text)
+
+    def tools(self) -> list[str]:
+        return [tool["name"] for tool in self._call("tools/list", {})["result"]["tools"]]
+
+    def use(self, tool: str, arguments: dict[str, object]) -> str:
+        """The answer as the app shows it, errors included."""
+        answer = self._call("tools/call", {"name": tool, "arguments": arguments})
+        if error := answer.get("error"):
+            return f"error: {error['message']}"
+        text = " ".join(part.get("text", "") for part in answer["result"]["content"])
+        return f"error: {text}" if answer["result"].get("isError") else text
+
+
+class Database:
+    def __init__(self) -> None:
+        self._container = subprocess.run(
+            ["docker", "run", "--rm", "--detach", "--publish", "127.0.0.1::5432", "--env", "POSTGRES_PASSWORD=test",
+             "postgres:16-alpine", "-c", "fsync=off"], check=True, capture_output=True, text=True).stdout.strip()
+        try:
+            port = subprocess.run(["docker", "port", self._container, "5432"],
+                                  check=True, capture_output=True, text=True).stdout.strip().rsplit(":", 1)[1]
+            self._server = f"Host=127.0.0.1;Port={port};Username=postgres;Password=test"
+            # The image starts the server a first time to set it up, on its Unix socket only.
+            wait_for("PostgreSQL", lambda: self._psql("select 1").returncode == 0 or None)
+        except BaseException:
+            self.close()
+            raise
+
+    def _psql(self, command: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(["docker", "exec", self._container, "psql", "-h", "127.0.0.1", "-U", "postgres",
+                               "-c", command], capture_output=True)
+
+    def create(self, name: str) -> str:
+        expect(self._psql(f"create database {name}").returncode == 0, f"No database {name}.")
+        return f"{self._server};Database={name}"
+
+    def close(self) -> None:
+        subprocess.run(["docker", "rm", "--force", self._container], capture_output=True)
+
+
+def built(checkout: Path, app: str) -> Path:
+    found = list((checkout / "apps" / app / "bin").glob(f"*/net*/{app}.dll"))
+    expect(found, f"Build apps/{app} in {checkout} first.")
+    return max(found, key=lambda path: path.stat().st_mtime)
+
+
+class Computer:
+    """A home directory with one version of the CLI."""
+
+    def __init__(self, name: str, checkout: Path, stage: "Stage") -> None:
+        self._dll = built(checkout, "Korat.Cli")
+        self._stage = stage
+        self._name = name
+        self.home = stage.directory / name
+        self.home.mkdir()
+        self.starts = self.home / "starts.txt"
+        self._environment = {
+            **{key: value for key, value in os.environ.items() if not key.startswith("KORAT_")},
+            "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "KORAT_CONFIG": str(self.home / "config.json"), "KORAT_TELEMETRY": "0",
+            "SSL_CERT_FILE": str(stage.certificate.file), "NO_PROXY": "127.0.0.1,localhost"}
+        self._runs = 0
+
+    def start(self, *arguments: str) -> Program:
+        self._runs += 1
+        program = Program(["dotnet", str(self._dll), *arguments], self._environment, self.home,
+                          self._stage.directory / f"{self._name}-{self._runs}-{arguments[0]}.log")
+        self._stage.programs.append(program)
+        return program
+
+    def run(self, *arguments: str) -> str:
+        program = self.start(*arguments)
+        code = wait_for(f"the end of `korat {arguments[0]}`", lambda: program.exit_code)
+        expect(code == 0, f"`korat {' '.join(arguments)}` ended with {code}:\n{program.text}")
+        return program.text
+
+    def sign_in(self) -> None:
+        self.run("login", "--cloud", self._stage.hub, "--grpc", self._stage.gateway,
+                 "--issuer", self._stage.provider.issuer, "--no-browser")
+
+    def add(self, server: str, *options: str) -> None:
+        command = f'"{sys.executable}" "{HERE / "notes_server.py"}" "{self.starts}"'
+        self.run("mcp", "add", server, "--command", command, *options)
+
+    def publish(self, *servers: str) -> Program:
+        program = self.start("up")
+        for server in servers:
+            program.says(f"published: '{server}'")
+        return program
+
+    def call_encrypted(self, server: str) -> str:
+        """Calls the tool the way an app does, through `korat connect` on stdin and stdout."""
+        messages = [
+            {"id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "checker", "version": "1"}}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/call", "params": {"name": "read_note", "arguments": {"id": "7"}}}]
+        process = subprocess.Popen(["dotnet", str(self._dll), "connect", server, "--agent", "checker"],
+                                   env=self._environment, cwd=self.home, text=True,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        limit = threading.Timer(WAIT, process.kill)
+        limit.start()
+        try:
+            for message in messages:
+                process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+            process.stdin.flush()
+            for line in process.stdout:
+                answer = json.loads(line)
+                if answer.get("id") == 2:
+                    return answer["result"]["content"][0]["text"]
+            raise Failure("The connector ended without an answer.")
+        finally:
+            limit.cancel()
+            process.kill()
+            process.communicate()
+
+    def started(self) -> int:
+        return len(self.starts.read_text().splitlines()) if self.starts.exists() else 0
+
+
+class Stage:
+    """A hub of one version, with its database, provider and owner."""
+
+    def __init__(self, checkout: Path, database: Database, directory: Path) -> None:
+        self.directory = directory
+        self.directory.mkdir()
+        self.programs: list[Program] = []
+        port, grpc = free_port(), free_port()
+        self.certificate = Certificate(self.directory)
+        self.provider = Provider(self.certificate)
+        self._proxy = Proxy(self.certificate, port)
+        self.hub, self.gateway = self._proxy.address, f"http://localhost:{grpc}"
+        app = checkout / "apps" / "Korat.Cloud"
+        environment = {
+            **{key: value for key, value in os.environ.items() if not key.startswith("KORAT_")},
+            "ASPNETCORE_ENVIRONMENT": "Development", "ASPNETCORE_URLS": f"http://127.0.0.1:{port}",
+            "Korat__Cloud__GrpcPort": str(grpc), "ConnectionStrings__Korat": database.create(directory.name),
+            "Bootstrap__AdminEmail": EMAIL, "SSL_CERT_FILE": str(self.certificate.file),
+            "Sso__Issuer": self.provider.issuer, "Sso__AllowedClients__0": "korat-cli",
+            "Sso__ClientId": "hub", "Sso__ClientSecret": "test",
+            "Korat__Cloud__TrustForwardedIp": "true", "Korat__Cloud__TrustedProxies__0": "127.0.0.1",
+            "NO_PROXY": "127.0.0.1,localhost"}
+        try:
+            hub = Program(["dotnet", str(built(checkout, "Korat.Cloud"))], environment, app, self.directory / "hub.log")
+            self.programs.append(hub)
+            hub.says("Application started")
+            self.owner = Browser(self.hub, self.certificate)
+            self.owner.sign_in(self.provider)
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self) -> "Stage":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        for program in reversed(self.programs):
+            program.stop()
+        self._proxy.close()
+        self.provider.close()
+
+
+# ── What a person does ────────────────────────────────────────────────────────
+
+def use_without_encryption(owner: Browser, server: str) -> str:
+    """An app at the hub's own endpoint asks for access, the owner agrees, and it calls the tool."""
+    app = App(owner)
+    ask, tool = f"request-access__{server}", f"{server}__read_note"
+    wait_for(f"'{server}' in the app", lambda: ask in app.tools() or None)
+    app.use(ask, {})
+    wait_for(f"a request for '{server}'", lambda: owner.approve_pending(server) or None)
+    wait_for(f"the tool of '{server}' in the app", lambda: tool in app.tools() or None)
+    return app.use(tool, {"id": "7"})
+
+
+def set_up_encryption(stage: Stage, app: Computer, server: str) -> tuple[int, str]:
+    """`korat connect --setup`, with the owner agreeing to everything that it asks for."""
+    program = app.start("connect", server, "--agent", "checker", "--setup", "--no-browser",
+                        "--cloud", stage.hub, "--grpc", stage.gateway)
+    consent = program.says(r"https://localhost:\d+/connect/authorize\S+")[0]
+    stage.owner.send("GET", stage.owner.allow_app(consent))
+
+    def ended() -> int | None:
+        stage.owner.approve_pending(server)
+        return program.exit_code
+    return wait_for("the end of the setup", ended), program.text
+
+
+def expect_call(answer: str) -> None:
+    expect(answer == "note 7", f"The tool answered {answer!r}.")
+
+
+# ── Checks ────────────────────────────────────────────────────────────────────
+
+WORKS, REFUSED = "works", "refused"
+
+
+class Report:
+    def __init__(self) -> None:
+        self.failed = 0
+
+    def check(self, expected: str, what: str, attempt: Callable[[], object]) -> None:
+        started = time.monotonic()
+        try:
+            attempt()
+            outcome = expected
+        except Exception as error:  # report every check, also after one that broke the script
+            self.failed += 1
+            outcome = f"FAILED, expected: {expected}"
+            print(f"{type(error).__name__}: {error}", file=sys.stderr)
+        print(f"  {outcome:<9} {what} ({time.monotonic() - started:.0f} s)", flush=True)
+
+
+def with_current_hub(stage: Stage, older: Path, current: Path, report: Report) -> None:
+    publisher = Computer("older-publisher", older, stage)
+    app = Computer("app", current, stage)
+
+    print("Older CLI, current hub", flush=True)
+
+    def ordinary() -> None:
+        publisher.sign_in()
+        publisher.add("notes")
+        publisher.publish("notes")
+        expect_call(use_without_encryption(stage.owner, "notes"))
+    report.check(WORKS, "sign in, publish a server, approve it and call its tool", ordinary)
+
+    def encrypted() -> None:
+        before = publisher.started()
+        code, text = set_up_encryption(stage, app, "notes")
+        expect(code == 1 and "did not say who it is. Upgrade korat there." in text, f"The setup ended with {code}:\n{text}")
+        expect(publisher.started() == before, "The refused session started the server.")
+    report.check(REFUSED, "an app that requires encryption, with the reason", encrypted)
+
+    print("Current CLI, current hub, to see that the same steps can succeed", flush=True)
+    current_publisher = Computer("current-publisher", current, stage)
+    another_app = Computer("another-app", current, stage)
+
+    def encrypted_call() -> None:
+        current_publisher.sign_in()
+        current_publisher.add("diary", "--encrypted-only")
+        current_publisher.publish("diary")
+        code, text = set_up_encryption(stage, another_app, "diary")
+        expect(code == 0, f"The setup ended with {code}:\n{text}")
+        expect_call(another_app.call_encrypted("diary"))
+    report.check(WORKS, "an app that requires encryption calls the tool", encrypted_call)
+
+
+def with_older_hub(stage: Stage, current: Path, report: Report) -> None:
+    publisher = Computer("current-publisher", current, stage)
+    app = Computer("app", current, stage)
+
+    print("Current CLI, older hub", flush=True)
+    running: list[Program] = []
+
+    def ordinary() -> None:
+        publisher.sign_in()
+        publisher.add("notes")
+        publisher.add("diary", "--encrypted-only")
+        running.append(publisher.publish("notes", "diary"))
+        expect_call(use_without_encryption(stage.owner, "notes"))
+    report.check(WORKS, "sign in, publish a server, approve it and call its tool", ordinary)
+
+    def encrypted() -> None:
+        code, text = set_up_encryption(stage, app, "notes")
+        expect(code == 1 and "Upgrade the hub" in text, f"The setup ended with {code}:\n{text}")
+    report.check(REFUSED, "an app that requires encryption, with the reason", encrypted)
+
+    def in_the_open() -> None:
+        before = publisher.started()
+        owner_app = App(stage.owner)
+        owner_app.use("request-access__diary", {})
+        wait_for("a request for 'diary'", lambda: stage.owner.approve_pending("diary") or None)
+        # The older hub does not know the declaration and tries. The publisher tells its owner why not.
+        def tried() -> bool | None:
+            owner_app.tools()
+            return "'diary' accepts only encrypted sessions" in running[0].text or None
+        wait_for("the refusal by the publisher", tried)
+        expect("diary__read_note" not in owner_app.tools(), "The tool is offered without encryption.")
+        expect(publisher.started() == before, "The refused session started the server.")
+    report.check(REFUSED, "an app without encryption, for a server that accepts only encrypted sessions", in_the_open)
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    older, current = (Path(argument).resolve() for argument in sys.argv[1:])
+    report = Report()
+    directory = Path(tempfile.mkdtemp(prefix="korat-versions-"))
+    database = Database()
+    try:
+        # One hub at a time: every hub takes the same two ports for its cluster.
+        with Stage(current, database, directory / "current_hub") as stage:
+            with_current_hub(stage, older, current, report)
+        with Stage(older, database, directory / "older_hub") as stage:
+            with_older_hub(stage, current, report)
+    finally:
+        database.close()
+    if report.failed:
+        for log in sorted(directory.glob("*/*.log")):
+            print(f"\n--- the end of {log}\n{log.read_text(encoding='utf-8', errors='replace')[-2000:]}", file=sys.stderr)
+        print(f"\n{report.failed} failed.", file=sys.stderr)
+        return 1
+    shutil.rmtree(directory)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

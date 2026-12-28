@@ -573,6 +573,11 @@ Existing permissions stay, and the owner does not have to approve the server aga
 
 Adding the server again keeps the setting. Turn it off with `--encrypted-only=false`.
 
+A CLI from before this setting does not know it. If you go back to one on this computer, it
+serves the server to every app that the owner approves, encrypted or not, and removes the
+setting when it next saves `config.json`. After the upgrade, add the server again with
+`--encrypted-only`.
+
 ### Cloud publish flow
 
 ```mermaid

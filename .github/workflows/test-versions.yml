@@ -1,0 +1,58 @@
+name: Test mixed versions
+
+# A person updates the hub and the CLI at different times. This runs an older CLI with the current
+# hub and the current CLI with an older hub, as real programs.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-versions.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'apps/Korat.Cli/**'
+      - 'apps/Korat.Cloud/**'
+      - 'protocol/**'
+      - 'src/**'
+      - 'tests/versions/**'
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    name: Older CLI and hub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: current
+          persist-credentials: false
+
+      # The last commit before #358, and so before apps could connect with end-to-end encryption.
+      - name: Check out the older version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d4786e2e2875fe46be3b64984f5463aacede0012
+          path: older
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: current/global.json
+
+      - name: Build
+        run: |
+          for version in older current; do
+            for app in Korat.Cloud Korat.Cli; do
+              (cd "$version" && dotnet build "apps/$app")
+            done
+          done
+
+      - name: Test
+        run: python3 current/tests/versions/check_versions.py older current
