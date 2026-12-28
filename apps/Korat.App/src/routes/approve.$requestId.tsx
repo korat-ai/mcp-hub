@@ -227,7 +227,11 @@ function ApproveRequest({ requestId }: { requestId: string }) {
           </Link>.
         </div>
 
-        {r.definitionChange && <DefinitionChangeNotice change={r.definitionChange} />}
+        {r.definitionChange ? <DefinitionChangeNotice change={r.definitionChange} /> : r.reapprovalReason != null && (
+          <p className="rounded-md border bg-muted/40 p-4 text-sm font-semibold">
+            {r.reapprovalReason === 'older_hub_approval' ? t.olderHubApproval : t.reapprovalRequired}
+          </p>
+        )}
 
         {changed && !approve.isPending && (
           <ServerChangedNotice onReview={() => {

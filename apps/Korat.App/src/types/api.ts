@@ -116,11 +116,17 @@ export interface ServerDefinitionDto {
 /** One row of GET /api/access-requests; the rest of the row repeats AccessRequestSummaryDto. */
 export interface PendingAccessRequestDto {
   id: IdValue;
+  /** The overview uses only its presence. The comparison belongs on the detail page. */
+  definitionChange?: DefinitionChangeDto | null;
+  /** Currently older_hub_approval; absent on older servers. */
+  reapprovalReason?: string | null;
   /** Absent on older servers and when the server no longer exists. */
   definition?: ServerDefinitionDto | null;
 }
 
 export interface AccessRequestSummaryDto {
+  /** Currently older_hub_approval; unknown reasons also require review. */
+  reapprovalReason?: string | null;
   /** The Space overview signals a change without exposing launch arguments. */
   hasDefinitionChange?: boolean;
   id: IdValue;
@@ -173,6 +179,8 @@ export interface SpaceDto {
 // Web/Endpoints.cs. The API adapter maps agentClientId to consumerId.
 
 export interface AccessRequestDto {
+  /** Currently older_hub_approval; unknown reasons also require review. */
+  reapprovalReason?: string | null;
   /** Returned only for a pending request whose server definition changed. */
   definitionChange?: DefinitionChangeDto | null;
   /** Returned only while the request is pending; absent on older servers. */
