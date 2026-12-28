@@ -42,19 +42,53 @@ public sealed class McpServerDefinitionTests
             McpServerDefinition.Digest("Stdio", "npx", McpServerDefinition.Arguments(["a b"]), null, null, null));
 
     [Theory]
-    [InlineData("", true)] // before digests were kept
     [InlineData("e74475f89aba66186ff4602ef8825c40", true)] // the same text on an older hub
     [InlineData("3b6e5b2bbf2a377d173e60ab7aa7c468", false)] // another definition
+    [InlineData("", false)] // before digests were kept, so nobody knows
     [InlineData(null, false)] // the current digest
     public void AnApprovalFromAnOlderHub_IsRecognised(string? approved, bool expected)
     {
-        var server = new Entities.McpServer
-        {
-            Transport = "Stdio", LaunchCommand = "npx", LaunchArguments = McpServerDefinition.Arguments(["a b"])
-        };
+        var server = Server("npx", McpServerDefinition.Arguments(["a b"]));
 
-        Assert.Equal(expected, McpServerDefinition.IsApprovalFromOlderHub(approved ?? McpServerDefinition.Digest(server), server));
+        Assert.Equal(expected, McpServerDefinition.IsSameOnOlderHub(approved ?? McpServerDefinition.Digest(server), server));
     }
+
+    [Fact]
+    public void AnOldApproval_IsNotRecognisedWhenItCouldBelongToAnotherDefinition()
+    {
+        // An older hub gave both the same digest: the separator moved from one field to the next.
+        var approved = Server("npx\u001fa", "b");
+        var other = Server("npx", "a\u001fb");
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            "Stdio\u001fnpx\u001fa\u001fb\u001f\u001f\u001f"u8))[..McpServerDefinition.DigestHexLength].ToLowerInvariant();
+
+        Assert.False(McpServerDefinition.IsSameOnOlderHub(digest, approved));
+        Assert.False(McpServerDefinition.IsSameOnOlderHub(digest, other));
+    }
+
+    [Fact]
+    public void AnOldApproval_CountsAsReviewedOnlyWhileItIsTheLastOne()
+    {
+        var server = Server("npx", McpServerDefinition.Arguments(["a b"]));
+        var old = Approval("e74475f89aba66186ff4602ef8825c40", day: 1);
+
+        Assert.False(McpServerDefinition.WasReviewed(server, []));
+        Assert.True(McpServerDefinition.WasReviewed(server, [old]));
+        Assert.True(McpServerDefinition.WasReviewed(server, [Approval("other", day: 0), old]));
+        Assert.False(McpServerDefinition.WasReviewed(server, [old, Approval("other", day: 2)]));
+        Assert.True(McpServerDefinition.WasReviewed(server,
+            [Approval(McpServerDefinition.Digest(server), day: 2), old, Approval("other", day: 3)]));
+
+        Entities.Grant Approval(string digest, int day) => new()
+        {
+            McpServerId = server.Id, ApprovedDefinitionDigest = digest, ApprovedAt = DateTimeOffset.UnixEpoch.AddDays(day)
+        };
+    }
+
+    private static Entities.McpServer Server(string command, string arguments) => new()
+    {
+        Id = new McpServerId("server"), Transport = "Stdio", LaunchCommand = command, LaunchArguments = arguments
+    };
 
     [Fact]
     public void AFieldCannotReachIntoTheNextOne()

@@ -236,60 +236,76 @@ public sealed class DefinitionReapprovalTests(KoratIntegrationFixture fixture)
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ApprovalFromAnOlderHub_IsAskedForAgainWithTheReason(bool digestKept)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ApprovalFromAnOlderHub_IsAskedForAgainWithTheReason(bool digestKept, bool changedBefore)
     {
         var r = await SeedAsync();
         using var http = await fixture.CreateAuthenticatedClientAsync(r.User);
-        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "\"a b\""))!;
+        if (changedBefore)
+            await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "earlier");
+        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", Quoted))!;
         var old = await ApproveAsync(r, server.Id);
         // What an older hub saved for this text, and what it saved before it kept digests.
-        await SaveApprovedDigestAsync(old.Id, digestKept
-            ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes($"{server.Transport}\u001fnpx\u001f\"a b\"\u001f\u001f\u001f")))
-                [..McpServerDefinition.DigestHexLength].ToLowerInvariant()
-            : "");
-        await r.Space.InvalidateCacheAsync();
+        await MakeOldAsync(r, old, digestKept ? OldDigest(server) : "");
         Assert.IsType<AdmissionResult.Pending>(await AdmitAsync(r, server.Id));
         var request = await r.Space.CreateAccessRequestAsync(r.Consumer, server.Id, r.Agent);
-        await AssertReasonAsync(request.Id, "older_hub_approval");
+        Assert.Equal(("older_hub_approval", null), await OwnerReadsAsync(http, request.Id));
 
-        // The publisher connects again and declares the same text.
-        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", McpServerDefinition.Arguments(["a b"]));
+        // The publisher connects again and declares the same text. The journal must not call that a
+        // change from the definition before.
+        var declared = await r.Space.SyncMcpServersWithOutcomeAsync(r.Publisher,
+            [new McpServerSpec("fs", "npx", McpServerDefinition.Arguments(["a b"]))]);
+        Assert.All(declared.Redefinitions, x => Assert.Equal((Quoted, Quoted), (x.PreviousArguments, x.NewArguments)));
+        Assert.Equal(digestKept ? 1 : 0, declared.Redefinitions.Count);
         Assert.IsType<AdmissionResult.Pending>(await AdmitAsync(r, server.Id));
-        await AssertReasonAsync(request.Id, "older_hub_approval");
+        Assert.Equal(("older_hub_approval", null), await OwnerReadsAsync(http, request.Id));
 
         // Another app never had this approval, so its request is an ordinary first one.
         var first = await r.Space.CreateAccessRequestAsync(ConsumerId.New(), server.Id, r.Agent);
-        await AssertReasonAsync(first.Id, null);
+        Assert.Equal((null, null), await OwnerReadsAsync(http, first.Id));
 
         // One new approval settles it, and losing that one later has nothing to do with the update.
         var renewed = await r.Space.ApproveAccessRequestAsync(request.Id, r.User);
         Assert.IsType<AdmissionResult.Opened>(await AdmitAsync(r, server.Id));
         await r.Space.RevokeGrantAsync(renewed.Id, r.User);
-        await AssertReasonAsync((await r.Space.CreateAccessRequestAsync(r.Consumer, server.Id, r.Agent)).Id, null);
+        var last = await r.Space.CreateAccessRequestAsync(r.Consumer, server.Id, r.Agent);
+        Assert.Equal((null, null), await OwnerReadsAsync(http, last.Id));
+    }
 
-        async Task AssertReasonAsync(AccessRequestId id, string? expected)
-        {
-            var detail = await http.GetFromJsonAsync<JsonElement>($"/api/access-requests/{id.Value}");
-            var list = await http.GetFromJsonAsync<JsonElement>("/api/access-requests");
-            var overview = await http.GetFromJsonAsync<JsonElement>("/api/space");
-            foreach (var shown in new[]
-            {
-                detail, Row(list, id), Row(overview.GetProperty("pendingAccessRequests"), id)
-            })
-            {
-                Assert.Equal(expected, shown.GetProperty("reapprovalReason").GetString());
-                // The reason must not become a way to read the launch command.
-                Assert.DoesNotContain("npx", shown.GetRawText());
-                Assert.DoesNotContain("a b", shown.GetRawText());
-            }
-            Assert.Equal(JsonValueKind.Null, detail.GetProperty("definitionChange").ValueKind);
-        }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChangeAfterAnApprovalFromAnOlderHub_IsShownAsAChangeFromWhatWasApproved(bool digestKept)
+    {
+        var r = await SeedAsync();
+        using var http = await fixture.CreateAuthenticatedClientAsync(r.User);
+        if (digestKept)
+            await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "earlier");
+        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", Quoted))!;
+        await MakeOldAsync(r, await ApproveAsync(r, server.Id), digestKept ? OldDigest(server) : "");
 
-        static JsonElement Row(JsonElement rows, AccessRequestId id) =>
-            rows.EnumerateArray().Single(x => x.GetProperty("id").GetProperty("value").GetString() == id.Value);
+        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "after");
+
+        var request = await r.Space.CreateAccessRequestAsync(r.Consumer, server.Id, r.Agent);
+        Assert.Equal((null, $"{Quoted} -> after"), await OwnerReadsAsync(http, request.Id));
+    }
+
+    [Fact]
+    public async Task ReturnToATextFromAnOlderHub_IsShownAsAChangeFromTheLastApproval()
+    {
+        var r = await SeedAsync();
+        using var http = await fixture.CreateAuthenticatedClientAsync(r.User);
+        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", Quoted))!;
+        await MakeOldAsync(r, await ApproveAsync(r, server.Id), OldDigest(server));
+        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "between");
+        await ApproveAsync(r, server.Id);
+
+        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", Quoted);
+
+        var request = await r.Space.CreateAccessRequestAsync(r.Consumer, server.Id, r.Agent);
+        Assert.Equal((null, $"between -> {Quoted}"), await OwnerReadsAsync(http, request.Id));
     }
 
     [Fact]
@@ -297,30 +313,63 @@ public sealed class DefinitionReapprovalTests(KoratIntegrationFixture fixture)
     {
         var r = await SeedAsync();
         using var http = await fixture.CreateAuthenticatedClientAsync(r.User);
-        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "x"))!;
+        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", Quoted))!;
         var old = await ApproveAsync(r, server.Id);
-        await SaveApprovedDigestAsync(old.Id, "");
-        await r.Space.InvalidateCacheAsync();
+        await MakeOldAsync(r, old, OldDigest(server));
         await r.Space.RevokeGrantAsync(old.Id, r.User);
 
         var request = await r.Space.CreateAccessRequestAsync(r.Consumer, server.Id, r.Agent);
-        var detail = await http.GetFromJsonAsync<JsonElement>($"/api/access-requests/{request.Id.Value}");
-        Assert.Equal(JsonValueKind.Null, detail.GetProperty("reapprovalReason").ValueKind);
+        Assert.Equal((null, null), await OwnerReadsAsync(http, request.Id));
     }
 
-    [Fact]
-    public async Task ChangedDefinition_HasAChangeAndNoOtherReason()
-    {
-        var r = await SeedAsync();
-        using var http = await fixture.CreateAuthenticatedClientAsync(r.User);
-        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "before"))!;
-        await ApproveAsync(r, server.Id);
-        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "after");
+    private const string Quoted = "\"a b\"";
 
-        var request = await r.Space.CreateAccessRequestAsync(r.Consumer, server.Id, r.Agent);
-        var detail = await http.GetFromJsonAsync<JsonElement>($"/api/access-requests/{request.Id.Value}");
-        Assert.Equal(JsonValueKind.Object, detail.GetProperty("definitionChange").ValueKind);
-        Assert.Equal(JsonValueKind.Null, detail.GetProperty("reapprovalReason").ValueKind);
+    /// <summary>The digest an older hub gave to a server started with npx.</summary>
+    private static string OldDigest(McpServer server) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            $"{server.Transport}\u001fnpx\u001f{server.LaunchArguments}\u001f\u001f\u001f")))
+            [..McpServerDefinition.DigestHexLength].ToLowerInvariant();
+
+    private async Task MakeOldAsync(Rig r, Grant grant, string digest)
+    {
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            (await db.Grants.SingleAsync(g => g.Id == grant.Id.Value)).ApprovedDefinitionDigest = digest;
+            await db.SaveChangesAsync();
+        }
+        await r.Space.InvalidateCacheAsync();
+    }
+
+    /// <summary>
+    /// The reason and the change (arguments only) that the owner is given for a pending request.
+    /// Checks that the request, the list and the overview agree, that there are never two reasons,
+    /// and that the command is not there without a change.
+    /// </summary>
+    private static async Task<(string? Reason, string? Change)> OwnerReadsAsync(HttpClient http, AccessRequestId id)
+    {
+        var detail = await http.GetFromJsonAsync<JsonElement>($"/api/access-requests/{id.Value}");
+        var listed = Row(await http.GetFromJsonAsync<JsonElement>("/api/access-requests"));
+        var overview = Row((await http.GetFromJsonAsync<JsonElement>("/api/space")).GetProperty("pendingAccessRequests"));
+
+        var reason = detail.GetProperty("reapprovalReason").GetString();
+        var change = detail.GetProperty("definitionChange");
+        var changed = change.ValueKind != JsonValueKind.Null;
+        Assert.False(changed && reason is not null);
+        Assert.Equal(reason, listed.GetProperty("reapprovalReason").GetString());
+        Assert.Equal(reason, overview.GetProperty("reapprovalReason").GetString());
+        Assert.True(JsonElement.DeepEquals(change, listed.GetProperty("definitionChange")));
+        Assert.Equal(changed, overview.GetProperty("hasDefinitionChange").GetBoolean());
+        Assert.DoesNotContain("npx", overview.GetRawText());
+        if (!changed)
+            Assert.DoesNotContain("npx", detail.GetRawText() + listed.GetRawText());
+
+        return (reason, changed
+            ? $"{change.GetProperty("previousArguments").GetString()} -> {change.GetProperty("currentArguments").GetString()}"
+            : null);
+
+        JsonElement Row(JsonElement rows) =>
+            rows.EnumerateArray().Single(x => x.GetProperty("id").GetProperty("value").GetString() == id.Value);
     }
 
     [Fact]
@@ -405,14 +454,6 @@ public sealed class DefinitionReapprovalTests(KoratIntegrationFixture fixture)
     {
         var request = await r.Space.CreateAccessRequestAsync(r.Consumer, server, r.Agent);
         return await r.Space.ApproveAccessRequestAsync(request.Id, r.User);
-    }
-
-    private async Task SaveApprovedDigestAsync(GrantId id, string digest)
-    {
-        using var scope = fixture.Factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
-        (await db.Grants.SingleAsync(g => g.Id == id.Value)).ApprovedDefinitionDigest = digest;
-        await db.SaveChangesAsync();
     }
 
     private async Task<AdmissionResult> AdmitAsync(Rig r, McpServerId server)

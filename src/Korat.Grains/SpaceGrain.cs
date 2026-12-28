@@ -108,8 +108,7 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
                 // Р27: the diff the owner sees must start from what was last APPROVED. Several
                 // changes in a row before the next approval would otherwise show only the last,
                 // harmless-looking step.
-                var currentWasApproved = _grants.Any(g => g.McpServerId == existing.Id
-                    && string.Equals(g.ApprovedDefinitionDigest, beforeDigest, StringComparison.Ordinal));
+                var currentWasApproved = McpServerDefinition.WasReviewed(existing, _grants);
                 var updated = await serverGrain.UpdateCommandAsync(command, args, currentWasApproved, encryptedOnly);
                 _mcpServerIds.Add(updated.Id);
                 McpServerRedefinition? redefinition = null;
@@ -239,9 +238,14 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         var outdated = _grants.Where(g => IsActiveForOtherDefinition(g, after.Id, afterDigest)).ToList();
         var resumed = string.Equals(beforeDigest, afterDigest, StringComparison.Ordinal)
             || (outdated.Count > 0 && outdated.All(g => g.ApprovedDefinitionDigest != beforeDigest));
-        var (previousCommand, previousArguments, previousDigest) = resumed
-            ? SavedPreviousDefinition(after)
-            : (before.LaunchCommand, before.LaunchArguments, beforeDigest);
+        // The first declaration after an update of the hub: the definition is the one that was
+        // approved, and only its digest is written differently now.
+        var sameOnOlderHub = outdated.Find(g => McpServerDefinition.IsSameOnOlderHub(g.ApprovedDefinitionDigest, after));
+        var (previousCommand, previousArguments, previousDigest) = sameOnOlderHub is not null
+            ? (after.LaunchCommand, after.LaunchArguments, sameOnOlderHub.ApprovedDefinitionDigest)
+            : resumed
+                ? SavedPreviousDefinition(after)
+                : (before.LaunchCommand, before.LaunchArguments, beforeDigest);
 
         var now = DateTimeOffset.UtcNow;
         var suspended = new List<GrantId>();

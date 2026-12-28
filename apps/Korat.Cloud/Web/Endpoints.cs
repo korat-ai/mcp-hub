@@ -1174,32 +1174,33 @@ public static class AccessRequestEndpoints
     internal static bool HasUnreviewedDefinition(
         Domain.Entities.McpServer server, IReadOnlyList<Domain.Entities.Grant> grants)
     {
-        if (server.DefinitionChangedAt is null)
-            return false;
-        var digest = McpServerDefinition.Digest(server);
-        return !grants.Any(g => g.McpServerId == server.Id
-            && string.Equals(g.ApprovedDefinitionDigest, digest, StringComparison.Ordinal));
+        return server.DefinitionChangedAt is not null && !McpServerDefinition.WasReviewed(server, grants);
     }
 
     /// <summary>
     /// Why the owner is asked again when there is no change to show: this consumer's last permission
     /// was approved on an older hub and does not count any more. Names the reason only, never the
-    /// launch command. A permission the owner revoked explains itself.
+    /// launch command. Null whenever a change is shown, so the owner never reads two reasons, and
+    /// for a permission the owner revoked, which explains itself.
     /// </summary>
     internal static string? ProjectReapprovalReason(
         Domain.Entities.AccessRequest request,
         Domain.Entities.McpServer? server,
         IReadOnlyList<Domain.Entities.Grant> grants)
     {
-        if (request.Status != AccessRequestStatus.Pending || server is null)
+        if (request.Status != AccessRequestStatus.Pending || server is null || HasUnreviewedDefinition(server, grants))
             return null;
         var last = grants
             .Where(g => g.ConsumerId == request.ConsumerId && g.McpServerId == server.Id)
             .MaxBy(g => g.ApprovedAt);
-        return last is { RevokedByUserId: null }
-            && McpServerDefinition.IsApprovalFromOlderHub(last.ApprovedDefinitionDigest, server)
-                ? "older_hub_approval"
-                : null;
+        if (last is not { RevokedByUserId: null })
+            return null;
+        // Without a digest nobody can tell what was approved. The hub's update is the reason only
+        // if the server never changed.
+        var approvedOnOlderHub = last.ApprovedDefinitionDigest.Length == 0
+            ? server.DefinitionChangedAt is null
+            : McpServerDefinition.IsSameOnOlderHub(last.ApprovedDefinitionDigest, server);
+        return approvedOnOlderHub ? "older_hub_approval" : null;
     }
 
     /// <summary>

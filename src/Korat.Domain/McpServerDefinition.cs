@@ -87,20 +87,37 @@ public static class McpServerDefinition
     }
 
     /// <summary>
-    /// True when <paramref name="approvedDigest"/> was given on an older hub for what
-    /// <paramref name="server"/> reads today, and no longer counts only because this version
-    /// compares more strictly. The owner is asked again although nothing on the screen differs, so
-    /// the request has to say why. An empty digest is an approval from before digests were kept.
+    /// True when the owner has already approved what <paramref name="server"/> reads today, for
+    /// whichever consumer. Then there is no change to show, even if the permission itself has to be
+    /// given again. An approval from an older hub answers this only while it is the server's last
+    /// one: a later approval of something else is what a change has to be compared with.
     /// </summary>
-    public static bool IsApprovalFromOlderHub(string approvedDigest, McpServer server) =>
-        approvedDigest.Length == 0
-        || (approvedDigest != Digest(server) && approvedDigest == Hash(
-            server.Transport,
-            server.LaunchCommand,
-            server.LaunchArguments,
-            server.RemoteUrl,
-            server.AuthMode,
-            server.AuthHeaderName));
+    public static bool WasReviewed(McpServer server, IEnumerable<Grant> grants)
+    {
+        var digest = Digest(server);
+        var approvals = grants.Where(g => g.McpServerId == server.Id).ToList();
+        return approvals.Any(g => g.ApprovedDefinitionDigest == digest)
+            || (approvals.MaxBy(g => g.ApprovedAt) is { } last
+                && IsSameOnOlderHub(last.ApprovedDefinitionDigest, server));
+    }
+
+    /// <summary>
+    /// True when an older hub gave <paramref name="approvedDigest"/> to exactly what
+    /// <paramref name="server"/> reads today, and it no longer counts only because this version
+    /// compares more strictly. An older hub did not escape the separator between the fields, so a
+    /// value that holds it could have belonged to another definition and is never recognised.
+    /// </summary>
+    public static bool IsSameOnOlderHub(string approvedDigest, McpServer server)
+    {
+        string?[] fields =
+        [
+            server.Transport, server.LaunchCommand, server.LaunchArguments,
+            server.RemoteUrl, server.AuthMode, server.AuthHeaderName
+        ];
+        return !fields.Any(f => f?.Contains('\u001f') == true)
+            && approvedDigest == Hash(fields)
+            && approvedDigest != Digest(server);
+    }
 
     private static string Hash(params string?[] fields)
     {

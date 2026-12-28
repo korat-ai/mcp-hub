@@ -16,11 +16,11 @@ approvals stay valid. These servers ask their owner for one new approval:
 |---|---|
 | An argument is empty or holds a space or a quote | The change, with the old and the new text |
 | The same, but the new text happens to equal the old one | A new request with `reapprovalReason: "older_hub_approval"` |
-| Approved before the Hub kept definitions with approvals | The same reason. This was already asked for before this update |
+| Approved before the Hub kept definitions with approvals | The change if one was recorded, otherwise the same reason. This was already asked for before this update |
 
 `reapprovalReason` is part of a request in `GET /api/access-requests`,
-`GET /api/access-requests/{id}` and `GET /api/space`. It is `null` for every other request and
-never contains the command.
+`GET /api/access-requests/{id}` and `GET /api/space`. It never contains the command, and it is
+`null` when the request shows a change: the owner reads one reason, not two.
 
 No migration is needed. Older publishers keep working.
 
