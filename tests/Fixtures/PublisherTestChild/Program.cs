@@ -1,4 +1,8 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
+
+if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
+    return Keyboard.Press(key == "Ctrl+C" ? 0u : 1u, uint.Parse(target, CultureInfo.InvariantCulture));
 
 if (args is not (["eof", _] or ["ignore-stdin"]))
     return 2;
@@ -31,3 +35,31 @@ if (!markerDirectory.StartsWith("publisher-child-", StringComparison.Ordinal) ||
 // The test owns this temporary directory. CreateNew never overwrites an existing file.
 using var marker = File.Open(Path.Combine(Path.GetTempPath(), markerDirectory, "eof"), FileMode.CreateNew);
 return 23;
+
+/// <summary>Presses a key in the console of another program, as a person in front of it would.</summary>
+internal static class Keyboard
+{
+    public static int Press(uint key, uint process)
+    {
+        FreeConsole();
+        // The key also reaches this process, which now shares that console.
+        return AttachConsole(process) && SetConsoleCtrlHandler(Ignore, true) && GenerateConsoleCtrlEvent(key, 0)
+            ? 0
+            : Marshal.GetLastPInvokeError();
+    }
+
+    private delegate bool Handler(uint key);
+    private static readonly Handler Ignore = _ => true;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeConsole();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(uint process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleCtrlHandler(Handler handler, bool add);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GenerateConsoleCtrlEvent(uint key, uint processGroup);
+}

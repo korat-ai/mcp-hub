@@ -1,0 +1,140 @@
+using System.Diagnostics;
+using System.Globalization;
+using Korat.Cli.Commands;
+
+namespace Korat.Cli.Tests;
+
+/// <summary>
+/// The ways to stop <c>korat up</c> and the service on Windows, each with the real executable. Its
+/// MCP server ignores a closed stdin and was started through a script, so there is a
+/// <c>cmd.exe</c> in between. Neither may be left behind.
+/// </summary>
+public sealed class WindowsStopTests
+{
+    [SkippableTheory]
+    [InlineData("Ctrl+C", "service", "run")]
+    [InlineData("Ctrl+C", "up")]
+    [InlineData("Ctrl+Break", "service", "run")]
+    [InlineData("Ctrl+Break", "up")]
+    public async Task A_key_in_the_console_stops_it_together_with_its_MCP_servers(string key, params string[] command)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "checks a Windows console");
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await PrepareAsync(hub, home);
+        var korat = home.Start(command);
+        var servers = await ServeAsync(hub);
+
+        using var press = Process.Start(Child, ["press", key, korat.Process.Id.ToString(CultureInfo.InvariantCulture)]);
+        await press.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        Assert.Equal(0, press.ExitCode);
+        await korat.Process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+
+        await AssertGoneAsync(servers);
+        Assert.Equal(0, korat.Process.ExitCode);
+    }
+
+    /// <summary>The task manager does this, and <c>korat service stop</c> without a scheduled task.</summary>
+    [SkippableTheory]
+    [InlineData("service", "run")]
+    [InlineData("up")]
+    public async Task Ending_only_its_process_ends_its_MCP_servers(params string[] command)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "checks how Windows ends a process");
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await PrepareAsync(hub, home);
+        var korat = home.Start(command);
+        var servers = await ServeAsync(hub);
+
+        korat.Process.Kill(entireProcessTree: false);
+
+        await AssertGoneAsync(servers);
+    }
+
+    [SkippableFact]
+    public async Task The_task_scheduler_stops_it_together_with_its_MCP_servers()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "only Windows has the task scheduler");
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await PrepareAsync(hub, home);
+        // The scheduler passes no environment on, so a script sets it.
+        var script = Path.Combine(home.Directory, "run.cmd");
+        await File.WriteAllTextAsync(script, string.Join("\r\n",
+            ["@echo off", .. home.Variables.Select(v => $"set \"{v.Key}={v.Value}\""),
+             $"\"{KoratHome.BuiltExecutable("Korat.Cli")}\" service run > \"{home.Directory}\\task.log\" 2>&1", ""]));
+        // A name of its own: the installed service of this computer is not touched.
+        var task = $"KoratTest-{Guid.NewGuid():N}";
+        await SchedulerAsync("/Create", "/TN", task, "/TR", $"\"{script}\"", "/SC", "ONCE", "/ST", "00:00", "/F");
+        try
+        {
+            await SchedulerAsync("/Run", "/TN", task);
+            var servers = await ServeAsync(hub);
+
+            await SchedulerAsync("/End", "/TN", task);
+
+            await AssertGoneAsync(servers);
+        }
+        finally
+        {
+            await SchedulerAsync("/Delete", "/TN", task, "/F");
+        }
+    }
+
+    private static readonly string Child = Path.Combine(AppContext.BaseDirectory, "PublisherTestChild.exe");
+
+    private static async Task PrepareAsync(FakeHub hub, KoratHome home)
+    {
+        await File.WriteAllTextAsync(Path.Combine(home.Directory, "stubborn-mcp.cmd"), $"@\"{Child}\" %*\r\n");
+        home.Environment["PATH"] = home.Directory + ";" + Environment.GetEnvironmentVariable("PATH");
+        await hub.SignInAsync(home, new LocalMcpServer
+        {
+            DisplayName = "stubborn", LaunchCommand = "stubborn-mcp", LaunchArguments = "ignore-stdin",
+        });
+    }
+
+    /// <summary>Opens a session and returns the server and the <c>cmd.exe</c> that started it.</summary>
+    private static async Task<Process[]> ServeAsync(FakeHub hub)
+    {
+        var connection = await hub.NextConnectionAsync();
+        await connection.NextAsync(Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase.SyncMcpServers);
+        await connection.SendFrameAsync("a", "stubborn", "hello\n");
+        var ready = await connection.ReadUntilAsync("a", "\n");
+        var server = Process.GetProcessById(int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture));
+        var shell = Process.GetProcessById(await ParentAsync(server.Id));
+        Assert.Equal("cmd", shell.ProcessName, ignoreCase: true);
+        Assert.False(server.HasExited || shell.HasExited);
+        return [server, shell];
+    }
+
+    private static async Task AssertGoneAsync(Process[] processes)
+    {
+        // Longer than an orderly stop takes. The server ends by itself only 30 seconds after its start.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        foreach (var process in processes)
+        {
+            try { await process.WaitForExitAsync(deadline.Token); }
+            catch (OperationCanceledException) { Assert.Fail($"{process.ProcessName} is still running."); }
+        }
+    }
+
+    private static async Task<int> ParentAsync(int process) => int.Parse(await RunAsync("powershell.exe",
+        "-NoProfile", "-Command", $"(Get-CimInstance Win32_Process -Filter 'ProcessId={process}').ParentProcessId"),
+        CultureInfo.InvariantCulture);
+
+    private static Task SchedulerAsync(params string[] arguments) => RunAsync("schtasks.exe", arguments);
+
+    private static async Task<string> RunAsync(string program, params string[] arguments)
+    {
+        using var process = Process.Start(new ProcessStartInfo(program, arguments)
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+        })!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        Assert.True(process.ExitCode == 0, $"{program} {arguments[0]}: {await output}{await error}");
+        return (await output).Trim();
+    }
+}

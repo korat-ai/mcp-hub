@@ -26,6 +26,17 @@ internal sealed class KoratHome : IAsyncDisposable
     public LocalIdentityStore Config => new(ConfigPath);
     public Dictionary<string, string?> Environment { get; } = [];
 
+    /// <summary>What sets a korat process apart from one of the person who runs the tests.</summary>
+    public IEnumerable<KeyValuePair<string, string?>> Variables => new Dictionary<string, string?>
+    {
+        ["HOME"] = Directory,
+        ["USERPROFILE"] = Directory,
+        ["XDG_CONFIG_HOME"] = Path.Combine(Directory, ".config"),
+        ["KORAT_CONFIG"] = ConfigPath,
+        ["KORAT_TELEMETRY"] = "0",
+        ["NO_PROXY"] = "127.0.0.1,localhost",
+    }.Concat(Environment);
+
     /// <summary>
     /// The executable in an app's own build output, not the copy beside the tests. The tests run
     /// on the ASP.NET framework, so their directory lacks assemblies that framework provides.
@@ -59,13 +70,7 @@ internal sealed class KoratHome : IAsyncDisposable
         foreach (var name in start.Environment.Keys.Where(name =>
                      name.StartsWith("KORAT_", StringComparison.OrdinalIgnoreCase)).ToArray())
             start.Environment.Remove(name);
-        start.Environment["HOME"] = Directory;
-        start.Environment["USERPROFILE"] = Directory;
-        start.Environment["XDG_CONFIG_HOME"] = Path.Combine(Directory, ".config");
-        start.Environment["KORAT_CONFIG"] = ConfigPath;
-        start.Environment["KORAT_TELEMETRY"] = "0";
-        start.Environment["NO_PROXY"] = "127.0.0.1,localhost";
-        foreach (var (name, value) in Environment)
+        foreach (var (name, value) in Variables)
             start.Environment[name] = value;
 
         var process = new Process { StartInfo = start };
