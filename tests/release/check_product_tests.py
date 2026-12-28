@@ -159,6 +159,7 @@ PRODUCT_CASES = {
         "ActionHttpRpcHiddenAndUnknownAreIdenticalAndNotificationHasNoWrite",
         *((method, f"telemetry: {telemetry}")
           for method in (
+              "RegisteredActionHttpNextCallWaitsForFirstWriteDecision",
               "RegisteredActionHttpReturnsExactSelectedBytesInBothTelemetryModes",
               "RegisteredActionHttpPreservesErrorDataAndDistinguishesRefusal",
               "RegisteredActionHttpKeepsHiddenAndOrdinaryCallsAndNotificationsSeparate",
@@ -166,6 +167,10 @@ PRODUCT_CASES = {
               "RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding",
               "RegisteredActionHttpCancellationAtDispatchNeverBecomesAServerError",
           ) for telemetry in (False, True)),
+        *(("RegisteredActionHttpConcurrentReturnsEachAuthorizedResultExactlyOnce",
+           f"telemetry: {telemetry}, width: {width}") for telemetry in (False, True) for width in (2, 4)),
+        *(("RegisteredActionHttpRechecksOwnerAfterNeighborSettles", f'telemetry: {telemetry}, stage: "{stage}"')
+          for telemetry in (False, True) for stage in ("local", "http", "remove", "cancel", "expire")),
         *(("RegisteredActionHttpRejectsStaleWitnessBeforeWrite",
            f'telemetry: {telemetry}, change: "{change}"')
           for telemetry in (False, True)
@@ -261,6 +266,8 @@ PRODUCT_CASES = {
         "ActionTransferExactAndAlteredPacketsCannotRepeatCallback",
         "ActionTransferFaultedReceiverCannotRepeatOrSettleFromPublisherReturn",
         *(("ActionTransferReservationOrdersTheEditUntilItsInvocation", f'stage: "{stage}"')
+          for stage in ("publication", "receiver")),
+        *(("ActionTransferWaitsForNeighborWithoutRepeatingDelivery", f'stage: "{stage}"')
           for stage in ("publication", "receiver")),
         "ActionTransferEarlyReceiptWaitsForPublicationInvocation",
         "ActionTransferWithdrawInsideCallbackDrainsOnlyOriginalRegistration",

@@ -29,6 +29,7 @@ public sealed partial class OrganizationPublicationWebTests
         bool telemetry, bool afterUpdate, bool transient)
     {
         var fault = new ActionHttpConfirmationFault();
+        var requestFinished = NewStopSignal();
         return WithActionHttpEntryAsync(telemetry, async entry =>
         {
             var baseline = Assert.Single(await entry.WritesAsync());
@@ -43,6 +44,9 @@ public sealed partial class OrganizationPublicationWebTests
             fault.AfterUpdate = afterUpdate;
 
             var reply = await entry.SendAsync();
+            // Reading the body need not synchronize with the server's final
+            // confirmation. Keep the fault armed until the handler has left.
+            await requestFinished.Task.WaitAsync(entry.Token);
             fault.Disarm();
             var confirmed = afterUpdate || transient;
             var observation = await AssertHttpConfirmationHistoryAsync(entry, baseline, reply,
@@ -60,7 +64,12 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(afterUpdate ? transient ? new[] { 1, 0 } : new[] { 1 } :
                 transient ? new[] { 1 } : Array.Empty<int>(), fault.UpdatedRows.ToArray());
             await AssertRecoveryRetainsHttpConfirmationAsync(entry, observation, confirmed);
-        }, readerObserver: fault);
+        }, readerObserver: fault, beforeReaderEntry: app => app.Use(async (context, next) =>
+        {
+            var marked = context.Request.Headers[ActionHttpOutputProbe.Header] == "true";
+            try { await next(context); }
+            finally { if (marked) requestFinished.TrySetResult(); }
+        }));
     }
 
     [Theory]

@@ -1,4 +1,3 @@
-using System.Data;
 using System.Security.Cryptography;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Space;
@@ -25,27 +24,22 @@ internal sealed partial class OrganizationPublications
         var evidence = dispatch.Evidence;
         var worker = evidence.Worker;
         if (reservationId == Guid.Empty || DateTimeOffset.UtcNow >= dispatch.ExpiresAt) return null;
-        await using var db = await factory.CreateDbContextAsync(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
-
-        var pinned = await PinActionDecisionAsync(db, dispatch, ct);
-        if (pinned is null ||
-            await db.Set<MemberActionStart>().AnyAsync(s => s.AttemptId == dispatch.AttemptId ||
-                s.SessionId == evidence.SessionId && s.RequestId == dispatch.RequestId, ct)) return null;
-        var ticket = pinned.Ticket;
-        db.Add(new MemberActionStart
+        return await ReserveWhenAvailableAsync<MemberStartPermit>(dispatch, async (db, pinned) =>
         {
-            AttemptId = dispatch.AttemptId, ReservationId = reservationId,
-            ActivationId = evidence.ActivationId, ActivationVersion = worker.ActivationVersion,
-            GrantId = evidence.GrantId, OrganizationId = ticket.Scope.Organization.Value, PolicyRevision = dispatch.PolicyRevision,
-            SessionId = evidence.SessionId, ExecutionId = worker.ExecutionId, RequestId = dispatch.RequestId,
-            ReservedAt = pinned.CheckedAt
-        });
-        await db.SaveChangesAsync(ct);
-        if (!pinned.Current()) return null;
-        await tx.CommitAsync(ct);
-        return new(dispatch, reservationId, ticket, pinned.Current);
+            if (await db.Set<MemberActionStart>().AnyAsync(s => s.AttemptId == dispatch.AttemptId ||
+                    s.SessionId == evidence.SessionId && s.RequestId == dispatch.RequestId, ct)) return null;
+            var ticket = pinned.Ticket;
+            db.Add(new MemberActionStart
+            {
+                AttemptId = dispatch.AttemptId, ReservationId = reservationId,
+                ActivationId = evidence.ActivationId, ActivationVersion = worker.ActivationVersion,
+                GrantId = evidence.GrantId, OrganizationId = ticket.Scope.Organization.Value, PolicyRevision = dispatch.PolicyRevision,
+                SessionId = evidence.SessionId, ExecutionId = worker.ExecutionId, RequestId = dispatch.RequestId,
+                ReservedAt = pinned.CheckedAt
+            });
+            await db.SaveChangesAsync(ct);
+            return new(dispatch, reservationId, ticket, pinned.Current);
+        }, ct, starting: true);
     }
 
     private sealed record PinnedActionDecision(MemberActionTicket Ticket, DateTimeOffset CheckedAt, Func<bool> Current);
@@ -95,8 +89,7 @@ internal sealed partial class OrganizationPublications
             WHERE "ActivationId" = {pin.ActivationId} AND "GrantId" = {pin.GrantId} FOR UPDATE
             """, ct);
         if (await ReadActionApprovalAsync(db, scope, ct) is not { } approval ||
-            approval.Row.Mode != "restricted" || approval.Row.Revision != dispatch.PolicyRevision ||
-            await MemberActionStart.HasPendingAsync(db, pin.ActivationId, pin.GrantId, ct)) return null;
+            approval.Row.Mode != "restricted" || approval.Row.Revision != dispatch.PolicyRevision) return null;
         var admission = new MemberActionAdmission(pin, scope.Consumer, handle, dispatch.ReceiverId,
             evidence.SessionId, evidence.ConnectionId, approval.Enrollment);
         if (MemberActionOffer.AdmissionDigest(admission, scope) != dispatch.AdmissionDigest) return null;
