@@ -96,6 +96,9 @@ public static class ServiceCommand
             return;
         }
 
+        // There it replaces the runtime that runs, and that would end this command as well.
+        if (OperatingSystem.IsWindows() && RefusesToEndItself(ctrl)) return;
+
         try
         {
             await ctrl.InstallAsync();
@@ -256,16 +259,18 @@ public static class ServiceCommand
 
     private static async Task RunDaemonAsync()
     {
-        // Before anything that waits: `korat service uninstall` has to find this process.
+        // Before anything that waits: `korat service uninstall` has to find this process, and only this one.
         if (OperatingSystem.IsWindows())
         {
             try
             {
-                ScheduledTaskController.RecordCurrentProcess();
+                ScheduledTaskController.TakeOver();
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[service] `korat service uninstall` will not find this process: {ex.Message}");
+                Console.Error.WriteLine($"[service] This process cannot become the only publisher runtime: {ex.Message}");
+                Environment.ExitCode = 1;
+                return;
             }
         }
 

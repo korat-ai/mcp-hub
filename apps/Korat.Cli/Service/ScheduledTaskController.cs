@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security;
@@ -38,6 +39,8 @@ internal sealed class ScheduledTaskController : IServiceController
     internal const string RunKeyValueName = RunKeyCommand.ValueName;
     internal const string RunKeyPath      = RunKeyCommand.KeyPath;
 
+    private static readonly TimeSpan FallbackStart = TimeSpan.FromSeconds(30);
+
     private readonly string _scheduler;
     private readonly ServiceProcessFile _processFile;
 
@@ -52,12 +55,15 @@ internal sealed class ScheduledTaskController : IServiceController
     private static ServiceProcessFile DefaultProcessFile =>
         new(Path.Combine(KoratConfigPaths.BaseDir, "service.pid"));
 
-    /// <summary>Called by <c>korat service run</c>, so that a later command can find and stop it.</summary>
-    internal static void RecordCurrentProcess()
+    /// <summary>
+    /// Called by <c>korat service run</c> before anything else. Whatever has started it, afterwards it is
+    /// the only runtime of this user, and a later command can find and stop it.
+    /// </summary>
+    internal static void TakeOver()
     {
         KoratConfigPaths.EnsureDirSecure(KoratConfigPaths.BaseDir);
         using var current = Process.GetCurrentProcess();
-        DefaultProcessFile.Write(current);
+        DefaultProcessFile.TakeOver(current);
     }
 
     // ── Install ───────────────────────────────────────────────────────────────
@@ -75,7 +81,7 @@ internal sealed class ScheduledTaskController : IServiceController
             Console.WriteLine($"Scheduled task '{TaskName}' registered.");
 
             // An earlier fallback would start a second runtime next to the task.
-            if (TryDeleteRunKeyValue()) StopRecordedProcess();
+            RemoveFallback();
 
             // Start immediately so the daemon is live without needing to log out.
             if (await RunTaskCommandAsync("/Run", "", ct) != 0)
@@ -86,8 +92,9 @@ internal sealed class ScheduledTaskController : IServiceController
             return;
         }
 
-        // The fallback next to a task that stays would start a second runtime.
-        if (await TaskExistsAsync(ct)) throw TaskNeedsAdministrator();
+        // The task stays, and the fallback would only be in its way. When Windows does not tell whether
+        // there is one, the fallback is still right: should a task start later, its runtime takes over.
+        if (await QueryTaskAsync(ct) == 0) throw TaskNeedsAdministrator();
 
         // ── Fallback: HKCU Run key ─────────────────────────────────────────────
         // schtasks failed (rc != 0). Do NOT inspect the localized error string —
@@ -108,8 +115,7 @@ internal sealed class ScheduledTaskController : IServiceController
             "      Admin / Task Scheduler was unavailable on this machine.");
 
         // Start an immediate detached instance for THIS session.
-        SpawnDetachedServiceRun(exePath);
-        Console.WriteLine("Publisher runtime started for this session.");
+        await StartFallbackAsync(exePath, ct);
     }
 
     // ── Uninstall ─────────────────────────────────────────────────────────────
@@ -117,7 +123,8 @@ internal sealed class ScheduledTaskController : IServiceController
     public async Task UninstallAsync(CancellationToken ct = default)
     {
         // 1. The scheduled task.
-        bool taskRemoved = await TaskExistsAsync(ct);
+        var query = await QueryTaskAsync(ct);
+        bool taskRemoved = query == 0;
         if (taskRemoved)
         {
             // Switched off first. It starts the runtime every minute, also between the next two
@@ -128,16 +135,11 @@ internal sealed class ScheduledTaskController : IServiceController
             Console.WriteLine($"Scheduled task '{TaskName}' removed.");
         }
 
-        // 2. The HKCU Run-key entry.
-        bool runKeyRemoved = TryDeleteRunKeyValue();
-        if (runKeyRemoved)
-            Console.WriteLine($"Logon autostart registry entry removed.");
+        // 2. The fallback, also when the Task Scheduler does not answer: it was perhaps chosen for that reason.
+        bool fallbackRemoved = RemoveFallback();
 
-        // 3. The publisher that the Run-key started: no service manager stops it.
-        if (runKeyRemoved)
-            StopRecordedProcess();
-
-        if (!taskRemoved && !runKeyRemoved)
+        if (!taskRemoved && !IsMissing(query)) throw TaskIsUnknown(query);
+        if (!taskRemoved && !fallbackRemoved)
             Console.WriteLine("Service was not installed (neither scheduled task nor registry entry found).");
     }
 
@@ -145,6 +147,10 @@ internal sealed class ScheduledTaskController : IServiceController
     private static InvalidOperationException TaskNeedsAdministrator() => new(
         $"Windows does not let this terminal change the scheduled task '{TaskName}'. It was probably created in a " +
         "terminal opened as administrator. Open one like that and run the command there.");
+
+    private static InvalidOperationException TaskIsUnknown(int answer) => new(
+        $"Windows did not tell whether the scheduled task '{TaskName}' exists (0x{answer:X8}). If it does, it still " +
+        "starts the publisher runtime. Run the command again when the Task Scheduler works.");
 
     public bool StoppingEndsThisCommand()
     {
@@ -165,17 +171,22 @@ internal sealed class ScheduledTaskController : IServiceController
 
     public async Task<ServiceStatus> GetStatusAsync(CancellationToken ct = default)
     {
-        bool taskExists = await TaskExistsAsync(ct);
+        var query = await QueryTaskAsync(ct);
+        bool taskExists = query == 0;
         if (!taskExists && ReadRunKeyValue() is null)
-            return new ServiceStatus(false, false, "Service not installed. Run `korat service install`.");
+            return IsMissing(query)
+                ? new ServiceStatus(false, false, "Service not installed. Run `korat service install`.")
+                : throw TaskIsUnknown(query);
 
         using var runtime = _processFile.Find();
         bool running = runtime is not null;
         var detail = (taskExists, running) switch
         {
             (true, true) => "Scheduled task is registered and the publisher runtime is running.",
-            (true, false) => "Scheduled task is registered, but the publisher runtime is not running. Windows starts it " +
-                             "within a minute. If it does not, run `korat service reinstall`.",
+            (true, false) => "Scheduled task is registered, but no running publisher runtime is on record. Windows starts " +
+                             "it within a minute. If it does not, an earlier korat version installed the service: that " +
+                             "one starts only at sign-in, and its runtime may run without a record. " +
+                             "`korat service reinstall` replaces it.",
             (false, true) => "The publisher runtime is running. Logon autostart registered via HKCU Run-key " +
                              "(Task Scheduler was unavailable). No crash-restart.",
             (false, false) => "Logon autostart registered via HKCU Run-key (Task Scheduler was unavailable), but the " +
@@ -202,9 +213,17 @@ internal sealed class ScheduledTaskController : IServiceController
         }
     }
 
-    /// <summary>False as well for the task of another user, which Windows does not show to an ordinary one.</summary>
-    private async Task<bool> TaskExistsAsync(CancellationToken ct) =>
-        await RunTaskCommandAsync("/Query", "", ct) == 0;
+    /// <summary>
+    /// 0 when the task exists. <c>/HRESULT</c> because the exit code is otherwise 1 for every failure, and
+    /// only the text would tell a missing task from a Task Scheduler that does not answer.
+    /// </summary>
+    private Task<int> QueryTaskAsync(CancellationToken ct) => RunTaskCommandAsync("/Query", "/HRESULT", ct);
+
+    /// <summary>
+    /// Windows calls the file missing for an administrator and the path missing for an ordinary user. An
+    /// ordinary user gets the same answer for the task of another user.
+    /// </summary>
+    private static bool IsMissing(int answer) => (uint)answer is 0x80070002 or 0x80070003;
 
     private async Task<int> RunTaskCommandAsync(string command, string arguments, CancellationToken ct) =>
         (await ShellHelper.RunAsync(_scheduler, $"{command} /TN \"{TaskName}\" {arguments}", ct)).ExitCode;
@@ -220,44 +239,38 @@ internal sealed class ScheduledTaskController : IServiceController
         key.SetValue(RunKeyValueName, value);
     }
 
-    [SupportedOSPlatform("windows")]
-    private static bool TryDeleteRunKeyValue()
-    {
-        try
-        {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
-            if (key is null) return false;
-            var existing = key.GetValue(RunKeyValueName);
-            if (existing is null) return false;
-            key.DeleteValue(RunKeyValueName, throwOnMissingValue: false);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    [SupportedOSPlatform("windows")]
     internal static string? ReadRunKeyValue()
     {
-        try
-        {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
-            return key?.GetValue(RunKeyValueName) as string;
-        }
-        catch
-        {
-            return null;
-        }
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
+        return key?.GetValue(RunKeyValueName) as string;
     }
 
-    [SupportedOSPlatform("windows")]
-    private static void SpawnDetachedServiceRun(string exePath)
+    /// <summary>
+    /// Ends the runtime that the Run key started, which no service manager does, and removes the key.
+    /// In this order: while the key is there, a command that failed can be repeated.
+    /// </summary>
+    private bool RemoveFallback()
+    {
+        if (ReadRunKeyValue() is null) return false;
+        Console.WriteLine(_processFile.Stop()
+            ? "Publisher runtime stopped."
+            : "Note: no running publisher runtime is on record. One that an older korat version started " +
+              "keeps running until you sign out.");
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
+        key?.DeleteValue(RunKeyValueName, throwOnMissingValue: false);
+        Console.WriteLine("Logon autostart registry entry removed.");
+        return true;
+    }
+
+    /// <summary>
+    /// Starts the runtime and waits until it is on record. Until then the next command could not find it,
+    /// and an uninstallation would leave it running.
+    /// </summary>
+    private async Task StartFallbackAsync(string exePath, CancellationToken ct)
     {
         try
         {
-            var psi = new ProcessStartInfo
+            using var runtime = Process.Start(new ProcessStartInfo
             {
                 FileName = exePath,
                 Arguments = "service run",
@@ -265,29 +278,20 @@ internal sealed class ScheduledTaskController : IServiceController
                 // command open, and a script that reads it would never go on.
                 UseShellExecute = true,
                 WindowStyle = ProcessWindowStyle.Hidden,
-            };
-            Process.Start(psi)?.Dispose();
+            }) ?? throw new InvalidOperationException("Windows did not start it.");
+            for (var waited = Stopwatch.StartNew(); waited.Elapsed < FallbackStart && !runtime.HasExited; await Task.Delay(100, ct))
+            {
+                using var recorded = _processFile.Find();
+                if (recorded?.Id != runtime.Id) continue;
+                Console.WriteLine("Publisher runtime started for this session.");
+                return;
+            }
+            runtime.Kill();
+            throw new InvalidOperationException("It ended or did not get ready in time.");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
             Console.WriteLine($"Note: could not start the publisher runtime for this session: {ex.Message}");
-        }
-    }
-
-    private void StopRecordedProcess()
-    {
-        try
-        {
-            if (_processFile.Stop())
-                Console.WriteLine("Publisher runtime stopped.");
-            else
-                Console.WriteLine(
-                    "Note: no running publisher runtime is on record. One that an older korat version started " +
-                    "keeps running until you sign out.");
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Note: could not stop the publisher runtime: {ex.Message}");
         }
     }
 }
