@@ -57,16 +57,18 @@ public class ServiceUnitGenerationTests
         Assert.Contains("<key>KeepAlive</key>", plist);
     }
 
-    [Fact]
+    [SkippableFact]
     public void LaunchdController_GeneratePlist_stdout_log_path()
     {
+        Skip.If(OperatingSystem.IsWindows(), "the path gets the separator of the system that runs the test");
         var plist = LaunchdController.GeneratePlist("/usr/local/bin/korat", "/home/user/.korat/logs", TestPath, TestHome);
         Assert.Contains("<string>/home/user/.korat/logs/service.out.log</string>", plist);
     }
 
-    [Fact]
+    [SkippableFact]
     public void LaunchdController_GeneratePlist_stderr_log_path()
     {
+        Skip.If(OperatingSystem.IsWindows(), "the path gets the separator of the system that runs the test");
         var plist = LaunchdController.GeneratePlist("/usr/local/bin/korat", "/home/user/.korat/logs", TestPath, TestHome);
         Assert.Contains("<string>/home/user/.korat/logs/service.err.log</string>", plist);
     }

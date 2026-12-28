@@ -193,14 +193,12 @@ public class ScheduledTaskControllerTests
 
     // ─────────────────────────────────────────────────────────────────────────
     // Windows-runtime-only: registry read/write round-trip
-    // Skipped on non-Windows CI (macOS/Linux).
     // ─────────────────────────────────────────────────────────────────────────
 
-    [Fact]
+    [SkippableFact]
     public void ReadRunKeyValue_returns_null_when_not_installed()
     {
-        if (!OperatingSystem.IsWindows())
-            return; // Skip on non-Windows CI.
+        Skip.IfNot(OperatingSystem.IsWindows(), "reads the Windows registry");
 
         // After a fresh install on a test machine the key should either not exist
         // or contain an unrelated value. We just verify the API does not throw.

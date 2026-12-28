@@ -70,12 +70,12 @@ public sealed class ExitCodeTests
         Assert.False(File.Exists(Path.Combine(home.KoratDirectory, "credentials")));
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("install")]
     [InlineData("reinstall")]
     public async Task Service_install_fails_when_systemd_refuses_to_start_the_unit(string action)
     {
-        if (!OperatingSystem.IsLinux()) return; // systemd only
+        Skip.IfNot(OperatingSystem.IsLinux(), "systemd runs on Linux only");
         await using var home = new KoratHome();
         UseFakeSystemctl(home, "case \"$*\" in *enable*) echo 'Failed to connect to bus' >&2; exit 1;; esac");
 
@@ -86,10 +86,10 @@ public sealed class ExitCodeTests
         Assert.DoesNotContain("successfully", run.Output);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Service_install_succeeds_when_systemd_starts_the_unit()
     {
-        if (!OperatingSystem.IsLinux()) return; // systemd only
+        Skip.IfNot(OperatingSystem.IsLinux(), "systemd runs on Linux only");
         await using var home = new KoratHome();
         UseFakeSystemctl(home, "");
 
@@ -104,7 +104,7 @@ public sealed class ExitCodeTests
         var bin = Directory.CreateDirectory(Path.Combine(home.Directory, "bin")).FullName;
         var systemctl = Path.Combine(bin, "systemctl");
         File.WriteAllText(systemctl, $"#!/bin/sh\n{body}\nexit 0\n");
-        if (!OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows()) // for the analyzer, the callers run on Linux only
             File.SetUnixFileMode(systemctl, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         home.Environment["PATH"] = bin + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
     }
