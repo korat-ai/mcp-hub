@@ -89,10 +89,13 @@ internal sealed class FakeHub : IAsyncDisposable
         new(Token, "openid", DateTimeOffset.UtcNow.AddHours(1), CloudUrl);
 
     /// <summary>Signs <paramref name="home"/> in to this hub, as <c>korat login</c> would.</summary>
-    public async Task SignInAsync(KoratHome home, params LocalMcpServer[] servers)
+    public Task SignInAsync(KoratHome home, params LocalMcpServer[] servers) =>
+        SignInAsync(home.KoratDirectory, home.Config, servers);
+
+    public async Task SignInAsync(string koratDirectory, LocalIdentityStore config, params LocalMcpServer[] servers)
     {
-        await new CredentialStore(home.KoratDirectory).SaveAsync(Credentials(), default);
-        home.Config.Save(Identity(servers));
+        await new CredentialStore(koratDirectory).SaveAsync(Credentials(), default);
+        config.Save(Identity(servers));
     }
 
     /// <summary>The next runtime to complete its hello.</summary>
