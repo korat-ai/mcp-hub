@@ -1,0 +1,320 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
+using Google.Protobuf;
+using Grpc.Core;
+using Korat.Cloud.Gateways;
+using Korat.Cloud.IntegrationTests.Auth;
+using Korat.Cloud.Web.Auth.Services;
+using Korat.Domain;
+using Korat.Domain.Auth;
+using Korat.GrainInterfaces;
+using Korat.Persistence;
+using Korat.Protocol;
+using Korat.Relay.V1;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using NATS.Client.Core;
+using Call = Grpc.Core.AsyncDuplexStreamingCall<Korat.Relay.V1.NodeToGatewayMessage, Korat.Relay.V1.GatewayToNodeMessage>;
+using Payload = Korat.Relay.V1.GatewayToNodeMessage.PayloadOneofCase;
+
+namespace Korat.Cloud.IntegrationTests.Gateways;
+
+/// <summary>
+/// The publisher is connected to one hub and the app to another one, and only a NATS server lies
+/// between them. An owner's encrypted session goes on while the publisher renews its sign-in, and it
+/// ends with the sign-in otherwise. Every test has a NATS server of its own, and none is skipped
+/// when it does not start.
+/// </summary>
+public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixture<KoratIntegrationFixture>, IAsyncLifetime
+{
+    // NATS 2.10.29, the series of NatsAuthzTests. The digest fixes what is downloaded.
+    private const string Image = "nats:2.10.29@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";
+
+    private const string PublisherHub = "hub-of-the-publisher", AppHub = "hub-of-the-app";
+
+    // On a busy machine it takes 4 seconds to open a session and to get the first answer.
+    private static readonly TimeSpan SignInLasts = TimeSpan.FromSeconds(12);
+
+    private readonly IContainer _nats = new ContainerBuilder(Image)
+        .WithPortBinding(4222, assignRandomHostPort: true)
+        .WithCreateParameterModifier(create =>
+        {
+            foreach (var binding in create.HostConfig!.PortBindings.Values.SelectMany(bindings => bindings))
+                binding.HostIP = "127.0.0.1";
+        })
+        // Without the helper image that removes containers later. This one removes itself.
+        .WithCleanUp(false).WithAutoRemove(true)
+        .WithWaitStrategy(Wait.ForUnixContainer().UntilMessageIsLogged("Server is ready"))
+        .Build();
+
+    private readonly SignInRenewalTests.Provider _provider = new();
+    private readonly List<NatsConnection> _connections = [];
+    private readonly ConcurrentQueue<(string Subject, GatewayToNodeMessage Message)> _overNats = new();
+    private WebApplicationFactory<Program> _publisherHub = null!, _appHub = null!;
+
+    public async Task InitializeAsync()
+    {
+        try { await StartAsync(); }
+        catch
+        {
+            await DisposeAsync(); // xunit does not do it after a failed start
+            throw;
+        }
+    }
+
+    private async Task StartAsync()
+    {
+        await _nats.StartAsync();
+        _publisherHub = CreateHub(PublisherHub);
+        _appHub = CreateHub(AppHub);
+        // Now, so that the start does not take from the time of a sign-in.
+        _ = (_publisherHub.Server, _appHub.Server);
+        // Sees everything that one hub hands to the other.
+        var witness = Connect("witness");
+        var everything = await witness.SubscribeCoreAsync<byte[]>("korat.relay.>");
+        await witness.PingAsync();
+        _ = Task.Run(async () =>
+        {
+            await foreach (var message in everything.Msgs.ReadAllAsync())
+                _overNats.Enqueue((message.Subject, GatewayToNodeMessage.Parser.ParseFrom(message.Data)));
+        });
+    }
+
+    public async Task DisposeAsync()
+    {
+        _appHub?.Dispose();
+        _publisherHub?.Dispose();
+        foreach (var connection in _connections) await connection.DisposeAsync();
+        await _nats.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task AnEncryptedSessionGoesOn_WhileThePublisherRenewsItsSignIn()
+    {
+        var firstExpires = DateTimeOffset.UtcNow + SignInLasts;
+        using var session = await OpenAsync(firstExpires);
+        await session.CallAsync("before");
+
+        _provider.Issue("second", "me");
+        await session.Publisher.RequestStream.WriteAsync(new() { RenewSignIn = new() { AccessToken = "second", RequestId = "r" } });
+        Assert.True((await NextAsync(session.Publisher)).SignInRenewed.Accepted);
+        await Task.Delay(firstExpires.AddSeconds(1) - DateTimeOffset.UtcNow);
+
+        await session.CallAsync("after");
+
+        await AssertWentOverNatsAsync(session);
+    }
+
+    [Fact]
+    public async Task WithoutARenewal_TheSessionEndsWithTheSignIn()
+    {
+        var expires = DateTimeOffset.UtcNow + SignInLasts;
+        using var session = await OpenAsync(expires);
+        await session.CallAsync("before");
+        await AssertWentOverNatsAsync(session);
+
+        var atTheApp = await NextAsync(session.App);
+
+        Assert.Equal(Payload.CloseSession, atTheApp.PayloadCase);
+        Assert.Equal(session.Id, atTheApp.CloseSession.SessionId);
+        Assert.InRange(DateTimeOffset.UtcNow, expires.AddMilliseconds(-100), expires.AddSeconds(5));
+        var end = await Assert.ThrowsAsync<RpcException>(() => NextAsync(session.Publisher));
+        Assert.Equal(StatusCode.Unauthenticated, end.StatusCode);
+        // The hub of the app has heard it from the hub of the publisher.
+        await SeenAsync(1, seen => seen.Subject == session.ToApp && seen.Message.PayloadCase == Payload.CloseSession);
+    }
+
+    /// <summary>Every frame that arrived is one that NATS carried, and none of them can be read there.</summary>
+    private async Task AssertWentOverNatsAsync(Session session)
+    {
+        var frames = await SeenAsync(session.Arrived.Count, seen => seen.Message.PayloadCase == Payload.Frame);
+        Assert.Equal(session.Arrived.Select(frame => frame.Ciphertext), frames.Select(seen => seen.Message.Frame.Ciphertext));
+        Assert.Equal(frames.Select((_, i) => i % 2 == 0 ? session.ToPublisher : session.ToApp), frames.Select(seen => seen.Subject));
+        Assert.All(frames, seen => Assert.DoesNotContain("known answer", seen.Message.Frame.Ciphertext.ToStringUtf8()));
+    }
+
+    /// <summary>What NATS has carried. The witness may get it a moment later than the hubs.</summary>
+    private async Task<(string Subject, GatewayToNodeMessage Message)[]> SeenAsync(
+        int count, Func<(string Subject, GatewayToNodeMessage Message), bool> which)
+    {
+        for (var waited = Stopwatch.StartNew(); ; await Task.Delay(50))
+        {
+            var seen = _overNats.Where(which).ToArray();
+            if (seen.Length < count && waited.Elapsed < TimeSpan.FromSeconds(10)) continue;
+            Assert.Equal(count, seen.Length);
+            return seen;
+        }
+    }
+
+    // ── the two hubs ──────────────────────────────────────────────────────────
+
+    private NatsConnection Connect(string name)
+    {
+        var connection = new NatsConnection(NatsUrl.ToOpts($"nats://127.0.0.1:{_nats.GetMappedPublicPort(4222)}", name));
+        _connections.Add(connection);
+        return connection;
+    }
+
+    private WebApplicationFactory<Program> CreateHub(string name) =>
+        fixture.Factory.WithWebHostBuilder(host => host.UseSetting("Korat:Cloud:GatewayId", name).ConfigureTestServices(services =>
+        {
+            services.AddSingleton<ISsoTokenValidator>(_provider);
+            services.RemoveAll<IRelayBackplane>();
+            services.AddSingleton<IRelayBackplane>(hub =>
+                new NatsRelayBackplane(Connect(name), hub.GetRequiredService<ILogger<NatsRelayBackplane>>()));
+        }));
+
+    // ── a session as an owner's own runtime and app open it ───────────────────
+
+    private async Task<Session> OpenAsync(DateTimeOffset signInExpires)
+    {
+        var subject = _provider.Subject("me");
+        var user = await fixture.SeedUserAsync($"{subject}@example.com", "Two hubs");
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            db.ExternalLogins.Add(new ExternalLogin
+            {
+                Id = Guid.NewGuid(), UserId = user.UserId, Provider = LoginProvider.KoratSso, ProviderUserId = subject,
+                EmailAtLink = $"{subject}@example.com", EmailVerified = true, LinkedAt = DateTimeOffset.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+        _provider.Issue("first", "me", signInExpires);
+        var (publisherNode, appNode, consumer) = (NodeId.New(), NodeId.New(), ConsumerId.New());
+        var publisher = await ConnectAsync(_publisherHub, PublisherHub, "first", "publisher", publisherNode);
+        var app = await ConnectAsync(_appHub, AppHub, await fixture.IssueCliTokenAsync(user.UserId), "agent", appNode);
+        var toApp = NatsSubjects.Conn(new ConnectionId(app.ResponseStream.Current.Hello.ConnectionId));
+
+        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(user.SpaceId);
+        var server = (await space.PublishMcpServerAsync(publisherNode, "files", "echo", "x"))!;
+        await fixture.ClusterClient.GetGrain<IConsumerGrain>(consumer.Value)
+            .RegisterAsync(new SpaceId(user.SpaceId), appNode, "app");
+        var request = await space.CreateAccessRequestAsync(consumer, server.Id, appNode);
+        await space.ApproveAccessRequestAsync(request.Id, user.UserId);
+        await app.RequestStream.WriteAsync(new()
+        {
+            RequestSession = new() { RequestId = "r", AgentClientId = consumer.Value, McpServerId = server.Id.Value },
+        });
+        var id = (await NextAsync(app)).SessionOpened.SessionId;
+        var (publisherCipher, appCipher) = await ExchangeKeysAsync(id, publisher, publisherNode, app);
+        return new(id, publisher, publisherCipher, NatsSubjects.Frame(publisherNode), app, appCipher, toApp);
+    }
+
+    private static async Task<(E2eSessionCipher Publisher, E2eSessionCipher App)> ExchangeKeysAsync(
+        string session, Call publisher, NodeId publisherNode, Call app)
+    {
+        var salt = E2eHandshake.GenerateSalt();
+        using var appKey = E2eHandshake.CreateEphemeral();
+        await app.RequestStream.WriteAsync(new()
+        {
+            E2EKeyOffer = new()
+            {
+                SessionId = session, Version = 1, Curve = "p256",
+                PubKey = ByteString.CopyFrom(appKey.ExportSpki()), Salt = ByteString.CopyFrom(salt),
+            },
+        });
+        var offer = (await NextAsync(publisher)).E2EKeyOffer;
+        using var publisherKey = E2eHandshake.CreateEphemeral();
+        var transcript = E2eHandshake.BuildTranscriptHash(session, offer.AgentClientId, publisherNode.Value,
+            offer.Salt.ToByteArray(), offer.PubKey.ToByteArray(), publisherKey.ExportSpki());
+        using var publisherSecrets = publisherKey.Derive(offer.PubKey.ToByteArray(), offer.Salt.ToByteArray(), transcript);
+        await publisher.RequestStream.WriteAsync(new()
+        {
+            E2EKeyAnswer = new()
+            {
+                SessionId = session, Version = 1, Curve = "p256",
+                PubKey = ByteString.CopyFrom(publisherKey.ExportSpki()),
+                ConfirmTag = ByteString.CopyFrom(E2eHandshake.ComputeConfirm(
+                    publisherSecrets.KConf, E2eHandshake.PublisherConfirmLabel, transcript)),
+            },
+        });
+
+        var answer = (await NextAsync(app)).E2EKeyAnswer;
+        using var appSecrets = appKey.Derive(answer.PubKey.ToByteArray(), salt, transcript);
+        E2eHandshake.VerifyConfirm(appSecrets.KConf, E2eHandshake.PublisherConfirmLabel, transcript, answer.ConfirmTag.ToByteArray());
+        await app.RequestStream.WriteAsync(new()
+        {
+            E2EKeyConfirm = new()
+            {
+                SessionId = session,
+                ConfirmTag = ByteString.CopyFrom(E2eHandshake.ComputeConfirm(
+                    appSecrets.KConf, E2eHandshake.AgentConfirmLabel, transcript)),
+            },
+        });
+        var confirm = (await NextAsync(publisher)).E2EKeyConfirm;
+        E2eHandshake.VerifyConfirm(publisherSecrets.KConf, E2eHandshake.AgentConfirmLabel, transcript, confirm.ConfirmTag.ToByteArray());
+        return (new((byte[])publisherSecrets.KPayload.Clone(), session), new((byte[])appSecrets.KPayload.Clone(), session));
+    }
+
+    private static async Task<Call> ConnectAsync(WebApplicationFactory<Program> hub, string name, string token, string kind, NodeId node)
+    {
+        var call = GrpcTestClient.Create(hub).Connect(GrpcTestClient.BearerCallOptions(token));
+        await call.RequestStream.WriteAsync(new()
+        {
+            Hello = new() { NodeId = node.Value, DisplayName = kind, NodeKind = kind, Capabilities = { "e2e-v1" } },
+        });
+        Assert.Equal(name, (await NextAsync(call)).Hello.GatewayId);
+        return call;
+    }
+
+    private static async Task<GatewayToNodeMessage> NextAsync(Call call)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Assert.True(await call.ResponseStream.MoveNext(timeout.Token), "the hub ended the stream");
+        return call.ResponseStream.Current;
+    }
+
+    /// <param name="ToPublisher">Where the hub of the app publishes for the publisher.</param>
+    /// <param name="ToApp">Where the hub of the publisher publishes for the app.</param>
+    private sealed record Session(string Id, Call Publisher, E2eSessionCipher PublisherCipher, string ToPublisher,
+        Call App, E2eSessionCipher AppCipher, string ToApp) : IDisposable
+    {
+        /// <summary>The frames in the order in which they arrived at either end.</summary>
+        public List<RelayFrame> Arrived { get; } = [];
+
+        /// <summary>The app asks, and the publisher gives the known answer.</summary>
+        public async Task CallAsync(string text)
+        {
+            Assert.Equal($"question {text}", await SendAsync(App, AppCipher, Publisher, PublisherCipher,
+                $"question {text}", E2eSessionCipher.DirClientToServer, E2eSessionCipher.DirectionClientToServer));
+            Assert.Equal($"known answer {text}", await SendAsync(Publisher, PublisherCipher, App, AppCipher,
+                $"known answer {text}", E2eSessionCipher.DirServerToClient, E2eSessionCipher.DirectionServerToClient));
+        }
+
+        private async Task<string> SendAsync(Call from, E2eSessionCipher seal, Call to, E2eSessionCipher open,
+            string text, byte direction, string directionName)
+        {
+            var clear = Encoding.UTF8.GetBytes(text);
+            var meta = FrameMetadataFactory.FromPlaintext(clear, directionName, (ulong)clear.Length);
+            var cipherText = seal.Seal(clear, direction, meta.ToByteArray(), out var number);
+            await from.RequestStream.WriteAsync(new()
+            {
+                Frame = new()
+                {
+                    SessionId = Id, SequenceNumber = number, Direction = directionName, Enc = 1,
+                    Ciphertext = ByteString.CopyFrom(cipherText), Meta = meta,
+                },
+            });
+            var message = await NextAsync(to);
+            Assert.Equal(Payload.Frame, message.PayloadCase);
+            Arrived.Add(message.Frame);
+            return Encoding.UTF8.GetString(open.Open(message.Frame.Ciphertext.Span, direction,
+                message.Frame.SequenceNumber, message.Frame.Meta.ToByteArray()));
+        }
+
+        public void Dispose()
+        {
+            Publisher.Dispose();
+            App.Dispose();
+            PublisherCipher.Dispose();
+            AppCipher.Dispose();
+        }
+    }
+}
