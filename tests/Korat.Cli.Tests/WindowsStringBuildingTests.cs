@@ -1,4 +1,3 @@
-using Korat.Cli.Mcp;
 using Korat.Cli.Service;
 
 namespace Korat.Cli.Tests;
@@ -9,94 +8,6 @@ namespace Korat.Cli.Tests;
 /// </summary>
 public class WindowsStringBuildingTests
 {
-    // ─────────────────────────────────────────────────────────────────────────
-    // McpServerProcess.NeedsWindowsCmdWrapper
-    // ─────────────────────────────────────────────────────────────────────────
-
-    [Theory]
-    [InlineData("npx", true)]
-    [InlineData("npm", true)]
-    [InlineData("uvx", true)]
-    [InlineData("uv", true)]
-    [InlineData("node", true)]
-    [InlineData("python", true)]
-    [InlineData("deno", true)]
-    public void NeedsWindowsCmdWrapper_bare_names_return_true(string cmd, bool expected)
-    {
-        Assert.Equal(expected, McpServerProcess.NeedsWindowsCmdWrapper(cmd));
-    }
-
-    [Theory]
-    [InlineData("foo.exe")]
-    [InlineData("korat.exe")]
-    [InlineData("FOO.EXE")]           // case-insensitive
-    [InlineData("MyServer.Exe")]
-    public void NeedsWindowsCmdWrapper_exe_extension_returns_false(string cmd)
-    {
-        Assert.False(McpServerProcess.NeedsWindowsCmdWrapper(cmd));
-    }
-
-    [Theory]
-    [InlineData(@"C:\tools\foo.exe")]         // Windows absolute path with backslash
-    [InlineData(@"C:\Program Files\my.exe")]  // path with spaces
-    [InlineData(@".\local\server")]           // relative path with backslash
-    [InlineData("./local/server")]            // relative path with forward slash
-    [InlineData("/usr/local/bin/npx")]        // Unix-style absolute path
-    public void NeedsWindowsCmdWrapper_paths_with_separators_return_false(string cmd)
-    {
-        Assert.False(McpServerProcess.NeedsWindowsCmdWrapper(cmd));
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void NeedsWindowsCmdWrapper_null_or_whitespace_returns_false(string? cmd)
-    {
-        Assert.False(McpServerProcess.NeedsWindowsCmdWrapper(cmd!));
-    }
-
-    // ─────────────────────────────────────────────────────────────────────────
-    // McpServerProcess.BuildWindowsCmdArguments
-    // ─────────────────────────────────────────────────────────────────────────
-
-    [Fact]
-    public void BuildWindowsCmdArguments_with_arguments_produces_correct_string()
-    {
-        var result = McpServerProcess.BuildWindowsCmdArguments("npx", "server --flag");
-        Assert.Equal("/c \"npx server --flag\"", result);
-    }
-
-    [Fact]
-    public void BuildWindowsCmdArguments_empty_arguments_omits_trailing_space()
-    {
-        var result = McpServerProcess.BuildWindowsCmdArguments("npx", "");
-        Assert.Equal("/c \"npx\"", result);
-    }
-
-    [Fact]
-    public void BuildWindowsCmdArguments_whitespace_arguments_treated_as_empty()
-    {
-        var result = McpServerProcess.BuildWindowsCmdArguments("uvx", "   ");
-        // string.IsNullOrWhiteSpace("   ") is true → inner = just launchCommand
-        Assert.Equal("/c \"uvx\"", result);
-    }
-
-    [Fact]
-    public void BuildWindowsCmdArguments_uvx_with_server_and_flags()
-    {
-        var result = McpServerProcess.BuildWindowsCmdArguments("uvx", "mcp-server-git --repository .");
-        Assert.Equal("/c \"uvx mcp-server-git --repository .\"", result);
-    }
-
-    [Fact]
-    public void BuildWindowsCmdArguments_starts_with_slash_c_space_quote()
-    {
-        var result = McpServerProcess.BuildWindowsCmdArguments("npm", "run mcp");
-        Assert.StartsWith("/c \"", result);
-        Assert.EndsWith("\"", result);
-    }
-
     // ─────────────────────────────────────────────────────────────────────────
     // SchTasksCommand.BuildCreateArguments
     // ─────────────────────────────────────────────────────────────────────────

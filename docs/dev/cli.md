@@ -470,6 +470,16 @@ A service manager starts the daemon with a short `PATH`. `McpServerProcess` adds
 the usual tool directories (`~/.local/bin`, Homebrew, `/usr/local/bin`;
 `%APPDATA%\npm` on Windows) for the server and also looks its command up there.
 
+When korat stops, it closes the stdin of each server and ends those that are still running after
+three seconds. The Windows task scheduler, the task manager and `korat service uninstall` end korat
+without a warning. So that no server is left, `korat up` and the service put themselves into a
+Windows job (`Util/WindowsJob.cs`), and Windows then ends everything in it. After an orderly stop they
+release what is left, for example a browser that a server has opened. They do not if the end of a
+server could not be confirmed, also on an earlier connection.
+
+On Windows, `korat service reinstall` and `uninstall` change nothing and exit with 1 when an MCP
+server of the service runs them. Stopping the service would end the command as well, before it is done.
+
 ---
 
 ## 5. `connect` — Encrypted Access for One App
@@ -565,6 +575,10 @@ Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
 ```
 
 The hub writes the list as one string (`McpServerDefinition.Arguments`): an argument that is empty or holds a space or a quote is put in quotes. The owner sees and approves that string, so `["my server"]` and `["my", "server"]` need separate approvals.
+
+The server receives exactly the approved list. On Windows, launchers such as `npx` are `.cmd`
+scripts that only `cmd.exe` can run, so korat quotes every argument for it: `&`, `|`, `^` and `%`
+arrive as they are. A line break cannot be passed to such a script, and the server does not start.
 
 ### Encrypted-only servers
 

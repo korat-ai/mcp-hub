@@ -17,6 +17,7 @@ internal sealed partial class SessionBridge
     // Keep the outcome when completed tasks leave the bounded set. Do not
     // retain exceptions containing local program details.
     private volatile bool _exitUnconfirmed;
+    private readonly Action? _reportUnconfirmedExit;
     private readonly Func<IReadOnlyList<LocalMcpServer>>? _readServers;
     private readonly Func<McpServerSpec, IMcpServerProcess>? _launch;
     private readonly TimeProvider _clock;
@@ -267,7 +268,7 @@ internal sealed partial class SessionBridge
                     stopped = true;
                 }
             }
-            catch { _exitUnconfirmed = true; }
+            catch { ExitUnconfirmed(); }
             if (stopped && member.RequestStopReceipt)
                 await TryReportMemberStoppedAsync(member);
             try { await callbacks; }

@@ -133,6 +133,21 @@ internal sealed class ScheduledTaskController : IServiceController
             Console.WriteLine("Service was not installed (neither scheduled task nor registry entry found).");
     }
 
+    public bool StoppingEndsThisCommand()
+    {
+        try
+        {
+            using var publisher = ProcessFile.Find();
+            using var current = Process.GetCurrentProcess();
+            return publisher is not null && publisher.Id != current.Id && WindowsJob.Ties(current, publisher);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Note: could not check whether the publisher runtime runs this command: {ex.Message}");
+            return false;
+        }
+    }
+
     // ── Status ────────────────────────────────────────────────────────────────
 
     public async Task<ServiceStatus> GetStatusAsync(CancellationToken ct = default)

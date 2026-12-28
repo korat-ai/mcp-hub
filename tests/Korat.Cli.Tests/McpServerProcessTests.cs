@@ -133,19 +133,8 @@ public class McpServerProcessTests
     }
 
     [Fact]
-    public async Task Spawning_a_bogus_command_fails_rather_than_hanging()
-    {
-        const string command = "this-command-does-not-exist-korat-test";
-        if (!OperatingSystem.IsWindows())
-        {
-            Assert.ThrowsAny<Exception>(() => new McpServerProcess(command, string.Empty));
-            return;
-        }
-
-        // A bare name goes through cmd.exe there. It starts, finds nothing and ends without output.
-        await using var process = new McpServerProcess(command, string.Empty);
-        Assert.False(await process.StdoutChunks.WaitToReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
-    }
+    public void Spawning_a_bogus_command_fails_rather_than_hanging() =>
+        Assert.ThrowsAny<Exception>(() => new McpServerProcess("this-command-does-not-exist-korat-test", string.Empty));
 
     [Fact]
     public void Empty_launch_command_throws_ArgumentException()

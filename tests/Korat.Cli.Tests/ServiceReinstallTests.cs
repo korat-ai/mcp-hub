@@ -20,6 +20,9 @@ public class ServiceReinstallTests
         public List<string> Calls { get; } = [];
         public bool ThrowOnUninstall { get; init; }
         public bool ThrowOnInstall { get; init; }
+        public bool RunsThisCommand { get; init; }
+
+        public bool StoppingEndsThisCommand() => RunsThisCommand;
 
         public Task InstallAsync(CancellationToken ct = default)
         {
@@ -73,6 +76,24 @@ public class ServiceReinstallTests
 
         Assert.Equal(1, Environment.ExitCode);
         // Clean up so other tests are not affected.
+        Environment.ExitCode = 0;
+    }
+
+    [Theory]
+    [InlineData("reinstall")]
+    [InlineData("uninstall")]
+    public async Task A_command_that_the_service_itself_runs_changes_nothing(string command)
+    {
+        // Stopping the service would end the command halfway, with the autostart already removed.
+        var ctrl = new StubController { RunsThisCommand = true };
+        Environment.ExitCode = 0;
+
+        await (command == "reinstall"
+            ? ServiceCommand.ReinstallWithControllerAsync(ctrl)
+            : ServiceCommand.UninstallWithControllerAsync(ctrl));
+
+        Assert.Empty(ctrl.Calls);
+        Assert.Equal(1, Environment.ExitCode);
         Environment.ExitCode = 0;
     }
 
