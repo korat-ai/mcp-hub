@@ -598,7 +598,10 @@ public sealed class NodeGatewayService(
         if (outcome == RenewalOutcome.Refused) return false;
         await responseStream.WriteAsync(new GatewayToNodeMessage
         {
-            SignInRenewed = new SignInRenewed { Accepted = outcome == RenewalOutcome.Accepted }
+            SignInRenewed = new SignInRenewed
+            {
+                Accepted = outcome == RenewalOutcome.Accepted, RequestId = renewal.RequestId,
+            }
         }, ct);
         return true;
     }

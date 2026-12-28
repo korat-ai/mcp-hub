@@ -180,14 +180,16 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
         return call;
     }
 
-    private static Task SendAsync(Call call, string token) =>
-        call.RequestStream.WriteAsync(new() { RenewSignIn = new() { AccessToken = token } });
+    private static Task SendAsync(Call call, string token, string request = "") =>
+        call.RequestStream.WriteAsync(new() { RenewSignIn = new() { AccessToken = token, RequestId = request } });
 
     private static async Task<bool> RenewAsync(Call call, string token)
     {
-        await SendAsync(call, token);
+        var request = Guid.NewGuid().ToString("N");
+        await SendAsync(call, token, request);
         var answer = await NextAsync(call);
         Assert.Equal(Payload.SignInRenewed, answer.PayloadCase);
+        Assert.Equal(request, answer.SignInRenewed.RequestId);
         return answer.SignInRenewed.Accepted;
     }
 

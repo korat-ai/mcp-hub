@@ -48,7 +48,7 @@ internal static class SignInRenewal
                 else
                     failure = "the hub could not verify the new token";
             }
-            catch (GatewayDisconnectedException)
+            catch (Exception) when (connection.Disconnected.IsCancellationRequested && !ct.IsCancellationRequested)
             {
                 return; // the heartbeat sees it as well, and the runtime reconnects
             }

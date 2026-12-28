@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Threading.Channels;
 using Korat.Cli.Auth;
 using Korat.Cli.Gateway;
 using Korat.Relay.V1;
@@ -89,6 +90,62 @@ public sealed class SignInRenewalTests : IDisposable
         Assert.Equal((3, 3), (asked, renewals));
     }
 
+    [Fact]
+    public async Task Without_an_answer_it_tries_again_and_a_late_one_does_not_count()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        var asked = new ConcurrentQueue<RenewSignIn>();
+        AcceptRenewals(hub);
+        var accept = hub.Answer;
+        hub.Answer = message =>
+        {
+            if (message.PayloadCase != Kind.RenewSignIn) return accept(message);
+            asked.Enqueue(message.RenewSignIn);
+            return asked.Count switch
+            {
+                1 => [], // too late for the runtime
+                2 => [Answered(asked.First(), true), Answered(message.RenewSignIn, false)],
+                _ => [Answered(message.RenewSignIn, true)],
+            };
+        };
+        var old = Expiring(hub);
+        var store = new CredentialStore(_directory, (_, _) => Task.FromResult<CliCredentials?>(
+            old with { AccessToken = "new", ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) }));
+        await store.SaveAsync(old);
+        await using var connection = await NodeGatewayConnection.ConnectAsync(hub.Identity(), "node", default, old,
+            timeouts: GatewayTimeouts.Default with { Heartbeat = TimeSpan.FromSeconds(1) });
+        var reports = Channel.CreateUnbounded<string>();
+        using var stop = new CancellationTokenSource();
+
+        var renewal = SignInRenewal.RunAsync(connection, store, old, text => reports.Writer.TryWrite(text), stop.Token, Soon);
+
+        Assert.Contains("did not answer", await reports.Reader.ReadAsync().AsTask().WaitAsync(FakeHub.Deadline));
+        await connection.SendHeartbeatAsync(); // the connection itself is fine
+        Assert.Equal("The sign-in is renewed.", await reports.Reader.ReadAsync().AsTask().WaitAsync(FakeHub.Deadline));
+        await Task.Delay(200);
+        Assert.Equal(["new", "new", "new"], asked.Select(renew => renew.AccessToken));
+        Assert.Equal(3, asked.Select(renew => renew.RequestId).Distinct().Count());
+        await connection.SendHeartbeatAsync();
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => renewal);
+    }
+
+    [Fact]
+    public async Task With_the_connection_it_ends_without_a_report()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        AcceptRenewals(hub);
+        var old = Expiring(hub);
+        var store = new CredentialStore(_directory, (_, _) => Task.FromResult<CliCredentials?>(
+            old with { AccessToken = "new", ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) }));
+        await store.SaveAsync(old);
+        await using var connection = await NodeGatewayConnection.ConnectAsync(hub.Identity(), "node", default, old);
+        (await hub.NextConnectionAsync()).Drop();
+        await Task.Delay(Timeout.Infinite, connection.Disconnected).ContinueWith(_ => { }).WaitAsync(FakeHub.Deadline);
+
+        await SignInRenewal.RunAsync(connection, store, old, Assert.Fail, default, Soon).WaitAsync(FakeHub.Deadline);
+    }
+
     [Theory]
     [InlineData("an older hub")]
     [InlineData("a token of the hub itself")]
@@ -136,9 +193,12 @@ public sealed class SignInRenewalTests : IDisposable
         hub.Answer = message => message.PayloadCase switch
         {
             Kind.Hello => [new() { Hello = new() { GatewayId = "gateway", ConnectionId = "connection", AcceptsSignInRenewal = true } }],
-            Kind.RenewSignIn => [new() { SignInRenewed = new() { Accepted = accept?.Invoke(message.RenewSignIn.AccessToken) ?? true } }],
+            Kind.RenewSignIn => [Answered(message.RenewSignIn, accept?.Invoke(message.RenewSignIn.AccessToken) ?? true)],
             _ => null,
         };
+
+    private static GatewayToNodeMessage Answered(RenewSignIn renewal, bool accepted) =>
+        new() { SignInRenewed = new() { Accepted = accepted, RequestId = renewal.RequestId } };
 
     private static CliCredentials Expiring(FakeHub hub) =>
         new("access-0", "openid", DateTimeOffset.UtcNow, hub.CloudUrl, "refresh-0", hub.CloudUrl + "/");

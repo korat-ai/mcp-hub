@@ -185,12 +185,15 @@ message GatewayHello {
 // person: a token of somebody else ends the stream. Never log this message.
 message RenewSignIn {
   string access_token = 1;
+  // Comes back with the answer, so that a late one does not count for the next token.
+  string request_id = 2;
 }
 
 // Not accepted means that the hub could not verify the token. Nothing changes, and the runtime may
 // try again.
 message SignInRenewed {
   bool accepted = 1;
+  string request_id = 2;
 }
 
 message Heartbeat {

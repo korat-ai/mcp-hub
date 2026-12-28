@@ -280,21 +280,33 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
 
     /// <summary>
     /// Hands the gateway a new token of the sign-in provider for this stream. False when the gateway
-    /// could not verify it. Fails like <see cref="SendHeartbeatAsync"/> when the stream is dead.
+    /// could not verify it. Fails like <see cref="SendHeartbeatAsync"/>. When only the answer is
+    /// missing, <see cref="Disconnected"/> is not cancelled, and the caller may ask again.
     /// </summary>
-    public async Task<bool> RenewSignInAsync(string accessToken, CancellationToken cancellationToken = default) =>
-        (await AskAsync(new NodeToGatewayMessage { RenewSignIn = new RenewSignIn { AccessToken = accessToken } },
-            _renewals, "sign-in renewal", cancellationToken)).SignInRenewed.Accepted;
+    public async Task<bool> RenewSignInAsync(string accessToken, CancellationToken cancellationToken = default)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var answer = await AskAsync(
+            new NodeToGatewayMessage { RenewSignIn = new RenewSignIn { AccessToken = accessToken, RequestId = id } },
+            _renewals, "sign-in renewal", cancellationToken, message => message.SignInRenewed.RequestId == id);
+        return answer.SignInRenewed.Accepted;
+    }
 
+    /// <param name="answersThis">Skips what came too late for an earlier question.</param>
     private async Task<GatewayToNodeMessage> AskAsync(NodeToGatewayMessage question,
-        Channel<GatewayToNodeMessage> answers, string name, CancellationToken cancellationToken)
+        Channel<GatewayToNodeMessage> answers, string name, CancellationToken cancellationToken,
+        Func<GatewayToNodeMessage, bool>? answersThis = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_timeouts.Heartbeat);
         try
         {
             await WriteAsync(question, deadline.Token);
-            return await answers.Reader.ReadAsync(deadline.Token);
+            while (true)
+            {
+                var answer = await answers.Reader.ReadAsync(deadline.Token);
+                if (answersThis?.Invoke(answer) ?? true) return answer;
+            }
         }
         catch (ChannelClosedException ex)
         {

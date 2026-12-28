@@ -21,12 +21,13 @@ message shapes; this document covers semantics the proto comments cannot express
   same token.
 - A token of the sign-in provider (§5) expires long before the stream that it opened. When
   `GatewayHello.accepts_sign_in_renewal` is true, get a new token shortly before that and send
-  `RenewSignIn { access_token }` on the open stream. The cloud answers
-  `SignInRenewed { accepted }`:
+  `RenewSignIn { access_token, request_id }` on the open stream, with a new `request_id` each time.
+  The cloud answers `SignInRenewed { accepted, request_id }`:
   - `true`: the stream goes on with the new token.
   - `false`: the cloud could not verify the token. Nothing has changed; try again later.
   - A valid token that is not for the active account that opened the stream ends the stream with
     `Unauthenticated`.
+  - Without an answer, try again with a new `request_id`. Ignore an answer to an earlier one.
 - A node that does this lists `renew-sign-in` in `NodeHello.capabilities`. Without
   `accepts_sign_in_renewal` do not send `RenewSignIn`: an older cloud does not answer it, and other
   tokens are not renewed this way.
