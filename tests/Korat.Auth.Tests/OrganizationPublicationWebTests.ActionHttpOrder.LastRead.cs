@@ -10,6 +10,76 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Theory]
+    [InlineData(false, "worker")]
+    [InlineData(true, "worker")]
+    [InlineData(false, "withdraw")]
+    [InlineData(true, "withdraw")]
+    [InlineData(false, "close")]
+    [InlineData(true, "close")]
+    [InlineData(false, "invalidate")]
+    [InlineData(true, "invalidate")]
+    [InlineData(false, "late-withdraw")]
+    [InlineData(true, "late-withdraw")]
+    [InlineData(false, "late-close")]
+    [InlineData(true, "late-close")]
+    [InlineData(false, "late-invalidate")]
+    [InlineData(true, "late-invalidate")]
+    public Task RegisteredActionHttpRejectsStaleWitnessBeforeWrite(bool telemetry, string change) =>
+        WithActionHttpEntryAsync(telemetry, async entry =>
+        {
+            var source = entry.Source;
+            var ct = entry.Token;
+            var captured = NewStopSignal();
+            var resume = NewStopSignal();
+            Task Hold()
+            {
+                captured.TrySetResult();
+                return resume.Task.WaitAsync(ct);
+            }
+            if (change.StartsWith("late-", StringComparison.Ordinal)) entry.AfterWorker = Hold;
+            else entry.AfterWitness = Hold;
+            var read = entry.SendAsync();
+            Func<Task>? deliver = null;
+            try
+            {
+                MemberActionResult result;
+                try
+                {
+                    Assert.Same(captured.Task, await Task.WhenAny(captured.Task, read).WaitAsync(ct));
+                    result = await AssertOneActionSourceAsync(entry);
+                    Assert.Equal("pending", (await ReadHttpOutputAsync(entry, result))?.State);
+                    Assert.Empty(entry.Output.Offered);
+                    switch (change)
+                    {
+                        case "worker":
+                            // Source has advanced but the installed list has not seen its notification yet.
+                            var live = source.Live;
+                            deliver = await source.HoldNotificationAsync();
+                            Assert.Equal(result.Source.Dispatch.Evidence.Worker, live.ReadLocal(source.Card.Reads.Key)?.Stamp);
+                            Assert.Null(await live.ReadWorker(ct));
+                            break;
+                        case "late-withdraw":
+                        case "withdraw": await entry.Member.Opening.Withdraw().WaitAsync(ct); break;
+                        case "late-close":
+                        case "close": await source.CloseForIdleAsync(); break;
+                        case "late-invalidate":
+                        case "invalidate": await source.NotifyAsync(); break;
+                    }
+                }
+                finally { resume.TrySetResult(); }
+
+                Assert.Equal((404, 0, 0), (await read.WaitAsync(ct)).Summary);
+                Assert.Empty(entry.Output.Offered);
+                Assert.Empty(entry.Output.Returned);
+                Assert.Single(entry.Dispatches);
+                Assert.Equal("skipped", (await ReadHttpOutputAsync(entry, result))?.State);
+                Assert.Single((await entry.WritesAsync()).Where(w => w.ConfirmedAt is null));
+                await entry.AssertPeerAsync();
+            }
+            finally { if (deliver is not null) await deliver(); }
+        });
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public Task RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding(bool telemetry) =>

@@ -58,16 +58,19 @@ internal sealed class MemberActionHttpAdmission(IServiceScopeFactory scopes, Mem
         {
             if (start.Ticket.Key is not { } key || !start.Current() ||
                 !await bound(token).WaitAsync(token)) return false;
-            // An account binding survives backend replacement and catalog changes.
-            // Recheck the original durable selection after the binding wait,
-            // then check the installed witness after all database waits.
+            // The retained listing can lag behind the worker. Never accept a delayed
+            // witness alone, or use a replacement session with the same account.
+            var expected = start.Dispatch.Evidence.Worker;
+            if (await grain.ReadMemberToolWitnessAsync(key, token).WaitAsync(token) != expected ||
+                await grain.ReadMemberActionWorkerAsync(key, token).WaitAsync(token) != expected) return false;
+            // Withdrawal and session closure can commit while the replies are in flight.
+            // Check the original decision and receiver after both remote waits.
             await using (var scope = scopes.CreateAsyncScope())
             {
                 var store = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
                 if (!await store.ActionStartCurrentAsync(start, true, token)) return false;
             }
-            var stamp = await grain.ReadMemberToolWitnessAsync(key, token).WaitAsync(token);
-            return stamp == start.Dispatch.Evidence.Worker && !token.IsCancellationRequested;
+            return !token.IsCancellationRequested;
         }
         catch (Exception) { return false; }
     }

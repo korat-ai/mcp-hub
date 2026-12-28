@@ -166,6 +166,10 @@ PRODUCT_CASES = {
               "RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding",
               "RegisteredActionHttpCancellationAtDispatchNeverBecomesAServerError",
           ) for telemetry in (False, True)),
+        *(("RegisteredActionHttpRejectsStaleWitnessBeforeWrite",
+           f'telemetry: {telemetry}, change: "{change}"')
+          for telemetry in (False, True)
+          for change in ("worker", "withdraw", "close", "invalidate", "late-withdraw", "late-close", "late-invalidate")),
         *(("RegisteredActionHttpRejectsAChangedDecisionBeforeReservation",
            f'telemetry: {telemetry}, change: "{change}"')
           for telemetry in (False, True)

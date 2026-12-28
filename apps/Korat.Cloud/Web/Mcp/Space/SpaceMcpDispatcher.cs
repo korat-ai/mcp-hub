@@ -469,13 +469,12 @@ public sealed class SpaceMcpDispatcher(
             throw;
         }
 
+        if (track)
+            telemetry.Record(principal, result.Reason, started, result.ServerId, result.ToolId);
         var confirmed = receipt is not null && await ConfirmMemberResponseAsync(receipt);
         if (track)
-        {
-            telemetry.Record(principal, result.Reason, started, result.ServerId, result.ToolId);
             telemetry.RecordMemberResponse(confirmed ? MemberToolResponseOutcome.WriteReturnedConfirmed
                 : MemberToolResponseOutcome.WriteReturnedConfirmationUnknown, result.Reason);
-        }
 
         ValueTask Begin(ReadOnlyMemory<byte> body)
         {

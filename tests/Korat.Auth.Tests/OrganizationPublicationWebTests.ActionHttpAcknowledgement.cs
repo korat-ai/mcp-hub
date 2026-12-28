@@ -1,9 +1,12 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Diagnostics.Metrics;
 using System.Text.Json.Nodes;
 using Korat.Cloud.Mcp.Space;
+using Korat.Cloud.Observability;
 using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -71,12 +74,34 @@ public sealed partial class OrganizationPublicationWebTests
         var entered = NewStopSignal();
         var release = NewStopSignal();
         var expired = NewStopSignal();
+        var requestFinished = NewStopSignal();
+        var capture = new AsyncLocal<bool>();
         return WithActionHttpEntryAsync(telemetry, async entry =>
         {
             var baseline = Assert.Single(await entry.WritesAsync());
+            var measurements = new ConcurrentQueue<(string Instrument, double Value, KeyValuePair<string, object?>[] Tags)>();
+            var beforeConfirmation = measurements.ToArray();
+            using var listener = new MeterListener
+            {
+                InstrumentPublished = (instrument, observer) =>
+                {
+                    if (instrument.Meter.Name == SpaceMcpTelemetry.SourceName)
+                        observer.EnableMeasurementEvents(instrument);
+                },
+            };
+            listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+            {
+                if (capture.Value) measurements.Enqueue((instrument.Name, value, tags.ToArray()));
+            });
+            listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+            {
+                if (capture.Value) measurements.Enqueue((instrument.Name, value, tags.ToArray()));
+            });
+            listener.Start();
             fault.Arm(entry);
             fault.Interrupt = async (_, _, token) =>
             {
+                beforeConfirmation = measurements.ToArray();
                 entered.TrySetResult();
                 try { await release.Task.WaitAsync(token); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -90,6 +115,8 @@ public sealed partial class OrganizationPublicationWebTests
             try
             {
                 await entered.Task.WaitAsync(entry.Token);
+                Assert.Equal(telemetry ? new[] { SpaceMcpTelemetry.CallsName, SpaceMcpTelemetry.DurationName } : [],
+                    beforeConfirmation.Select(item => item.Instrument));
                 // A writer return precedes this interceptor. Its acknowledgement
                 // is independently unresolved while another provider reads the row.
                 var selected = Assert.Single(entry.Selected);
@@ -120,14 +147,49 @@ public sealed partial class OrganizationPublicationWebTests
             finally { release.TrySetResult(); }
 
             var reply = await pending.WaitAsync(entry.Token);
+            await requestFinished.Task.WaitAsync(entry.Token);
             fault.Disarm();
+            var recorded = measurements.ToArray();
+            Assert.Equal(telemetry
+                ? new[] { SpaceMcpTelemetry.CallsName, SpaceMcpTelemetry.DurationName, SpaceMcpTelemetry.MemberResponsesName }
+                : [], recorded.Select(item => item.Instrument));
+            if (telemetry)
+            {
+                Assert.Equal(1, recorded[0].Value);
+                Assert.True(recorded[1].Value >= 0);
+                Assert.Equal(new KeyValuePair<string, object?>(SpaceMcpTelemetry.OutcomeKey, "succeeded"),
+                    Assert.Single(recorded[0].Tags));
+                Assert.Equal(recorded[0].Tags, recorded[1].Tags);
+                Assert.Equal(1, recorded[2].Value);
+                Assert.Equal(new KeyValuePair<string, object?>[]
+                {
+                    new(SpaceMcpTelemetry.DispatchReasonKey, "completed"),
+                    new(SpaceMcpTelemetry.ResponseKey, timeOut ? "write_returned_confirmation_unknown" : "write_returned_confirmed"),
+                }, recorded[2].Tags.OrderBy(tag => tag.Key, StringComparer.Ordinal));
+            }
             var observation = await AssertHttpConfirmationHistoryAsync(entry, baseline, reply, !timeOut, "returned");
             Assert.Equal(Assert.IsType<MemberResponseWrite>(held).AttemptId, observation.Write.AttemptId);
             Assert.Single(fault.Attempts);
             Assert.Equal(timeOut ? Array.Empty<int>() : new[] { 1 }, fault.UpdatedRows.ToArray());
             Assert.Equal(timeOut, expired.Task.IsCompleted);
             await AssertRecoveryRetainsHttpConfirmationAsync(entry, observation, !timeOut);
-        }, readerObserver: fault);
+        }, readerObserver: fault, beforeReaderEntry: app => app.Use(async (context, next) =>
+        {
+            // Metrics have no request identity tags. Capture only the marked HTTP
+            // request's execution context, excluding the peer and concurrent tests.
+            if (context.Request.Headers[ActionHttpOutputProbe.Header] != "true")
+            {
+                await next(context);
+                return;
+            }
+            capture.Value = true;
+            try { await next(context); }
+            finally
+            {
+                capture.Value = false;
+                requestFinished.TrySetResult();
+            }
+        }));
     }
 
     [Theory]

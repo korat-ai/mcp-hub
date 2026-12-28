@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
 using Korat.Cloud.Web.Mcp.Space;
+using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -132,6 +133,8 @@ public sealed partial class OrganizationPublicationWebTests
         internal ConcurrentQueue<SpaceMcpToolCallResult> Ordinary { get; } = new();
         internal Func<MemberToolDispatch, Task>? AfterDispatch { get; set; }
         internal Func<Task>? BeforeBinding { get; set; }
+        internal Func<Task>? AfterWitness { get; set; }
+        internal Func<Task>? AfterWorker { get; set; }
         internal Action? BeforeCall { get; set; }
 
         internal ActionHttpOutputProbe Output => output;
@@ -156,8 +159,11 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 case nameof(ISpaceMcpAggregatorGrain.GetBindingAsync):
                     return ReadBindingAsync();
+                case nameof(ISpaceMcpAggregatorGrain.ReadMemberActionWorkerAsync):
+                    return ReadActionWorkerAsync(Assert.IsType<MemberToolWitnessKey>(args![0]),
+                        Assert.IsType<CancellationToken>(args[1]));
                 case nameof(ISpaceMcpAggregatorGrain.ReadMemberToolWitnessAsync):
-                    return source.Grain.ReadMemberToolWitnessAsync(Assert.IsType<MemberToolWitnessKey>(args![0]),
+                    return ReadWitnessAsync(Assert.IsType<MemberToolWitnessKey>(args![0]),
                         Assert.IsType<CancellationToken>(args[1]));
                 case nameof(ISpaceMcpAggregatorGrain.TerminateMemberAsync):
                     return source.Grain.TerminateMemberAsync(Assert.IsType<MemberServicePin>(args![0]));
@@ -174,6 +180,20 @@ public sealed partial class OrganizationPublicationWebTests
                     throw new InvalidOperationException(method.Name);
             }
         });
+
+        private async Task<MemberToolWorkerStamp?> ReadActionWorkerAsync(MemberToolWitnessKey key, CancellationToken token)
+        {
+            var stamp = await source.Grain.ReadMemberActionWorkerAsync(key, token);
+            if (stamp is not null && AfterWorker is { } hold) await hold();
+            return stamp;
+        }
+
+        private async Task<MemberToolWorkerStamp?> ReadWitnessAsync(MemberToolWitnessKey key, CancellationToken token)
+        {
+            var stamp = await source.Grain.ReadMemberToolWitnessAsync(key, token);
+            if (stamp is not null && AfterWitness is { } hold) await hold();
+            return stamp;
+        }
 
         private async Task<SpaceMcpBinding?> ReadBindingAsync()
         {

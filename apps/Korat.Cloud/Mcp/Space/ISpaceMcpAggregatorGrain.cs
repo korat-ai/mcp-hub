@@ -155,6 +155,12 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
     /// </summary>
     Task<SpaceMcpBinding?> GetBindingAsync();
 
+    /// <summary>Check the current worker of this exact installed employee listing.
+    /// Never opens a session or refreshes the listing.</summary>
+    [global::Orleans.Concurrency.AlwaysInterleave]
+    Task<MemberToolWorkerStamp?> ReadMemberActionWorkerAsync(MemberToolWitnessKey key,
+        CancellationToken cancellationToken);
+
     /// <summary>Read only the witness retained for the exact published employee listing.</summary>
     [global::Orleans.Concurrency.AlwaysInterleave]
     Task<MemberToolWorkerStamp?> ReadMemberToolWitnessAsync(MemberToolWitnessKey key,

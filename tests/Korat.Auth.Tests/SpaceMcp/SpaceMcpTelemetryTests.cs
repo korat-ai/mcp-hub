@@ -1477,6 +1477,8 @@ public sealed class SpaceMcpTelemetryTests
         public Action? OnBinding { get; set; }
         public Task<MemberToolWorkerStamp?> ReadMemberToolWitnessAsync(MemberToolWitnessKey key,
             CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<MemberToolWorkerStamp?> ReadMemberActionWorkerAsync(MemberToolWitnessKey key,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<SpaceMcpBinding?> GetBindingAsync()
         {
