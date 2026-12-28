@@ -227,3 +227,72 @@ it('identifies the selected same-named client even when the other client is filt
   expect(chip).toHaveTextContent('Alice (a-2)');
   expect(screen.queryByText('Notes')).toBeNull();
 });
+
+it.each(['replacement Space', 'replacement viewer'] as const)('requires a fresh grant list before selecting again in a %s', async (change) => {
+  setLanguage('en');
+  const listReply = deferred();
+  const profileReply = deferred();
+  let workspace = space({ viewerId: 'test-owner' });
+  const original = { ...grant('g1', 'Old notes'), mcpServerId: 'server-reused', agentName: 'Old client' };
+  const replacement = { ...original, agentName: 'New client', serverName: 'New notes' };
+  let switched = false;
+  let replacementReads = 0;
+  const writes: string[] = [];
+  server.use(
+    http.get('/api/space', () => HttpResponse.json(workspace)),
+    http.get('/api/grants', async () => {
+      if (!switched) return HttpResponse.json([original]);
+      replacementReads += 1;
+      await listReply.pending;
+      return HttpResponse.json([replacement]);
+    }),
+    http.post('/api/grants/:id/revoke', ({ params }) => {
+      writes.push(String(params.id));
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  const { user, client } = renderApp('/app/grants');
+  try {
+    await user.click(await screen.findByRole('button', { name: /^Revoke access for Old client/ }));
+    const oldDialog = await screen.findByRole('dialog', { name: /Old client/ });
+    const oldConfirm = within(oldDialog).getByRole('button', { name: 'Revoke' });
+    switched = true;
+    if (change === 'replacement Space') {
+      workspace = { ...workspace, id: { value: 'replacement-space' } };
+    } else {
+      workspace = { ...workspace, viewerId: 'replacement-owner' };
+      server.use(http.get('/api/auth/me', async () => {
+        await profileReply.pending;
+        return HttpResponse.json({
+          userId: 'replacement-owner', displayName: 'Replacement owner', email: 'replacement@example.test',
+          providers: [], pendingEmailChange: null,
+        });
+      }));
+    }
+    await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+    await waitFor(() => expect(replacementReads).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(client.getQueryData(queryKeys.grants.all)).toBeUndefined();
+    expect(screen.queryByRole('button', { name: /^Revoke access for Old client/ })).toBeNull();
+    expect(screen.queryByText('Old notes')).toBeNull();
+    fireEvent.click(oldConfirm);
+    expect(writes).toEqual([]);
+
+    profileReply.release();
+    await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('idle'));
+    expect(screen.queryByRole('button', { name: /^Revoke access for Old client/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Revoke access for New client/ })).toBeNull();
+    listReply.release();
+    await user.click(await screen.findByRole('button', { name: /^Revoke access for New client/ }));
+    const currentDialog = await screen.findByRole('dialog', { name: /New client.*New notes/ });
+    expect(within(currentDialog).getByText('g1')).toBeVisible();
+    expect(currentDialog).not.toHaveTextContent('Old client');
+    expect(currentDialog).not.toHaveTextContent('Old notes');
+    expect(writes).toEqual([]);
+    await user.click(within(currentDialog).getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => expect(writes).toEqual(['g1']));
+  } finally {
+    listReply.release();
+    profileReply.release();
+  }
+});

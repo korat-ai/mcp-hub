@@ -66,12 +66,12 @@ function sameGrantIdentity(current: GrantDto, grant: GrantDto) {
     && current.serverName === grant.serverName && current.approvedAt === grant.approvedAt;
 }
 
-type UnfinishedRevokes = Record<string, { grant: GrantDto; problem: string }>;
+type UnfinishedRevokes = Record<string, { grant: GrantDto; problem: string; scope: string }>;
 
-function unfinishedFor(unfinished: UnfinishedRevokes, grant: GrantDto) {
+function unfinishedFor(unfinished: UnfinishedRevokes, grant: GrantDto, scope: string | undefined) {
   const id = getIdValue(grant.id);
   const entry = Object.hasOwn(unfinished, id) ? unfinished[id] : undefined;
-  return entry && sameGrantIdentity(grant, entry.grant) ? entry.problem : undefined;
+  return entry && entry.scope === scope && sameGrantIdentity(grant, entry.grant) ? entry.problem : undefined;
 }
 
 function isCurrentSelection(
@@ -83,7 +83,7 @@ function isCurrentSelection(
   const matches = grants.filter(item => getIdValue(item.id) === getIdValue(grant.id));
   const [current] = matches;
   if (matches.length !== 1 || !sameGrantIdentity(current, grant)) return false;
-  const retryable = unfinishedFor(unfinished, current) !== undefined;
+  const retryable = unfinishedFor(unfinished, current, target.scope) !== undefined;
   if (current.status === 'Active') return current.revokedAt === grant.revokedAt;
   // A read can observe our own revoke before its POST settles. Keep this exact
   // selection until the response tells us whether all sessions were closed.
@@ -121,6 +121,9 @@ function GrantsPage() {
   const me = useMe();
   const space = useSpace();
   const scope = workspaceScope(me.data, space.data);
+  // A legacy account profile is optional. Its recovery must not remount the table;
+  // selections and unfinished writes still carry their own reviewed viewer scope.
+  const tableKey = space.data && JSON.stringify([space.data.viewerId ?? null, getIdValue(space.data.id)]);
   const workspaceReady = !!scope && space.isSuccess && !space.isPaused;
   const [ownerInboxRefresh, setOwnerInboxRefresh] = useState<OwnerInboxRefresh>();
   const client = useQueryClient();
@@ -145,7 +148,7 @@ function GrantsPage() {
           decisionAccountId={decisionPending(decision) ? accountId : undefined} />
       </ServiceRequestsSection>
       {me.data?.employeeGrantReviewEnabled === true && <h3 className="text-lg font-semibold tracking-tight">{t.personalPermissions}</h3>}
-      <GrantsTable key={scope} grants={grants} space={space} scope={scope}
+      <GrantsTable key={tableKey} grants={grants} space={space} scope={scope}
         workspaceReady={workspaceReady} />
     </AccessSection>
   );
@@ -225,7 +228,7 @@ function GrantsTable({ grants, space, scope, workspaceReady }: {
       : '';
 
   const details = target && grantDetails(target.grant);
-  const targetProblem = target ? unfinishedFor(unfinished, target.grant) : undefined;
+  const targetProblem = target ? unfinishedFor(unfinished, target.grant, target.scope) : undefined;
   const targetAgentLabel = details && clientLabel(details.agentId, details.agentName);
 
   function reviewedWorkspace() {
@@ -256,11 +259,14 @@ function GrantsTable({ grants, space, scope, workspaceReady }: {
       {
         onSuccess: () => {
           setTarget(current => current === target ? null : current);
-          setUnfinished(all => Object.fromEntries(Object.entries(all).filter(([id]) => id !== details.grantId)));
+          setUnfinished(all => all[details.grantId]?.scope === target.scope
+            ? Object.fromEntries(Object.entries(all).filter(([id]) => id !== details.grantId)) : all);
         },
         onError: error => {
           const problem = unfinishedRevoke(error);
-          if (problem !== undefined) setUnfinished(all => ({ ...all, [details.grantId]: { grant: target.grant, problem } }));
+          if (problem !== undefined && reviewedWorkspace() === target.scope) {
+            setUnfinished(all => ({ ...all, [details.grantId]: { grant: target.grant, problem, scope: target.scope } }));
+          }
         },
         onSettled: () => { writeInFlight.current = false; setSubmitted(null); },
       },
@@ -316,8 +322,8 @@ function GrantsTable({ grants, space, scope, workspaceReady }: {
           </TableHeader>
           <TableBody role="rowgroup">
             {rows.map(({ grant, grantId, agentId, serverId, agentName, serverName, labels, pair }, index) => {
-              const retryable = unfinishedFor(unfinished, grant) !== undefined;
-              const revoking = revoke.isPending && submitted !== null && sameGrantIdentity(grant, submitted.grant);
+              const retryable = unfinishedFor(unfinished, grant, scope) !== undefined;
+              const revoking = revoke.isPending && submitted !== null && submitted.scope === scope && sameGrantIdentity(grant, submitted.grant);
               const active = grant.status === 'Active' || retryable || revoking;
               const duplicateId = idCounts.get(grantId) !== 1;
               const showIds = (labelCounts.get(labels) ?? 0) > 1;

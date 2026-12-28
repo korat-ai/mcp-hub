@@ -1,8 +1,8 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, getIdValue } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import { POLL_INTERVAL_MS, POLL_STALE_TIME_MS } from '@/lib/polling';
-import type { SpaceDto } from '@/types/api';
+import type { MeDto, SpaceDto } from '@/types/api';
 
 /** Reset viewer-derived lists when the active workspace is rechecked. Keep in-flight decisions separate. */
 export function resetViewerLists(client: QueryClient) {
@@ -19,12 +19,19 @@ export const spaceQueryOptions = () =>
     queryFn: async ({ client, signal }) => {
       const space = await api.space.get();
       const previous = client.getQueryData<SpaceDto>(queryKeys.space.all);
-      if (!signal.aborted && space.viewerId === undefined && previous && previous.id.value !== space.id.value) {
-        // A legacy poll cannot identify the viewer of a different personal Space.
-        // Cancel even a first read with no cached profile. Its late response
-        // must not supply the viewer of this replacement Space.
-        void client.resetQueries({ queryKey: queryKeys.auth.me(), exact: true });
-        resetViewerLists(client);
+      if (!signal.aborted && previous) {
+        const changedSpace = getIdValue(previous.id) !== getIdValue(space.id);
+        const previousViewer = previous.viewerId ?? client.getQueryData<MeDto>(queryKeys.auth.me())?.userId;
+        const changedViewer = previousViewer !== undefined && space.viewerId !== undefined && previousViewer !== space.viewerId;
+        // Remove the previous workspace's unscoped lists before the replacement
+        // Space is published. A matching viewer does not make another Space's lists current.
+        if (changedSpace || changedViewer) resetViewerLists(client);
+        if (changedSpace && space.viewerId === undefined) {
+          // A legacy poll cannot identify the viewer of a different personal Space.
+          // Cancel even a first read with no cached profile. Its late response
+          // must not supply the viewer of this replacement Space.
+          void client.resetQueries({ queryKey: queryKeys.auth.me(), exact: true });
+        }
       }
       return space;
     },

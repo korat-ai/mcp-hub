@@ -210,6 +210,7 @@ async function checkVersionDialog(page, field, requests, locale) {
   assert.ok(!requests.includes('/api/version'), 'An unopened dialog needs no server metadata');
   await field.fill('Guía Delta');
   const trigger = page.locator('.takt-header-version button');
+  const triggerNode = await trigger.elementHandle();
   await trigger.press('Enter');
   const dialog = page.getByRole('dialog');
   await dialog.getByText('test-node', { exact: true }).waitFor({ state: 'visible' });
@@ -239,7 +240,9 @@ async function checkVersionDialog(page, field, requests, locale) {
   }), 'Close stays in view at the end of the details');
   await close.press('Escape');
   await dialog.waitFor({ state: 'detached' });
-  assert.ok(await trigger.evaluate(node => document.activeElement === node));
+  // Radix restores focus asynchronously after the focus scope unmounts.
+  await page.waitForFunction(node => document.activeElement === node, triggerNode, { timeout: 6000 });
+  await triggerNode.dispose();
   assert.equal(await field.inputValue(), 'Guía Delta');
 }
 
