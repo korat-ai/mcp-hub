@@ -1,4 +1,11 @@
 using System.Globalization;
+using System.Text.Json;
+
+if (args is ["print-arguments", .. var arguments])
+{
+    Console.WriteLine(JsonSerializer.Serialize(arguments)); // ASCII only
+    return 0;
+}
 
 if (args is not (["eof", _] or ["ignore-stdin"]))
     return 2;

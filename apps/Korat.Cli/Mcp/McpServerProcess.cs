@@ -58,39 +58,24 @@ internal sealed class McpServerProcess : IMcpServerProcess
 
         if (OperatingSystem.IsWindows())
         {
-            // On Windows, CreateProcess (UseShellExecute=false) can only launch real PE
-            // executables (.exe). Common MCP launchers like 'npx' and 'npm' are installed
-            // as .cmd shims on Windows (npx.cmd, npm.cmd) which CreateProcess cannot run
-            // directly. Wrap them via cmd.exe /c to let the command processor resolve the
-            // shim and handle quoting — while keeping UseShellExecute=false so stdin/stdout
-            // redirection (required by the bridge) still works.
-            //
-            // Only wrap when the command looks like a bare name (no path separator, no .exe
-            // extension). Absolute paths to .exe files are launched directly.
-            bool needsCmdWrapper = NeedsWindowsCmdWrapper(launchCommand);
+            // Augment PATH with the npm global-bin directory (%APPDATA%\npm) and similar
+            // per-user tool directories so npx/uvx/node resolve correctly even when
+            // korat service run was started by a Scheduled Task whose PATH may not include
+            // all per-user tool locations.
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            var augmented = WindowsCommand.ExtendPath(Environment.GetEnvironmentVariable("PATH") ?? string.Empty,
+            [
+                Path.Combine(appData, "npm"),           // npm global bin on Windows
+                Path.Combine(home, ".local", "bin"),    // uv / uvx install location
+            ]);
 
-            string fileName;
-            string arguments;
-            if (needsCmdWrapper)
-            {
-                fileName = "cmd.exe";
-                // /c tells cmd.exe to run the command and then exit.
-                // Wrap launchCommand and launchArguments in double-quotes so cmd.exe
-                // treats the whole thing as a single command to expand. Inner quotes in
-                // launchArguments are passed through as-is; this covers the common case
-                // of `npx <server>` and `uvx <server> --flag`.
-                arguments = BuildWindowsCmdArguments(launchCommand, launchArguments);
-            }
-            else
-            {
-                fileName = launchCommand;
-                arguments = launchArguments ?? string.Empty;
-            }
-
+            // Like cmd.exe, which looks in the working directory first.
+            var start = WindowsCommand.Create(launchCommand, launchArguments ?? string.Empty,
+                home, augmented, Environment.GetEnvironmentVariable("PATHEXT"));
             psi = new ProcessStartInfo
             {
-                FileName = fileName,
-                Arguments = arguments,
+                FileName = start.FileName,
+                Arguments = start.Arguments,
                 UseShellExecute = false,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
@@ -99,26 +84,7 @@ internal sealed class McpServerProcess : IMcpServerProcess
                 WorkingDirectory = home,
             };
 
-            // Augment PATH with the npm global-bin directory (%APPDATA%\npm) and similar
-            // per-user tool directories so npx/uvx/node resolve correctly even when
-            // korat service run was started by a Scheduled Task whose PATH may not include
-            // all per-user tool locations.
-            var currentPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            var extraDirs = new[]
-            {
-                Path.Combine(appData, "npm"),           // npm global bin on Windows
-                Path.Combine(home, ".local", "bin"),    // uv / uvx install location
-            };
-
-            var pathParts = currentPath.Split(';', StringSplitOptions.RemoveEmptyEntries)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            var toAdd = extraDirs.Where(d => !pathParts.Contains(d));
-            var augmented = string.Join(';', toAdd.Concat(pathParts));
             psi.Environment["PATH"] = augmented;
-            if (!needsCmdWrapper)
-                psi.FileName = FindExecutable(launchCommand, pathParts, extraDirs);
         }
         else
         {
@@ -198,6 +164,7 @@ internal sealed class McpServerProcess : IMcpServerProcess
     /// The child gets the extended PATH, but the OS looks the executable itself up in ours.
     /// So a bare command that only the extra directories have is given its full path.
     /// </summary>
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     private static string FindExecutable(string command, IEnumerable<string> ownPath, IEnumerable<string> extraDirs)
     {
         if (command.Contains('/') || command.Contains('\\') || In(ownPath) is not null)
@@ -207,9 +174,8 @@ internal sealed class McpServerProcess : IMcpServerProcess
         string? In(IEnumerable<string> directories) =>
             directories.Select(directory => Path.Combine(directory, command)).FirstOrDefault(IsExecutable);
 
-        static bool IsExecutable(string file) => File.Exists(file) && (OperatingSystem.IsWindows() ||
-            (File.GetUnixFileMode(file) &
-             (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0);
+        static bool IsExecutable(string file) => File.Exists(file) && (File.GetUnixFileMode(file) &
+            (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
     }
 
     internal static async Task DrainDiagnosticsAsync(StreamReader input, TextWriter output, bool member)
@@ -220,47 +186,6 @@ internal sealed class McpServerProcess : IMcpServerProcess
             return;
         }
         while (await input.ReadLineAsync() is { } line) output.WriteLine($"[mcp] {line}");
-    }
-
-    /// <summary>
-    /// Returns true when the given command name should be launched via <c>cmd.exe /c</c>
-    /// on Windows. This is the case for bare command names (no directory separator, no
-    /// <c>.exe</c> extension) such as <c>npx</c>, <c>npm</c>, <c>uvx</c>, <c>uv</c>,
-    /// <c>node</c>, and <c>python</c> — all of which are commonly installed on Windows as
-    /// <c>.cmd</c> shims that <c>CreateProcess</c> (UseShellExecute=false) cannot resolve
-    /// directly.
-    ///
-    /// Pure string logic — no OS calls. Safe to call cross-platform (e.g. from tests).
-    /// </summary>
-    internal static bool NeedsWindowsCmdWrapper(string launchCommand)
-    {
-        if (string.IsNullOrWhiteSpace(launchCommand))
-            return false;
-
-        // If the command contains a directory separator it is an absolute/relative path.
-        // Assume the caller knows what they're doing (e.g. "C:\tools\server.exe").
-        // Use hardcoded separator chars so this pure helper is cross-platform testable.
-        if (launchCommand.Contains('\\') || launchCommand.Contains('/'))
-            return false;
-
-        // Explicit .exe extension — CreateProcess can launch it directly.
-        if (launchCommand.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        // Bare name without extension — likely a .cmd shim (npx, npm, uvx, etc.).
-        return true;
-    }
-
-    /// <summary>
-    /// Builds the <c>cmd.exe</c> argument string for wrapping a bare command in
-    /// <c>/c "inner"</c> form. Pure string logic — no OS calls.
-    /// </summary>
-    internal static string BuildWindowsCmdArguments(string launchCommand, string launchArguments)
-    {
-        var inner = string.IsNullOrWhiteSpace(launchArguments)
-            ? launchCommand
-            : $"{launchCommand} {launchArguments}";
-        return $"/c \"{inner}\"";
     }
 
     /// <summary>Channel of stdout byte chunks. Reader-side iterated by the bridge.</summary>
