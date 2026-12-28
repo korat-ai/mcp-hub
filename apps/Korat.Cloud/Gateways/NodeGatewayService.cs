@@ -997,7 +997,7 @@ public sealed class NodeGatewayService(
                 conn.NodeId,
                 publish.DisplayName,
                 publish.Command,
-                string.Join(' ', publish.Args),
+                McpServerDefinition.Arguments(publish.Args),
                 publish.EncryptedOnly);
             var server = publishOutcome.Server;
             if (publishOutcome.Redefinition is not null)
@@ -1139,10 +1139,10 @@ public sealed class NodeGatewayService(
             return;
         }
 
-        // Map each ServerDesc → McpServerSpec. Args are joined the same way as HandlePublishAsync
+        // Map each ServerDesc → McpServerSpec. Args are written the same way as HandlePublishAsync
         // so the idempotency key (displayName + command + args) is consistent across both paths.
         var specs = sync.Servers
-            .Select(s => new McpServerSpec(s.DisplayName, s.Command, string.Join(' ', s.Args), s.EncryptedOnly))
+            .Select(s => new McpServerSpec(s.DisplayName, s.Command, McpServerDefinition.Arguments(s.Args), s.EncryptedOnly))
             .ToList();
 
         var spaceGrain = clusterClient.GetGrain<ISpaceGrain>(node.SpaceId.Value);

@@ -40,9 +40,22 @@ public static class McpServerDefinition
     public const int DigestHexLength = 32;
 
     /// <summary>
+    /// Writes a declared argument list as the one string that is stored, shown to the owner and
+    /// covered by the digest. Different lists never give the same string, so an approval holds for
+    /// exactly the arguments that were declared.
+    ///
+    /// <para>An argument that is empty or holds a space or a quote is put in quotes, with a quote
+    /// inside it doubled. All others are written as they are: a list without such arguments keeps
+    /// the text, and with it the approvals, that it had when arguments were joined with a space.
+    /// </para>
+    /// </summary>
+    public static string Arguments(IEnumerable<string> args) => string.Join(' ', args.Select(arg =>
+        arg.Length > 0 && !arg.Contains(' ') && !arg.Contains('"') ? arg : $"\"{arg.Replace("\"", "\"\"")}\""));
+
+    /// <summary>
     /// Stable digest of <paramref name="server"/>'s definition. Field values are joined with the
-    /// ASCII unit separator (U+001F), which cannot occur in any of them, so that
-    /// <c>("ab", "c")</c> and <c>("a", "bc")</c> cannot collide.
+    /// ASCII unit separator (U+001F), so that <c>("ab", "c")</c> and <c>("a", "bc")</c> cannot
+    /// collide. Inside a value that character is escaped, because the publisher chooses the values.
     /// </summary>
     public static string Digest(McpServer server) => Digest(
         server.Transport,
@@ -64,15 +77,61 @@ public static class McpServerDefinition
         string? authMode,
         string? authHeaderName)
     {
-        var input = string.Join('\u001f',
-            transport ?? string.Empty,
-            launchCommand ?? string.Empty,
-            launchArguments ?? string.Empty,
-            remoteUrl ?? string.Empty,
-            authMode ?? string.Empty,
-            authHeaderName ?? string.Empty);
+        return Hash(
+            Field(transport),
+            Field(launchCommand),
+            ArgumentsField(launchArguments),
+            Field(remoteUrl),
+            Field(authMode),
+            Field(authHeaderName));
+    }
 
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+    /// <summary>
+    /// True when the owner has already approved what <paramref name="server"/> reads today, for
+    /// whichever consumer. Then there is no change to show, even if the permission itself has to be
+    /// given again. An approval from an older hub answers this only while it is the server's last
+    /// one: a later approval of something else is what a change has to be compared with.
+    /// </summary>
+    public static bool WasReviewed(McpServer server, IEnumerable<Grant> grants)
+    {
+        var digest = Digest(server);
+        var approvals = grants.Where(g => g.McpServerId == server.Id).ToList();
+        return approvals.Any(g => g.ApprovedDefinitionDigest == digest)
+            || (approvals.MaxBy(g => g.ApprovedAt) is { } last
+                && IsSameOnOlderHub(last.ApprovedDefinitionDigest, server));
+    }
+
+    /// <summary>
+    /// True when an older hub gave <paramref name="approvedDigest"/> to exactly what
+    /// <paramref name="server"/> reads today, and it no longer counts only because this version
+    /// compares more strictly. An older hub did not escape the separator between the fields, so a
+    /// value that holds it could have belonged to another definition and is never recognised.
+    /// </summary>
+    public static bool IsSameOnOlderHub(string approvedDigest, McpServer server)
+    {
+        string?[] fields =
+        [
+            server.Transport, server.LaunchCommand, server.LaunchArguments,
+            server.RemoteUrl, server.AuthMode, server.AuthHeaderName
+        ];
+        return !fields.Any(f => f?.Contains('\u001f') == true)
+            && approvedDigest == Hash(fields)
+            && approvedDigest != Digest(server);
+    }
+
+    private static string Hash(params string?[] fields)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\u001f', fields)));
         return Convert.ToHexString(hash)[..DigestHexLength].ToLowerInvariant();
     }
+
+    // Older hubs joined the arguments as they were, so a quote in their text was part of an argument
+    // and now marks where one starts and ends. The mark keeps an approval of the old text from
+    // counting for the new one. Field never writes U+001E with a 2.
+    private static string ArgumentsField(string? value) =>
+        value?.Contains('"') == true ? "\u001e2" + Field(value) : Field(value);
+
+    // Values without these two characters are digested as they are, so stored digests stay valid.
+    private static string Field(string? value) =>
+        (value ?? string.Empty).Replace("\u001e", "\u001e0").Replace("\u001f", "\u001e1");
 }
