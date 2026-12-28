@@ -137,7 +137,9 @@ impl Relay {
                     transport: "stdio".into(),
                     command: config.registration_command.clone(),
                     args: Vec::new(),
-                    encrypted_only: false,
+                    // The hub offers the server only to apps that can encrypt. The refusals in
+                    // `Publisher` do not depend on it.
+                    encrypted_only: true,
                 }],
             }))
             .await?;

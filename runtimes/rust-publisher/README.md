@@ -7,7 +7,7 @@ The default .NET publisher and the Node Gateway protocol are unchanged.
 | --- | --- |
 | Agent peer that completes the existing `e2e-v1` exchange | Eligible to use the configured stdio server after normal gateway admission |
 | Plaintext agent, failed key exchange, or unsupported encryption | Session refused before launching a local process |
-| Cloud-terminated Space MCP, including ChatGPT and other direct Space MCP clients | Unsupported because this path cannot perform the agent-to-publisher E2E exchange |
+| Cloud-terminated Space MCP, including ChatGPT and other direct Space MCP clients | Unsupported because this path cannot perform the agent-to-publisher E2E exchange. The publisher declares its server as encrypted-only, so a Hub that knows the setting does not offer it there |
 | HTTP servers, multiple publications, or a second simultaneous session | Unsupported |
 
 The macOS arm64 build and tests ran on a real host. Linux and Windows are anticipated targets, with group and Job Object teardown respectively. Native builds, tests and measurements on those platforms remain pending. The synthetic gateway exercised the existing wire protocol and the same-scenario .NET reference path. Hosted and self-managed deployment compatibility, access grants and revocation in a running cloud, and Codex or other client UX are unverified.
@@ -73,6 +73,10 @@ under trusted local control.
   single-server `SyncMcpServers` acknowledgement before accepting traffic.
   Use a dedicated node ID because a sync reconciles the full publication
   set for that node.
+- The sync declares the server as encrypted-only. This tells the Hub where
+  the server can be used and protects nothing by itself. The publisher
+  refuses every session without a confirmed key exchange, also when a Hub
+  ignores the declaration or is too old to know it.
 - The command field carries an opaque, keyed definition fingerprint. The
   registration name also includes a fingerprint suffix. A change to the
   canonical path, argument vector, executable bytes, approval key or
@@ -111,9 +115,19 @@ under trusted local control.
   descendant on Unix can leave that group. The publisher exits on
   connection failure. Resuming requires a new invocation and
   a new admitted session.
-- E2E has the same active-relay trust limit as the existing protocol
-  because the relay mediates ephemeral key exchange. See
-  [wire spec](../../protocol/SPEC.md) and [cryptography](../../protocol/CRYPTO.md).
+- The relay passes on the ephemeral keys and could replace them. The
+  publisher therefore signs every key exchange together with the server
+  name, using a long-lived key derived from `approval_key_hex`. It prints
+  `Publisher key: SHA256:…` when it starts. An app that checks the
+  signature, such as `korat connect`, notices a replaced key. It
+  remembers the key on first use, so compare the printed value with the
+  one the app shows, or pass it with `--publisher-key`. Without that, the
+  first contact relies on the relay. A changed approval key changes this
+  key as well.
+- The relay still decides who may open a session, and it sees the tool
+  name, timing and size of messages. An app that does not check the
+  signature has no protection against a relay that replaces keys. See
+  [wire spec](../../protocol/SPEC.md) and [trust model](../../protocol/CRYPTO.md#27-trust-model).
 
 ## Offline verification
 
