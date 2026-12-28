@@ -25,6 +25,8 @@ internal sealed class KoratHome : IAsyncDisposable
     public string KoratDirectory => Path.Combine(Directory, ".korat");
     public LocalIdentityStore Config => new(ConfigPath);
     public Dictionary<string, string?> Environment { get; } = [];
+    /// <summary>What <see cref="Start"/> starts.</summary>
+    public string Program { get; set; } = BuiltExecutable("Korat.Cli");
 
     /// <summary>What sets a korat process apart from one of the person who runs the tests.</summary>
     public IEnumerable<KeyValuePair<string, string?>> Variables => new Dictionary<string, string?>
@@ -59,7 +61,7 @@ internal sealed class KoratHome : IAsyncDisposable
 
     public RunningKorat Start(params string[] arguments)
     {
-        var start = new ProcessStartInfo(BuiltExecutable("Korat.Cli"), arguments)
+        var start = new ProcessStartInfo(Program, arguments)
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

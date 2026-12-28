@@ -112,9 +112,48 @@ public sealed class ConnectorSetupTests : IAsyncLifetime
         Assert.Empty(_hub.Authorizations);
     }
 
+    public static TheoryData<string> WaysToUpdate => [.. MadeUpRelease.Ways];
+
+    [SkippableTheory]
+    [MemberData(nameof(WaysToUpdate))]
+    public async Task An_app_and_a_setup_go_on_while_korat_is_updated(string way)
+    {
+        await using var release = await MadeUpRelease.StartAsync(_home);
+        _allowed = true;
+        var setup = Setup();
+        await ReturnAsync(await ConsentPageAsync(setup));
+        Assert.True(await ExitAsync(setup) == 0, setup.Error);
+        var app = _home.Start("connect", "files", "--agent", "claude");
+        await PingAsync("before");
+        await _hub.NextConnectionAsync(); // the one of the setup
+        var connection = await _hub.NextConnectionAsync();
+        var waiting = Setup("cursor");
+        var query = await ConsentPageAsync(waiting);
+
+        var update = await release.UpdateAsync(way);
+
+        Assert.True(update.ExitCode == 0, update.ToString());
+        Assert.StartsWith($"korat {MadeUpRelease.NewVersion}+", (await _home.RunAsync("version")).Output);
+        await PingAsync("after");
+        connection.Drop();
+        await _hub.NextConnectionAsync();
+        await PingAsync("connected again");
+        await ReturnAsync(query);
+        Assert.True(await ExitAsync(waiting) == 0, waiting.Error);
+        Assert.Contains(JsonEncodedText.Encode(_home.Program).ToString(), waiting.Output); // what the app is to start
+        app.Process.StandardInput.Close();
+        Assert.Equal(0, await ExitAsync(app));
+
+        async Task PingAsync(string text)
+        {
+            await app.Process.StandardInput.WriteLineAsync($$"""{"jsonrpc":"2.0","id":"{{text}}","method":"ping"}""");
+            await app.SaysAsync(text);
+        }
+    }
+
     // ── The person ────────────────────────────────────────────────────────────
 
-    private RunningKorat Setup() => _home.Start("connect", "files", "--agent", "claude", "--setup", "--no-browser",
+    private RunningKorat Setup(string app = "claude") => _home.Start("connect", "files", "--agent", app, "--setup", "--no-browser",
         "--cloud", _hub.CloudUrl, "--grpc", _hub.GrpcUrl);
 
     /// <summary>Opens the address that the command printed, and returns what it asks for.</summary>
@@ -156,7 +195,7 @@ public sealed class ConnectorSetupTests : IAsyncLifetime
                 break;
             case "/register":
                 var app = (await JsonDocument.ParseAsync(context.Request.Body)).RootElement;
-                Assert.StartsWith("claude (", app.GetProperty("client_name").GetString());
+                Assert.Matches(@"^(claude|cursor) \(", app.GetProperty("client_name").GetString());
                 var id = Guid.NewGuid().ToString("N");
                 _registered[id] = app.GetProperty("redirect_uris")[0].GetString()!;
                 context.Response.StatusCode = 201;

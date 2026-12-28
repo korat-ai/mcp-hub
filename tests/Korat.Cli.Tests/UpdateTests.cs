@@ -1,0 +1,126 @@
+using Korat.Cli.Commands;
+using static Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase;
+
+namespace Korat.Cli.Tests;
+
+/// <summary>
+/// An update of the program as it is released, in every way that the guide names, while korat runs.
+/// The update of an installed service is in the service tests, the one of an app that uses a server
+/// in <see cref="ConnectorSetupTests"/>.
+/// </summary>
+public sealed class UpdateTests : IAsyncLifetime
+{
+    private readonly KoratHome _home = new();
+
+    public static TheoryData<string> Ways => [.. MadeUpRelease.Ways];
+
+    public static TheoryData<string, string> Problems
+    {
+        get
+        {
+            var problems = new TheoryData<string, string>();
+            foreach (var way in MadeUpRelease.Ways)
+                foreach (var problem in new[] { "another checksum", "no checksum for it", "no checksums", "half of the program" })
+                    problems.Add(way, problem);
+            return problems;
+        }
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+    public Task DisposeAsync() => _home.DisposeAsync().AsTask();
+
+    [SkippableTheory]
+    [MemberData(nameof(Ways))]
+    public async Task What_runs_goes_on_and_what_starts_is_new(string way)
+    {
+        await using var release = await MadeUpRelease.StartAsync(_home);
+        await using var hub = await FakeHub.StartAsync();
+        await hub.SignInAsync(_home, new LocalMcpServer
+        {
+            DisplayName = "practice", LaunchArguments = "ignore-stdin",
+            LaunchCommand = Path.Combine(AppContext.BaseDirectory, "PublisherTestChild" + (OperatingSystem.IsWindows() ? ".exe" : "")),
+        });
+        var publisher = _home.Start("service", "run");
+        var connection = await hub.NextConnectionAsync();
+        await connection.NextAsync(SyncMcpServers);
+
+        var update = await release.UpdateAsync(way);
+
+        Assert.True(update.ExitCode == 0, update.ToString());
+        await AssertVersionAsync(MadeUpRelease.NewVersion);
+        // It has not started a server before, and has to load what that needs.
+        await connection.SendFrameAsync("a", "practice", "hello\n");
+        await connection.ReadUntilAsync("a", "READY");
+        connection.Drop();
+        connection = await hub.NextConnectionAsync();
+        await connection.NextAsync(SyncMcpServers);
+        await connection.SendFrameAsync("b", "practice", "hello\n");
+        await connection.ReadUntilAsync("b", "READY");
+        Assert.Equal(0, await publisher.InterruptAsync());
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(Problems))]
+    public async Task Nothing_changes_when_the_download_is_not_right(string way, string problem)
+    {
+        await using var release = await MadeUpRelease.StartAsync(_home);
+        var before = Contents();
+        var right = release.Checksums!;
+        release.Checksums = problem switch
+        {
+            "another checksum" => right.Replace(right.Split('\n')[1][..8], "01234567"),
+            "no checksum for it" => right.Split('\n')[0] + "\n",
+            "no checksums" => null,
+            _ => right,
+        };
+        release.BreaksOff = problem == "half of the program";
+
+        var update = await release.UpdateAsync(way);
+
+        Assert.True(update.ExitCode != 0, update.ToString());
+        Assert.Matches(problem switch
+        {
+            "another checksum" => "SHA-256 mismatch",
+            "no checksum for it" => "SHA256SUMS does not contain an entry for|No entry for .* in SHA256SUMS",
+            "no checksums" => "404",
+            _ => "", // every program has its own words for a lost connection
+        }, update.Error);
+        Assert.True(problem != "half of the program" || release.Sent.Task.IsCompleted, update.ToString());
+        Assert.Equal(before, Contents());
+        await AssertVersionAsync(MadeUpRelease.OldVersion);
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(Ways))]
+    public async Task Stopped_at_any_moment_it_leaves_a_program_that_works(string way)
+    {
+        await using var release = await MadeUpRelease.StartAsync(_home);
+        var versions = new List<string>();
+        for (var wait = 0; wait <= 3000; wait += 200)
+        {
+            File.Copy(Environment.GetEnvironmentVariable("KORAT_TEST_OLD_PROGRAM")!, _home.Program, overwrite: true);
+            using (var process = release.Begin(way))
+            {
+                await release.Sent.Task.WaitAsync(FakeHub.Deadline);
+                await Task.Delay(wait);
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+            }
+            var version = await _home.RunAsync("version");
+            Assert.True(version.ExitCode == 0, $"After {wait} ms: {version}");
+            versions.Add(version.Output.Split('+')[0]);
+        }
+        // It was stopped before and after the replacement.
+        Assert.Equal([$"korat {MadeUpRelease.OldVersion}", $"korat {MadeUpRelease.NewVersion}"], versions.Distinct());
+
+        var update = await release.UpdateAsync(way);
+        Assert.True(update.ExitCode == 0 || way == "korat upgrade", update.ToString());
+        await AssertVersionAsync(MadeUpRelease.NewVersion);
+    }
+
+    private async Task AssertVersionAsync(string version) =>
+        Assert.StartsWith($"korat {version}+", (await _home.RunAsync("version")).Output);
+
+    private Dictionary<string, DateTime> Contents() => new DirectoryInfo(Path.GetDirectoryName(_home.Program)!)
+        .GetFiles().ToDictionary(file => file.Name, file => file.LastWriteTimeUtc);
+}
