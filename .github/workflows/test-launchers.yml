@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025]
-        code: [new, old]
+        code: [new, forgets, silent]
     defaults:
       run:
         shell: bash
@@ -62,11 +62,16 @@ jobs:
           npm pack ./tests/launchers/npm --pack-destination "$PACKAGES"
           uv build --wheel tests/launchers/python --out-dir "$PACKAGES"
 
-      - name: Put the old way to end a server back
-        if: matrix.code == 'old'
+      - name: Break the code
+        if: matrix.code != 'new'
         run: |
-          sed -i 's/if (OperatingSystem.IsWindows()) WindowsProcessTree.End(_process, ForcedExitTimeout);/if (OperatingSystem.IsWindows()) _process.Kill(entireProcessTree: true);/' apps/Korat.Cli/Mcp/McpServerProcess.cs
-          git diff --exit-code && exit 1 || true
+          file=apps/Korat.Cli/Util/WindowsProcessTree.cs
+          if [ "${{ matrix.code }}" = forgets ]; then # like 6546187: a process that has ended since the look is dropped
+            sed -i 's/running.Contains(starter)) tree.Add(process);/running.Contains(starter)) { if (Hold(process, failures) is { } now) { now.Dispose(); tree.Add(process); } }/' $file
+          else # says nothing about what may belong to the server
+            sed -i 's/else failures.Add(new InvalidOperationException/else _ = (new InvalidOperationException/' $file
+          fi
+          if git diff --exit-code; then exit 1; fi
 
       - name: Build
         run: dotnet build tests/Korat.Cli.Tests
