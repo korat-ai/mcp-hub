@@ -219,6 +219,23 @@ dotnet test tests/Korat.Persistence.Tests        # starts Docker Postgres via Te
 
 > If Docker is not running, `Korat.Persistence.Tests` and `Korat.Auth.Tests` will fail to provision their containers — start Docker first. The `Cloud.ContractTests` / `Cloud.IntegrationTests` projects use the EF **InMemory** provider (no Docker) by running the host in the `Testing` environment.
 
+### Older versions
+
+People update the hub and the CLI at different times. [`tests/versions`](../../tests/versions/check_versions.py)
+runs an older CLI with the current hub and the current CLI with an older hub, as real programs with
+PostgreSQL in Docker. The [workflow](../../.github/workflows/test-versions.yml) pins the older version:
+
+| CLI | Hub | Works | Refused |
+|---|---|---|---|
+| older | current | sign in, publish, approve, call a tool | `korat connect` to a server on the older CLI. It says to upgrade korat there |
+| current | older | sign in, publish, approve, call a tool | `korat connect` through the older hub. It says to check the hub's version. An app without encryption, for a server added with `--encrypted-only`: the publisher prints the reason, the app does not see the tools |
+
+```bash
+git worktree add ../older d4786e2e2875fe46be3b64984f5463aacede0012
+for version in . ../older; do for app in Korat.Cloud Korat.Cli; do (cd "$version" && dotnet build "apps/$app"); done; done
+python3 tests/versions/check_versions.py ../older .
+```
+
 ## Branch model
 
 Feature branches target **`main`**.
