@@ -76,13 +76,64 @@ public sealed class McpServerDefinitionTests
         Assert.True(McpServerDefinition.WasReviewed(server, [old]));
         Assert.True(McpServerDefinition.WasReviewed(server, [Approval("other", day: 0), old]));
         Assert.False(McpServerDefinition.WasReviewed(server, [old, Approval("other", day: 2)]));
-        Assert.True(McpServerDefinition.WasReviewed(server,
-            [Approval(McpServerDefinition.Digest(server), day: 2), old, Approval("other", day: 3)]));
+        var current = Approval(McpServerDefinition.Digest(server), day: 2);
+        Assert.True(McpServerDefinition.WasReviewed(server, [current, old]));
+        // A matching approval, including one from the current Hub, stops being
+        // the comparison baseline once the owner approves another version.
+        Assert.False(McpServerDefinition.WasReviewed(server, [current, old, Approval("other", day: 3)]));
 
         Entities.Grant Approval(string digest, int day) => new()
         {
             McpServerId = server.Id, ApprovedDefinitionDigest = digest, ApprovedAt = DateTimeOffset.UnixEpoch.AddDays(day)
         };
+    }
+
+    [Fact]
+    public void ReviewUsesTheLatestApprovalForThisServer_RegardlessOfEnumerationOrder()
+    {
+        var server = Server("npx", "first");
+        var first = new Entities.Grant
+        {
+            McpServerId = server.Id, ApprovedDefinitionDigest = McpServerDefinition.Digest(server),
+            ApprovedAt = DateTimeOffset.UnixEpoch, Status = GrantStatus.Revoked
+        };
+        var second = new Entities.Grant
+        {
+            McpServerId = server.Id, ApprovedDefinitionDigest = "another",
+            ApprovedAt = first.ApprovedAt.AddDays(1), Status = GrantStatus.Revoked
+        };
+        var unrelated = new Entities.Grant
+        {
+            McpServerId = new McpServerId("another-server"), ApprovedDefinitionDigest = first.ApprovedDefinitionDigest,
+            ApprovedAt = second.ApprovedAt.AddDays(1)
+        };
+
+        Assert.True(McpServerDefinition.WasReviewed(server, [first]));
+        Assert.False(McpServerDefinition.WasReviewed(server, [first, second, unrelated]));
+        Assert.False(McpServerDefinition.WasReviewed(server, [unrelated, second, first]));
+    }
+
+    [Fact]
+    public void ConflictingLatestApprovalsWithTheSameTime_StillRequireComparison()
+    {
+        var server = Server("npx", "first");
+        var matching = new Entities.Grant
+        {
+            McpServerId = server.Id, ApprovedDefinitionDigest = McpServerDefinition.Digest(server),
+            ApprovedAt = DateTimeOffset.UnixEpoch
+        };
+        var different = matching.Copy();
+        different.ApprovedDefinitionDigest = "another";
+
+        Assert.True(McpServerDefinition.WasReviewed(server, [matching, matching.Copy()]));
+        Assert.False(McpServerDefinition.WasReviewed(server, [matching, different]));
+        Assert.False(McpServerDefinition.WasReviewed(server, [different, matching]));
+
+        different.Status = GrantStatus.Revoked;
+        Assert.True(McpServerDefinition.WasReviewed(server, [different, matching]));
+        Assert.True(McpServerDefinition.WasReviewed(server, [matching, different]));
+        matching.Status = GrantStatus.Revoked;
+        Assert.False(McpServerDefinition.WasReviewed(server, [matching, different]));
     }
 
     private static Entities.McpServer Server(string command, string arguments) => new()

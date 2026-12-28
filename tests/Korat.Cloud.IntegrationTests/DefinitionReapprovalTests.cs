@@ -292,6 +292,55 @@ public sealed class DefinitionReapprovalTests(KoratIntegrationFixture fixture)
         Assert.Equal((null, $"{Quoted} -> after"), await OwnerReadsAsync(http, request.Id));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ReturningToAnEarlierCommand_ComparesWithTheLastApproval(bool differentConsumer, bool sameTime)
+    {
+        var r = await SeedAsync();
+        using var http = await fixture.CreateAuthenticatedClientAsync(r.User);
+        var server = (await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "first"))!;
+        var first = await ApproveAsync(r, server.Id);
+        var next = differentConsumer ? r with { Consumer = ConsumerId.New() } : r;
+        if (differentConsumer)
+        {
+            await r.Space.RevokeGrantAsync(first.Id, r.User);
+            await fixture.ClusterClient.GetGrain<IConsumerGrain>(next.Consumer.Value)
+                .RegisterAsync(r.SpaceId, r.Agent, "another");
+        }
+
+        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "second");
+        var second = await ApproveAsync(next, server.Id);
+        if (sameTime)
+        {
+            using var scope = fixture.Factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            (await db.Grants.SingleAsync(g => g.Id == second.Id.Value)).ApprovedAt = first.ApprovedAt;
+            await db.SaveChangesAsync();
+            await r.Space.InvalidateCacheAsync();
+        }
+        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "first");
+        await r.Space.InvalidateCacheAsync();
+        Assert.IsType<AdmissionResult.Pending>(await AdmitAsync(r, server.Id));
+        var request = await r.Space.CreateAccessRequestAsync(r.Consumer, server.Id, r.Agent);
+        Assert.Equal((null, "second -> first"), await OwnerReadsAsync(http, request.Id));
+
+        // Neither a return to an old command nor another unapproved edit
+        // replaces the baseline. Only an actual approval moves it.
+        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "third");
+        Assert.Equal((null, "second -> third"), await OwnerReadsAsync(http, request.Id));
+        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "first");
+        Assert.Equal((null, "second -> first"), await OwnerReadsAsync(http, request.Id));
+        var other = await r.Space.CreateAccessRequestAsync(ConsumerId.New(), server.Id, r.Agent);
+        Assert.Equal((null, "second -> first"), await OwnerReadsAsync(http, other.Id));
+        await r.Space.ApproveAccessRequestAsync(request.Id, r.User);
+        Assert.Equal((null, null), await OwnerReadsAsync(http, other.Id));
+        await r.Space.PublishMcpServerAsync(r.Publisher, "fs", "npx", "fourth");
+        Assert.Equal((null, "first -> fourth"), await OwnerReadsAsync(http, other.Id));
+    }
+
     [Fact]
     public async Task ReturnToATextFromAnOlderHub_IsShownAsAChangeFromTheLastApproval()
     {
@@ -360,9 +409,21 @@ public sealed class DefinitionReapprovalTests(KoratIntegrationFixture fixture)
         Assert.Equal(reason, overview.GetProperty("reapprovalReason").GetString());
         Assert.True(JsonElement.DeepEquals(change, listed.GetProperty("definitionChange")));
         Assert.Equal(changed, overview.GetProperty("hasDefinitionChange").GetBoolean());
-        Assert.DoesNotContain("npx", overview.GetRawText());
+        AssertNoCommand(overview);
         if (!changed)
-            Assert.DoesNotContain("npx", detail.GetRawText() + listed.GetRawText());
+        {
+            AssertNoCommand(detail);
+            AssertNoCommand(listed);
+        }
+
+        static void AssertNoCommand(JsonElement row)
+        {
+            var json = row.GetRawText();
+            Assert.DoesNotContain("npx", json);
+            foreach (var field in new[] { "previousCommand", "previousArguments", "currentCommand",
+                         "currentArguments", "launchCommand", "launchArguments" })
+                Assert.DoesNotContain($"\"{field}\"", json);
+        }
 
         return (reason, changed
             ? $"{change.GetProperty("previousArguments").GetString()} -> {change.GetProperty("currentArguments").GetString()}"
