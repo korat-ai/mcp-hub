@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Korat.Cli.Auth;
+using Korat.Cli.Commands;
 
 namespace Korat.Cli.Tests;
 
@@ -15,6 +17,9 @@ public class CredentialStoreTests : IDisposable
 
     private CredentialStore BuildStore(CredentialStore.RefreshDelegate? refresh = null) =>
         new(_tempDir, refresh ?? NeverRefresh);
+
+    private CredentialStore Impatient(CredentialStore.RefreshDelegate refresh) =>
+        new(_tempDir, refresh, changeLimit: TimeSpan.FromMilliseconds(200));
 
     /// <summary>Умолчание для тестов, которым обновление неинтересно: «не вышло», без сети.</summary>
     private static Task<CliCredentials?> NeverRefresh(CliCredentials _, CancellationToken __) =>
@@ -37,6 +42,21 @@ public class CredentialStoreTests : IDisposable
     /// <summary>What a login or logout in another process holds while it changes the file.</summary>
     private FileStream Change() =>
         new(CredentialsFile + ".write.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    /// <summary>A renewal goes on when its caller stops waiting, and holds this file until it is done.</summary>
+    internal static async Task UntilRenewalEndsAsync(string directory)
+    {
+        for (var waited = Stopwatch.StartNew(); ; await Task.Delay(20))
+        {
+            try
+            {
+                using var turn = new FileStream(Path.Combine(directory, "credentials.lock"),
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return;
+            }
+            catch (IOException) when (waited.Elapsed < TimeSpan.FromSeconds(5)) { }
+        }
+    }
 
     public void Dispose()
     {
@@ -241,7 +261,7 @@ public class CredentialStoreTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loading);
         answer.SetResult(Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2"));
 
-        // The next reader waits for its turn, and finds the new token.
+        await UntilRenewalEndsAsync(_tempDir);
         Assert.Equal("refresh-2", (await BuildStore().LoadAsync())!.RefreshToken);
     }
 
@@ -314,6 +334,48 @@ public class CredentialStoreTests : IDisposable
 
         await change;
         Assert.Equal(command == "login" ? Fresh().AccessToken : null, (await BuildStore().LoadAsync())?.AccessToken);
+    }
+
+    [Theory]
+    [InlineData("login")]
+    [InlineData("logout")]
+    public async Task A_login_and_a_logout_that_cannot_change_the_file_say_so(string command)
+    {
+        await BuildStore().SaveAsync(Expired());
+        var before = await File.ReadAllTextAsync(CredentialsFile);
+        var store = Impatient(NeverRefresh);
+        using var output = new StringWriter();
+        // For example a renewal that hangs right before its write. It would undo the change later.
+        using (Change())
+        {
+            var error = await Assert.ThrowsAsync<IOException>(() => command == "login"
+                ? store.SaveAsync(Fresh())
+                : LogoutCommand.ExecuteAsync(store, output));
+
+            Assert.Contains("was not changed", error.Message);
+            Assert.DoesNotContain("removed", output.ToString());
+            Assert.Equal(before, await File.ReadAllTextAsync(CredentialsFile));
+        }
+
+        await LogoutCommand.ExecuteAsync(store, output);
+        Assert.False(store.Exists);
+    }
+
+    [Fact]
+    public async Task LoadAsync_leaves_the_file_alone_when_another_change_does_not_end()
+    {
+        await BuildStore().SaveAsync(Expired());
+        var before = await File.ReadAllTextAsync(CredentialsFile);
+        var store = Impatient((_, _) =>
+            Task.FromResult<CliCredentials?>(Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2")));
+        using (Change())
+        {
+            // That change may be a logout. So the renewed token is not used either.
+            Assert.Equal("eyJhbG.stale.sig", (await store.LoadAsync())!.AccessToken);
+            Assert.Equal(before, await File.ReadAllTextAsync(CredentialsFile));
+        }
+
+        Assert.Equal("eyJhbG.renewed.sig", (await store.LoadAsync())!.AccessToken);
     }
 
     [Fact]

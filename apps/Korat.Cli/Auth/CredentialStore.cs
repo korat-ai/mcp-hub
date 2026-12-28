@@ -57,6 +57,7 @@ public sealed class CredentialStore
 
     private readonly string _dir;
     private readonly RefreshDelegate _refresh;
+    private readonly TimeSpan _changeLimit;
     private string FilePath => Path.Combine(_dir, "credentials");
 
     /// <summary>
@@ -67,8 +68,10 @@ public sealed class CredentialStore
     ///   Шов обновления. По умолчанию — настоящий обмен у провайдера, названного в самих
     ///   учётных данных. Тесты передают подделку, поэтому ни один тест не ходит в сеть.
     /// </param>
-    public CredentialStore(string? dir = null, RefreshDelegate? refresh = null)
+    /// <param name="changeLimit">How long a change waits for another one. Tests shorten it.</param>
+    public CredentialStore(string? dir = null, RefreshDelegate? refresh = null, TimeSpan? changeLimit = null)
     {
+        _changeLimit = changeLimit ?? ChangeLimit;
         _dir = dir ?? KoratConfigPaths.BaseDir;
         _refresh = refresh ?? RefreshAtProviderAsync;
     }
@@ -94,11 +97,16 @@ public sealed class CredentialStore
 
     /// <summary>
     /// For the moment of a change, and never while the provider is asked. A renewal compares and
-    /// writes in one step this way, and no login or logout falls in between. Without the lock, for
-    /// example because of a process that hangs, the change goes on: what the user asked for is done.
+    /// writes in one step this way, and no login or logout falls in between.
     /// </summary>
-    private Task<FileStream?> HoldFileAsync(CancellationToken ct = default) =>
-        LockAsync(FilePath + ".write.lock", ChangeLimit, TimeSpan.FromMilliseconds(10), ct);
+    /// <exception cref="IOException">
+    /// Without the lock nobody changes the file. A logout that went on could be undone by a renewal
+    /// that hangs right before its write, and the user would believe to be signed out.
+    /// </exception>
+    private async Task<FileStream> HoldFileAsync(CancellationToken ct = default) =>
+        await LockAsync(FilePath + ".write.lock", _changeLimit, TimeSpan.FromMilliseconds(10), ct)
+        ?? throw new IOException($"{FilePath} was not changed. Another korat process is changing it, or the folder " +
+            "cannot be written. Try again, and stop other korat processes if this continues.");
 
     /// <summary>
     /// Читает учётные данные, обновляя пропуск, если тот истёк (или истечёт вот-вот) и есть
@@ -139,13 +147,22 @@ public sealed class CredentialStore
             return stored;
 
         // `korat login` and `korat logout` do not wait for the provider. What they did meanwhile counts.
-        using var change = await HoldFileAsync();
-        var latest = await ReadAsync(default);
-        if (latest != stored)
-            return latest;
+        try
+        {
+            using var change = await HoldFileAsync();
+            var latest = await ReadAsync(default);
+            if (latest != stored)
+                return latest;
 
-        Write(refreshed);
-        return refreshed;
+            Write(refreshed);
+            return refreshed;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"warning: the renewed sign-in is not saved: {ex.Message} " +
+                "Run `korat login` if the hub refuses this computer.");
+            return stored;
+        }
     }
 
     private static bool CanRefresh(CliCredentials creds) =>

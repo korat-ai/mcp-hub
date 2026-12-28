@@ -206,9 +206,10 @@ public sealed class FreshBearerHandlerTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
         Assert.Empty(seen);
 
-        // The renewal itself goes on. The next one waits for it, and then the files are free again.
+        // The renewal itself goes on. Windows removes the directory only after it has closed its files.
         providerAnswers.SetResult(Sample("renewed"));
-        Assert.Equal("renewed", (await new CredentialStore(dir).LoadAsync().WaitAsync(TimeSpan.FromSeconds(5)))!.AccessToken);
+        await CredentialStoreTests.UntilRenewalEndsAsync(dir);
+        Assert.Equal("renewed", (await store.LoadAsync())!.AccessToken);
         Assert.Empty(seen);
     }
 
