@@ -1,10 +1,15 @@
-"""An MCP server with one tool, for tests. Adds a line to the file it is given for every start."""
+"""An MCP server with one tool, for tests. Adds a line to the file it is given for every start and call."""
 
 import json
 import sys
 
-with open(sys.argv[1], "a", encoding="utf-8") as starts:
-    starts.write("started\n")
+
+def note(event: str) -> None:
+    with open(sys.argv[1], "a", encoding="utf-8") as file:
+        file.write(f"{event}\n")
+
+
+note("started")
 
 TOOL = {"name": "read_note", "description": "Reads a note.",
         "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}}}
@@ -19,7 +24,8 @@ for line in sys.stdin:
                       "capabilities": {"tools": {}}, "serverInfo": {"name": "notes", "version": "1"}}
         case "tools/list":
             result = {"tools": [TOOL]}
-        case "tools/call":
+        case "tools/call" if request["params"]["name"] == TOOL["name"]:
+            note("called")
             result = {"content": [{"type": "text", "text": f"note {request['params']['arguments']['id']}"}]}
         case _:
             result = {}

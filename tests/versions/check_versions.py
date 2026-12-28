@@ -261,7 +261,6 @@ class Computer:
         self._name = name
         self.home = stage.directory / name
         self.home.mkdir()
-        self.starts = self.home / "starts.txt"
         self._environment = {
             **{key: value for key, value in os.environ.items() if not key.startswith("KORAT_")},
             "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
@@ -287,7 +286,7 @@ class Computer:
                  "--issuer", self._stage.provider.issuer, "--no-browser")
 
     def add(self, server: str, *options: str) -> None:
-        command = f'"{sys.executable}" "{HERE / "notes_server.py"}" "{self.starts}"'
+        command = f'"{sys.executable}" "{HERE / "notes_server.py"}" "{self._events(server)}"'
         self.run("mcp", "add", server, "--command", command, *options)
 
     def publish(self, *servers: str) -> Program:
@@ -322,8 +321,26 @@ class Computer:
             process.kill()
             process.communicate()
 
-    def started(self) -> int:
-        return len(self.starts.read_text().splitlines()) if self.starts.exists() else 0
+    @property
+    def app_token(self) -> str:
+        return json.loads(self._profile.read_text(encoding="utf-8"))["AccessToken"]
+
+    @app_token.setter
+    def app_token(self, token: str) -> None:
+        saved = json.loads(self._profile.read_text(encoding="utf-8"))
+        self._profile.write_text(json.dumps(saved | {"AccessToken": token}), encoding="utf-8")
+
+    @property
+    def _profile(self) -> Path:
+        return self.home / ".korat" / "apps" / "checker.json"
+
+    def _events(self, server: str) -> Path:
+        return self.home / f"{server}.txt"
+
+    def events(self, server: str) -> list[str]:
+        """Every start of the server and every call of its tool, in order."""
+        file = self._events(server)
+        return file.read_text(encoding="utf-8").splitlines() if file.exists() else []
 
 
 class Stage:
@@ -436,11 +453,11 @@ def with_current_hub(stage: Stage, older: Path, current: Path, report: Report) -
     report.check(WORKS, "sign in, publish a server, approve it and call its tool", ordinary)
 
     def encrypted() -> None:
-        before = publisher.started()
+        before = publisher.events("notes")
         code, text = set_up_encryption(stage, app, "notes")
         expect(code == 1 and "did not say who it is. Upgrade korat there." in text, f"The setup ended with {code}:\n{text}")
-        expect(publisher.started() == before, "The refused session started the server.")
-    report.check(REFUSED, "an app that requires encryption, with the reason", encrypted)
+        expect(publisher.events("notes") == before, "The refused session reached the server.")
+    report.check(REFUSED, "an app that requires encryption: it says to upgrade the older CLI", encrypted)
 
     print("Current CLI, current hub, to see that the same steps can succeed", flush=True)
     current_publisher = Computer("current-publisher", current, stage)
@@ -454,6 +471,13 @@ def with_current_hub(stage: Stage, older: Path, current: Path, report: Report) -
         expect(code == 0, f"The setup ended with {code}:\n{text}")
         expect_call(another_app.call_encrypted("diary"))
     report.check(WORKS, "an app that requires encryption calls the tool", encrypted_call)
+
+    def expired() -> None:
+        # The hub turns down this token with the words of an older hub. They must not stop the app.
+        another_app.app_token = "expired"
+        expect_call(another_app.call_encrypted("diary"))
+        expect(another_app.app_token != "expired", "The sign-in was not renewed.")
+    report.check(WORKS, "the same app renews a sign-in that the hub no longer accepts", expired)
 
 
 def with_older_hub(stage: Stage, current: Path, report: Report) -> None:
@@ -472,23 +496,26 @@ def with_older_hub(stage: Stage, current: Path, report: Report) -> None:
     report.check(WORKS, "sign in, publish a server, approve it and call its tool", ordinary)
 
     def encrypted() -> None:
+        before = publisher.events("notes")
         code, text = set_up_encryption(stage, app, "notes")
-        expect(code == 1 and "Upgrade the hub" in text, f"The setup ended with {code}:\n{text}")
-    report.check(REFUSED, "an app that requires encryption, with the reason", encrypted)
+        expect(code == 1 and "check its version and upgrade it" in text, f"The setup ended with {code}:\n{text}")
+        expect(publisher.events("notes") == before, "The refused session reached the server.")
+    report.check(REFUSED, "an app that requires encryption: it says to check the version of the hub", encrypted)
 
     def in_the_open() -> None:
-        before = publisher.started()
         owner_app = App(stage.owner)
         owner_app.use("request-access__diary", {})
         wait_for("a request for 'diary'", lambda: stage.owner.approve_pending("diary") or None)
-        # The older hub does not know the declaration and tries. The publisher tells its owner why not.
+        # The older hub does not know the declaration and tries. The reason is only in the output of
+        # the publisher: the app gets no error and just never sees the tool.
         def tried() -> bool | None:
             owner_app.tools()
             return "'diary' accepts only encrypted sessions" in running[0].text or None
         wait_for("the refusal by the publisher", tried)
         expect("diary__read_note" not in owner_app.tools(), "The tool is offered without encryption.")
-        expect(publisher.started() == before, "The refused session started the server.")
-    report.check(REFUSED, "an app without encryption, for a server that accepts only encrypted sessions", in_the_open)
+        expect(not publisher.events("diary"), "The refused session reached the server.")
+    report.check(REFUSED, "an app without encryption, for a server that accepts only encrypted sessions: "
+                          "the publisher says why, the app does not see the tool", in_the_open)
 
 
 def main() -> int:
