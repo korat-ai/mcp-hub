@@ -286,17 +286,26 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
         var id = Guid.NewGuid().ToString("N");
         var answer = await AskAsync(
             new NodeToGatewayMessage { RenewSignIn = new RenewSignIn { AccessToken = accessToken, RequestId = id } },
-            _renewals, "sign-in renewal", cancellationToken, message => message.SignInRenewed.RequestId == id);
+            _renewals, "sign-in renewal", cancellationToken, message => message.SignInRenewed.RequestId == id,
+            RenewalLimit);
         return answer.SignInRenewed.Accepted;
     }
 
+    /// <summary>
+    /// The hub answers within 10 seconds. Asking again costs little, and waiting longer would leave too
+    /// little time for it before the sign-in expires.
+    /// </summary>
+    private static readonly TimeSpan RenewalLimit = TimeSpan.FromSeconds(20);
+
     /// <param name="answersThis">Skips what came too late for an earlier question.</param>
+    /// <param name="limit">When it is shorter than the usual one.</param>
     private async Task<GatewayToNodeMessage> AskAsync(NodeToGatewayMessage question,
         Channel<GatewayToNodeMessage> answers, string name, CancellationToken cancellationToken,
-        Func<GatewayToNodeMessage, bool>? answersThis = null)
+        Func<GatewayToNodeMessage, bool>? answersThis = null, TimeSpan? limit = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(_timeouts.Heartbeat);
+        var wait = limit < _timeouts.Heartbeat ? limit.Value : _timeouts.Heartbeat;
+        deadline.CancelAfter(wait);
         try
         {
             await WriteAsync(question, deadline.Token);
@@ -314,7 +323,7 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
             deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new GatewayDisconnectedException(
-                $"The gateway did not answer a {name} within {_timeouts.Heartbeat.TotalSeconds:F0}s.", ex);
+                $"The gateway did not answer a {name} within {wait.TotalSeconds:F0}s.", ex);
         }
     }
 

@@ -58,6 +58,7 @@ public sealed class CredentialStore
     private readonly string _dir;
     private readonly RefreshDelegate _refresh;
     private readonly TimeSpan _changeLimit;
+    private readonly TimeProvider _clock;
     private string FilePath => Path.Combine(_dir, "credentials");
 
     /// <summary>
@@ -69,8 +70,11 @@ public sealed class CredentialStore
     ///   учётных данных. Тесты передают подделку, поэтому ни один тест не ходит в сеть.
     /// </param>
     /// <param name="changeLimit">How long a change waits for another one. Tests shorten it.</param>
-    public CredentialStore(string? dir = null, RefreshDelegate? refresh = null, TimeSpan? changeLimit = null)
+    /// <param name="clock">Decides whether a token has expired.</param>
+    public CredentialStore(string? dir = null, RefreshDelegate? refresh = null, TimeSpan? changeLimit = null,
+        TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
         _changeLimit = changeLimit ?? ChangeLimit;
         _dir = dir ?? KoratConfigPaths.BaseDir;
         _refresh = refresh ?? RefreshAtProviderAsync;
@@ -168,8 +172,8 @@ public sealed class CredentialStore
         }
     }
 
-    private static bool CanRefresh(CliCredentials creds, TimeSpan validFor) =>
-        IsExpiring(creds, validFor) && !string.IsNullOrWhiteSpace(creds.RefreshToken);
+    private bool CanRefresh(CliCredentials creds, TimeSpan validFor) =>
+        IsExpiring(creds, validFor, _clock) && !string.IsNullOrWhiteSpace(creds.RefreshToken);
 
     /// <summary>
     /// Null when another process holds the lock for too long, or when the directory cannot be
@@ -206,8 +210,8 @@ public sealed class CredentialStore
     }
 
     /// <summary>Истёк ли пропуск — с запасом, чтобы команда не осталась без него на середине.</summary>
-    internal static bool IsExpiring(CliCredentials creds, TimeSpan validFor = default) =>
-        creds.ExpiresAt - DateTimeOffset.UtcNow <=
+    internal static bool IsExpiring(CliCredentials creds, TimeSpan validFor = default, TimeProvider? clock = null) =>
+        creds.ExpiresAt - (clock ?? TimeProvider.System).GetUtcNow() <=
         (validFor > DeviceFlowClient.ExpiryLeeway ? validFor : DeviceFlowClient.ExpiryLeeway);
 
     /// <summary>

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Threading.Channels;
 using Grpc.Core;
 using Korat.Cli.Auth;
@@ -72,33 +73,84 @@ public sealed class SignInRenewalTests : IDisposable
     }
 
     [Fact]
-    public async Task It_starts_long_before_the_token_expires()
+    public async Task A_hub_that_cannot_check_a_token_for_a_moment_cuts_no_session()
     {
+        // The token lives for four minutes. The hub ends the connection 30 seconds after that.
+        var clock = new ManualTime();
+        var start = clock.GetUtcNow();
+        int Seconds() => (int)(clock.GetUtcNow() - start).TotalSeconds;
+        await using var hub = await FakeHub.StartAsync();
+        var attempts = new ConcurrentQueue<int>();
+        AcceptRenewals(hub, _ =>
+        {
+            attempts.Enqueue(Seconds());
+            return Seconds() >= 185;
+        });
+        var old = Expiring(hub) with { ExpiresAt = start.AddMinutes(4) };
+        var store = new CredentialStore(_directory, (_, _) => Task.FromResult<CliCredentials?>(
+            old with { AccessToken = "new", ExpiresAt = clock.GetUtcNow().AddMinutes(4) }), clock: clock);
+        await store.SaveAsync(old);
+        await using var connection = await NodeGatewayConnection.ConnectAsync(hub.Identity(), "node", default, old);
+        var atHub = await hub.NextConnectionAsync();
+        await CallAsync("before");
+        var renewed = false;
+        using var stop = new CancellationTokenSource();
+
+        var renewal = SignInRenewal.RunAsync(connection, store, old,
+            report => renewed |= report == "The sign-in is renewed.", stop.Token, clock: clock);
+        for (var pause = await clock.NextPauseAsync(); !renewed; pause = await clock.NextPauseAsync())
+        {
+            clock.Pass(pause);
+            if (Seconds() >= 270) atHub.Drop(StatusCode.Unauthenticated);
+        }
+
+        await CallAsync("after");
+        Assert.Equal([120, 180, 210], attempts);
+        Assert.Single(hub.Authorizations);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => renewal);
+
+        async Task CallAsync(string text)
+        {
+            await atHub.SendFrameAsync("session", "notes", "call " + text);
+            var call = await connection.IncomingMessages.ReadAsync().AsTask().WaitAsync(FakeHub.Deadline);
+            Assert.Equal("call " + text, call.Frame.Ciphertext.ToStringUtf8());
+            await connection.SendFrameAsync("session", Encoding.UTF8.GetBytes("answer " + text), 1, "server_to_client");
+            Assert.Equal("answer " + text, await atHub.ReadUntilAsync("session", text));
+        }
+    }
+
+    [Fact]
+    public async Task It_starts_long_before_the_token_expires_and_asks_a_provider_that_refuses_only_now_and_then()
+    {
+        var clock = new ManualTime();
+        var start = clock.GetUtcNow();
         await using var hub = await FakeHub.StartAsync();
         AcceptRenewals(hub);
-        var old = Expiring(hub) with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10) };
-        var store = new CredentialStore(_directory, (_, _) => Task.FromResult<CliCredentials?>(
-            old with { AccessToken = "new", ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) }));
+        var attempts = new List<TimeSpan>();
+        var old = Expiring(hub) with { ExpiresAt = start.AddHours(1) };
+        var store = new CredentialStore(_directory, (_, _) =>
+        {
+            attempts.Add(clock.GetUtcNow() - start);
+            return Task.FromResult<CliCredentials?>(null);
+        }, clock: clock);
         await store.SaveAsync(old);
-        Assert.Equal(old, await store.LoadAsync()); // long enough for a command
         await using var connection = await NodeGatewayConnection.ConnectAsync(hub.Identity(), "node", default, old);
         using var stop = new CancellationTokenSource();
 
-        var renewal = SignInRenewal.RunAsync(connection, store, old, Assert.Fail, stop.Token, Soon,
-            firstLead: SignInRenewal.LeadFor(TimeSpan.FromHours(1)));
+        var renewal = SignInRenewal.RunAsync(connection, store, old, _ => { }, stop.Token, clock: clock);
+        while (clock.GetUtcNow() < start.AddHours(2)) clock.Pass(await clock.NextPauseAsync());
+        await clock.NextPauseAsync();
 
-        Assert.Equal("new", (await (await hub.NextConnectionAsync()).NextAsync(Kind.RenewSignIn)).RenewSignIn.AccessToken);
+        Assert.Equal(TimeSpan.FromMinutes(45), attempts[0]);
+        Assert.InRange(attempts.Last(at => at < TimeSpan.FromHours(1)), TimeSpan.FromMinutes(59.9), TimeSpan.FromHours(1));
+        Assert.All(attempts.Zip(attempts.Skip(1), (one, next) => next - one),
+            pause => Assert.InRange(pause, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(2)));
+        // About every two minutes, and a few more right before the token expired.
+        Assert.InRange(attempts.Count, 35, 50);
         stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => renewal);
     }
-
-    [Theory]
-    [InlineData(8 * 60, 15)]
-    [InlineData(60, 15)]
-    [InlineData(20, 10)]
-    [InlineData(4, 2)]
-    public void A_short_lived_token_is_not_renewed_all_the_time(int lifetimeMinutes, int leadMinutes) =>
-        Assert.Equal(TimeSpan.FromMinutes(leadMinutes), SignInRenewal.LeadFor(TimeSpan.FromMinutes(lifetimeMinutes)));
 
     [Fact]
     public async Task Two_processes_that_find_the_same_expired_sign_in_renew_it_once()

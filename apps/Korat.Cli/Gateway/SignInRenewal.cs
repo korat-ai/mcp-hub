@@ -10,34 +10,36 @@ namespace Korat.Cli.Gateway;
 /// </summary>
 internal static class SignInRenewal
 {
-    /// <summary>The first attempt comes this early, so that a provider that fails for some minutes cuts no session.</summary>
-    private static readonly TimeSpan Lead = TimeSpan.FromMinutes(15);
+    /// <summary>
+    /// The first attempt comes this early at most, so that a provider that fails for some minutes cuts
+    /// no session. A token that lives for less than twice as long is renewed at half of its life, not
+    /// all the time.
+    /// </summary>
+    private static readonly TimeSpan LongestLead = TimeSpan.FromMinutes(15);
 
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(30);
 
-    /// <summary>Short enough for several attempts within <see cref="Lead"/>.</summary>
+    private static readonly TimeSpan ShortestPause = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LongestPause = TimeSpan.FromMinutes(2);
-
-    /// <summary>A token that lives for less than twice the usual lead is renewed at half of its life, not all the time.</summary>
-    internal static TimeSpan LeadFor(TimeSpan lifetime) => lifetime / 2 < Lead ? lifetime / 2 : Lead;
 
     /// <param name="presented">The sign-in that opened the connection.</param>
     /// <param name="report">Tells the user once that it does not work, and once that it works again.</param>
     public static async Task RunAsync(NodeGatewayConnection connection, CredentialStore store,
         CliCredentials? presented, Action<string> report, CancellationToken ct,
-        TimeSpan? checkInterval = null, TimeSpan? firstLead = null)
+        TimeSpan? checkInterval = null, TimeProvider? clock = null)
     {
         // Without an issuer it is a token of the hub itself. That one lives for up to a year.
         if (presented?.Issuer is null || !connection.GatewayHello.AcceptsSignInRenewal) return;
 
+        clock ??= TimeProvider.System;
         var known = presented; // what the hub has
-        var lead = firstLead ?? LeadFor(known.ExpiresAt - DateTimeOffset.UtcNow);
+        var lead = LeadNow();
         var usualPause = checkInterval ?? CheckInterval;
         var pause = usualPause;
         var failed = false;
-        for (; ; await Task.Delay(pause, ct))
+        for (; ; await Task.Delay(pause, clock, ct))
         {
-            if (!CredentialStore.IsExpiring(known, lead)) continue;
+            if (!CredentialStore.IsExpiring(known, lead, clock)) continue;
 
             string? failure = null;
             try
@@ -49,7 +51,10 @@ internal static class SignInRenewal
                 else if (current.AccessToken == known.AccessToken)
                     failure = "the sign-in provider gave no new token";
                 else if (await connection.RenewSignInAsync(current.AccessToken, ct))
-                    (known, lead) = (current, LeadFor(current.ExpiresAt - DateTimeOffset.UtcNow));
+                {
+                    known = current;
+                    lead = LeadNow();
+                }
                 else
                     failure = "the hub could not verify the new token";
             }
@@ -68,7 +73,23 @@ internal static class SignInRenewal
             else if (failure is null && failed)
                 report("The sign-in is renewed.");
             failed = failure is not null;
-            pause = !failed ? usualPause : pause * 2 < LongestPause ? pause * 2 : LongestPause;
+            pause = failed ? PauseAfterFailure(pause, Left()) : usualPause;
         }
+
+        TimeSpan Left() => known.ExpiresAt - clock.GetUtcNow();
+        TimeSpan LeadNow() => Shorter(Left() / 2, LongestLead);
     }
+
+    /// <summary>
+    /// Pauses grow, but never beyond half of the time that is left: the next attempt has to come, and
+    /// be answered, before the hub ends the connection. After that moment they only grow.
+    /// </summary>
+    internal static TimeSpan PauseAfterFailure(TimeSpan previous, TimeSpan left)
+    {
+        var next = Shorter(previous * 2, LongestPause);
+        if (left <= TimeSpan.Zero) return next;
+        return Shorter(next, left / 2 > ShortestPause ? left / 2 : ShortestPause);
+    }
+
+    private static TimeSpan Shorter(TimeSpan one, TimeSpan other) => one < other ? one : other;
 }
