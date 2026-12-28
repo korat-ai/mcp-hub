@@ -130,7 +130,7 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
 
         // Well before the hub would have looked at the credential of the stream again.
         Assert.Equal(StatusCode.Unauthenticated, await EndAsync(call));
-        Assert.InRange(DateTimeOffset.UtcNow, expires, expires.AddSeconds(5));
+        AssertNear(expires);
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
         await Task.Delay(expires.AddSeconds(1) - DateTimeOffset.UtcNow);
         await AssertAliveAsync(call);
         Assert.Equal(StatusCode.Unauthenticated, await EndAsync(call));
-        Assert.InRange(DateTimeOffset.UtcNow, expires.AddSeconds(4), expires.AddSeconds(9));
+        AssertNear(expires.AddSeconds(4));
     }
 
     [Fact]
@@ -244,6 +244,10 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
         Assert.True(await call.ResponseStream.MoveNext(timeout.Token), "the hub ended the stream");
         return call.ResponseStream.Current;
     }
+
+    /// <summary>A timer counts whole milliseconds of another clock, so it may ring a little before the time.</summary>
+    private static void AssertNear(DateTimeOffset time) =>
+        Assert.InRange(DateTimeOffset.UtcNow, time.AddMilliseconds(-100), time.AddSeconds(5));
 
     private static async Task<StatusCode> EndAsync(Call call) =>
         (await Assert.ThrowsAsync<RpcException>(() =>
