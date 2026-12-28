@@ -286,6 +286,11 @@ public sealed partial class OrganizationPublicationWebTests
             await using var b = await StartConsentHostAsync(connection, clock: clock, keys: keys,
                 issuance: true, configureServer: Protocol, observer: observer, initialMigration: initialMigration,
                 observeMemberTools: observeMemberTools);
+            if (initialMigration is TransferMigration or OpeningCoverageMigration)
+            {
+                await using var db = Database(a);
+                await AddOwnerColumnsForMemberFixtureAsync(db);
+            }
             a.Configuration[RequestSwitch] = b.Configuration[RequestSwitch] = "true";
             await RegisterConsentClientAsync(a);
             await run(a, b, clock);

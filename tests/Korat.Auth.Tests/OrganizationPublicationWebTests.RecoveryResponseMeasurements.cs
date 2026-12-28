@@ -76,7 +76,7 @@ public sealed partial class OrganizationPublicationWebTests
             await InsertPreResponseHandleAsync(opening);
             // Keep the historical opening, then run the current writer only
             // after all of its registration tables have been installed.
-            await db.Database.MigrateAsync(ct);
+            await UpgradeMemberFixtureAsync(db, ct);
 
             var pending = MintIntentHandle();
             var alsoPending = MintIntentHandle();

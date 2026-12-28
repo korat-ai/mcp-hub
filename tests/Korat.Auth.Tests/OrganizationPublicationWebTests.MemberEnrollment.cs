@@ -15,6 +15,7 @@ public sealed partial class OrganizationPublicationWebTests
         WithActivationStoreAsync(async (db, service, owner, employee, consent, clock, writer, reader) =>
         {
             await db.Database.MigrateAsync("20261226034456_AddMemberActionPolicies");
+            await AddOwnerColumnsForMemberFixtureAsync(db);
             var revision = await service.DecideConsentAsync(employee, consent with { Proof = SyntheticRequestProof() }, default);
             var pending = await db.Set<MemberServiceRequest>().AsNoTracking().SingleAsync(r => r.ConsentRevision == revision);
             var rejected = await Assert.ThrowsAsync<SharingRejected>(() =>
@@ -29,7 +30,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(staged.Activation.Id, original.ActivationId);
             Assert.Equal("serviceWide", original.Mode);
 
-            await db.Database.MigrateAsync();
+            await UpgradeMemberFixtureAsync(db);
             await using var scope = reader.CreateAsyncScope();
             var check = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
             Assert.Equivalent(original, await check.Set<MemberActionPolicyRecord>().AsNoTracking().SingleAsync(), strict: true);
