@@ -61,7 +61,7 @@ public static class LogoutCommand
         var creds = await store.ReadAsync(ct);
         var ofHub = creds is not null && HubSignIn.Issued(creds);
         var revoked = ofHub && await RevokeAsync(creds!, handlerOverride, ct);
-        store.Delete();
+        await store.DeleteAsync();
 
         await output.WriteLineAsync("Credentials removed from this machine.");
         if (!ofHub)

@@ -184,13 +184,13 @@ public sealed class FreshBearerHandlerTests : IDisposable
     {
         var dir = _directory;
         var refreshStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var providerAnswers = new TaskCompletionSource<CliCredentials?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var store = new CredentialStore(
             dir,
-            async (_, ct) =>
+            (_, _) =>
             {
                 refreshStarted.SetResult();
-                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-                return null;
+                return providerAnswers.Task;
             });
         var expired = Sample("expired") with { ExpiresAt = DateTimeOffset.UtcNow.AddHours(-1) };
         await store.SaveAsync(expired, CancellationToken.None);
@@ -204,6 +204,11 @@ public sealed class FreshBearerHandlerTests : IDisposable
         cts.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        Assert.Empty(seen);
+
+        // The renewal itself goes on. The next one waits for it, and then the files are free again.
+        providerAnswers.SetResult(Sample("renewed"));
+        Assert.Equal("renewed", (await new CredentialStore(dir).LoadAsync().WaitAsync(TimeSpan.FromSeconds(5)))!.AccessToken);
         Assert.Empty(seen);
     }
 

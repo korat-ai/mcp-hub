@@ -52,6 +52,9 @@ public sealed class CredentialStore
     /// <summary>Longer than one renewal takes: two requests to the provider, 15 seconds each.</summary>
     private static readonly TimeSpan TurnLimit = TimeSpan.FromSeconds(40);
 
+    /// <summary>Much longer than a change of the file takes.</summary>
+    private static readonly TimeSpan ChangeLimit = TimeSpan.FromSeconds(5);
+
     private readonly string _dir;
     private readonly RefreshDelegate _refresh;
     private string FilePath => Path.Combine(_dir, "credentials");
@@ -79,15 +82,23 @@ public sealed class CredentialStore
     /// ограниченный до 0600, и только потом переименовывается на место, так что пропуск
     /// ни мгновения не лежит с более широкими правами.
     /// </summary>
-    public Task SaveAsync(CliCredentials creds, CancellationToken ct = default)
+    public async Task SaveAsync(CliCredentials creds, CancellationToken ct = default)
     {
         KoratConfigPaths.EnsureDirSecure(_dir);
-
-        var json = JsonSerializer.Serialize(creds, KoratCliJsonContext.Default.CliCredentials);
-
-        PrivateFile.Write(FilePath, json);
-        return Task.CompletedTask;
+        using var change = await HoldFileAsync(ct);
+        Write(creds);
     }
+
+    private void Write(CliCredentials creds) => PrivateFile.Write(FilePath,
+        JsonSerializer.Serialize(creds, KoratCliJsonContext.Default.CliCredentials));
+
+    /// <summary>
+    /// For the moment of a change, and never while the provider is asked. A renewal compares and
+    /// writes in one step this way, and no login or logout falls in between. Without the lock, for
+    /// example because of a process that hangs, the change goes on: what the user asked for is done.
+    /// </summary>
+    private Task<FileStream?> HoldFileAsync(CancellationToken ct = default) =>
+        LockAsync(FilePath + ".write.lock", ChangeLimit, TimeSpan.FromMilliseconds(10), ct);
 
     /// <summary>
     /// Читает учётные данные, обновляя пропуск, если тот истёк (или истечёт вот-вот) и есть
@@ -116,7 +127,7 @@ public sealed class CredentialStore
     {
         // A refresh token works once. The service, `korat up` and any other command can all find the
         // same expired sign-in at the same moment, and only one of them may renew it.
-        using var turn = await WaitForTurnAsync();
+        using var turn = await LockAsync(FilePath + ".lock", TurnLimit, TimeSpan.FromMilliseconds(100));
         if (turn is null)
             return stored;
         stored = await ReadAsync(default);
@@ -128,11 +139,12 @@ public sealed class CredentialStore
             return stored;
 
         // `korat login` and `korat logout` do not wait for the provider. What they did meanwhile counts.
+        using var change = await HoldFileAsync();
         var latest = await ReadAsync(default);
         if (latest != stored)
             return latest;
 
-        await SaveAsync(refreshed);
+        Write(refreshed);
         return refreshed;
     }
 
@@ -143,10 +155,10 @@ public sealed class CredentialStore
     /// Null when another process holds the lock for too long, or when the directory cannot be
     /// written, so that a renewed sign-in could not be saved and would be lost.
     /// </summary>
-    private async Task<FileStream?> WaitForTurnAsync()
+    private static async Task<FileStream?> LockAsync(
+        string path, TimeSpan limit, TimeSpan pause, CancellationToken ct = default)
     {
-        var path = FilePath + ".lock";
-        for (var waited = Stopwatch.StartNew(); waited.Elapsed < TurnLimit; await Task.Delay(100))
+        for (var waited = Stopwatch.StartNew(); waited.Elapsed < limit; await Task.Delay(pause, ct))
         {
             try
             {
@@ -154,7 +166,7 @@ public sealed class CredentialStore
             }
             catch (IOException) when (File.Exists(path))
             {
-                // Another process is renewing it.
+                // Another process has it.
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -165,10 +177,12 @@ public sealed class CredentialStore
     }
 
     /// <summary>Удаляет файл с учётными данными, если он есть.</summary>
-    public void Delete()
+    public async Task DeleteAsync()
     {
-        if (File.Exists(FilePath))
-            File.Delete(FilePath);
+        if (!File.Exists(FilePath))
+            return;
+        using var change = await HoldFileAsync();
+        File.Delete(FilePath);
     }
 
     /// <summary>Истёк ли пропуск — с запасом, чтобы команда не осталась без него на середине.</summary>
