@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.Versioning;
 using Korat.Cli.Commands;
+using Korat.Cli.Util;
 
 namespace Korat.Cli.Tests;
 
@@ -92,6 +94,23 @@ public sealed class WindowsStopTests
             Assert.True(DateTime.Now - opened.StartTime < TimeSpan.FromSeconds(28), "The check took too long.");
         }
         finally { debugger.Kill(); }
+    }
+
+    /// <summary>So that `korat service reinstall` does not start what it cannot finish.</summary>
+    [SkippableFact, SupportedOSPlatform("windows")]
+    public async Task A_command_can_tell_whether_it_would_end_together_with_a_publisher()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "checks a Windows job");
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await PrepareAsync(hub, home);
+        var korat = home.Start("service", "run");
+        var servers = await ServeAsync(hub, korat);
+
+        Assert.All(servers, server => Assert.True(WindowsJob.Ties(server, korat.Process)));
+        using var outside = Process.GetCurrentProcess();
+        Assert.False(WindowsJob.Ties(outside, korat.Process));
+        Assert.False(WindowsJob.Ties(outside, outside)); // not a publisher at all
     }
 
     /// <summary>The task manager does this, and <c>korat service stop</c> without a scheduled task.</summary>

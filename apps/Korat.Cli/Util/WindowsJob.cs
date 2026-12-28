@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -14,6 +15,7 @@ internal sealed class WindowsJob : IDisposable
     private const int ExtendedLimitInformation = 9;
     private const uint BreakawayOk = 0x0800;
     private const uint KillOnJobClose = 0x2000;
+    private const uint QueryAccess = 0x0004;
 
     // Never closed here: Windows does it when this process has ended, however it ended.
     private readonly nint _job;
@@ -22,7 +24,7 @@ internal sealed class WindowsJob : IDisposable
     [SupportedOSPlatform("windows")]
     private WindowsJob()
     {
-        _job = CreateJobObjectW(0, 0);
+        _job = CreateJobObjectW(0, NameFor(Environment.ProcessId));
         if (_job == 0) throw new Win32Exception();
         Limit(KillOnJobClose | BreakawayOk);
         // This process itself, so that no child can start before it belongs to the job.
@@ -59,6 +61,21 @@ internal sealed class WindowsJob : IDisposable
         if (OperatingSystem.IsWindows() && !_serverMayRun) Limit(0);
     }
 
+    /// <summary>Does the end of the publisher <paramref name="publisher"/> also end <paramref name="process"/>?</summary>
+    [SupportedOSPlatform("windows")]
+    public static bool Ties(Process process, Process publisher)
+    {
+        var job = OpenJobObjectW(QueryAccess, false, NameFor(publisher.Id));
+        if (job == 0) return false; // it has none, for example because it is an older version
+        try
+        {
+            return IsProcessInJob(process.SafeHandle, job, out var inside) ? inside : throw new Win32Exception();
+        }
+        finally { CloseHandle(job); }
+    }
+
+    private static string NameFor(int processId) => $"Local\\korat-publisher-{processId}";
+
     [SupportedOSPlatform("windows")]
     private void Limit(uint flags)
     {
@@ -93,7 +110,16 @@ internal sealed class WindowsJob : IDisposable
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern nint CreateJobObjectW(nint attributes, nint name);
+    private static extern nint CreateJobObjectW(nint attributes, [MarshalAs(UnmanagedType.LPWStr)] string name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint OpenJobObjectW(uint access, bool inherit, [MarshalAs(UnmanagedType.LPWStr)] string name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool IsProcessInJob(SafeHandle process, nint job, out bool inside);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(nint handle);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetInformationJobObject(nint job, int kind, in ExtendedLimits limits, int size);

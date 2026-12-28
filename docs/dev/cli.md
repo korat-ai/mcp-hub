@@ -471,6 +471,9 @@ Windows job (`Util/WindowsJob.cs`), and Windows then ends everything in it. Afte
 release what is left, for example a browser that a server has opened. They do not if the end of a
 server could not be confirmed, also on an earlier connection.
 
+On Windows, `korat service reinstall` and `uninstall` change nothing and exit with 1 when an MCP
+server of the service runs them. Stopping the service would end the command as well, before it is done.
+
 ---
 
 ## 5. `connect` — Encrypted Access for One App

@@ -120,6 +120,12 @@ public static class ServiceCommand
             return;
         }
 
+        await UninstallWithControllerAsync(ctrl);
+    }
+
+    internal static async Task UninstallWithControllerAsync(IServiceController ctrl)
+    {
+        if (RefusesToEndItself(ctrl)) return;
         try
         {
             await ctrl.UninstallAsync();
@@ -146,11 +152,27 @@ public static class ServiceCommand
     }
 
     /// <summary>
+    /// The command would end in the middle, and the service could stay stopped or without its
+    /// autostart. So it says no before it changes anything.
+    /// </summary>
+    private static bool RefusesToEndItself(IServiceController ctrl)
+    {
+        if (!ctrl.StoppingEndsThisCommand()) return false;
+        Console.Error.WriteLine(
+            "An MCP server of the publisher runtime runs this command, and stopping the runtime would end both. " +
+            "Nothing was changed. Run the command in a terminal of its own.");
+        Environment.ExitCode = 1;
+        return true;
+    }
+
+    /// <summary>
     /// Core reinstall logic: uninstall (ignore absent), then install.
     /// Extracted as an internal method so tests can inject a stub controller.
     /// </summary>
     internal static async Task ReinstallWithControllerAsync(IServiceController ctrl)
     {
+        if (RefusesToEndItself(ctrl)) return;
+
         // Uninstall (best-effort — ignore "not installed" / "not found" errors).
         try
         {
