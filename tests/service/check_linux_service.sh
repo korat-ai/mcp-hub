@@ -34,12 +34,11 @@ clean_up() {
     if [ "$status" != 0 ]; then sudo journalctl --no-pager -n 100 "_UID=$uid"; fi
     sudo loginctl disable-linger "$user" || problem "$user would still be started with the machine"
     sudo systemctl stop "user@$uid.service" "user-runtime-dir@$uid.service" || problem "the systemd of $user did not stop"
-    # After a crash the machine still writes its report, as this user.
-    for _ in $(seq 50); do running > /dev/null || break; sleep 0.2; done
-    if running; then
+    # If the tests have crashed, Ubuntu's apport still writes a report with the rights of this user.
+    for _ in $(seq 100); do pgrep -x apport > /dev/null || break; sleep 0.2; done
+    if pgrep -l -u "$uid"; then
       problem "these processes of $user were still running"
       sudo pkill -KILL -u "$uid"
-      sudo pkill -KILL -U "$uid"
       sleep 1
     fi
     sudo rm -f "$rights" || problem "$rights is left"
@@ -53,7 +52,6 @@ clean_up() {
   if [ "$status" = 0 ] && [ "$problems" != 0 ]; then status=1; fi
   exit "$status"
 }
-running() { pgrep -l -u "$uid" || pgrep -l -U "$uid"; } # the effective or the real user
 problem() {
   echo "Clean-up: $1." >&2
   problems=$((problems + 1))
