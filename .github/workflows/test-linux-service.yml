@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        break: [skipped, missing, crash, build]
+        break: [crash]
     steps:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,5 +67,6 @@ jobs:
           echo "EXPERIMENT ${{ matrix.break }}: exit code $code"
           echo "EXPERIMENT account: $(getent passwd korat-check || echo gone), home: $(ls -d /home/korat-check 2>/dev/null || echo gone), sudo: $(sudo ls /etc/sudoers.d/korat-check 2>/dev/null || echo gone), linger: $(ls /var/lib/systemd/linger 2>/dev/null | tr '\n' ' ')"
           for id in 1001 1002 1003; do echo "EXPERIMENT uid $id: $(getent passwd $id || echo no account), processes $(pgrep -u $id | wc -l), files $(sudo find / -xdev -uid $id 2>/dev/null | wc -l)"; done
+          sudo find / -xdev -uid 1002 -exec ls -ld {} + 2>/dev/null | sed "s/^/EXPERIMENT left: /"
           echo "EXPERIMENT new in /tmp: $(ls /tmp | sort | comm -13 ~/before - | tr '\n' ' ')"
           exit $code
