@@ -32,8 +32,9 @@ mod wire {
     tonic::include_proto!("korat.relay.v1");
 }
 use wire::{
-    AccessDenied, CloseSession, E2eKeyConfirm, E2eKeyOffer, FrameMetadata, GatewayHello,
-    GatewayToNodeMessage, HeartbeatAck, NodeToGatewayMessage, PublishMcpServerAck, RelayFrame,
+    AccessDenied, CloseSession, E2eKeyConfirm, E2eKeyOffer, E2eNotSupported, FrameMetadata,
+    GatewayHello, GatewayToNodeMessage, HeartbeatAck, NodeToGatewayMessage, PublishMcpServerAck,
+    RelayFrame, SessionOpened,
     gateway_to_node_message::Payload as Down,
     node_gateway_service_server::{NodeGatewayService, NodeGatewayServiceServer},
     node_to_gateway_message::Payload as Up,
@@ -231,6 +232,8 @@ impl Connection {
         assert!(server.command.starts_with("rust-stdio-v1:"));
         assert!(server.display_name.starts_with("Synthetic Runbooks ["));
         assert!(server.args.is_empty());
+        // The hub relies on this to offer the server only where it can be used.
+        assert!(server.encrypted_only);
         self.send(Down::PublishMcpServerAck(PublishMcpServerAck {
             request_id: String::new(),
             mcp_server_id: SERVER.into(),
@@ -528,6 +531,24 @@ async fn unsupported_or_invalid_input_never_starts_the_child() {
             direction: "client_to_server".into(),
             mcp_server_id: SERVER.into(),
             ciphertext: INIT.to_vec(),
+            ..Default::default()
+        }))
+        .await;
+    relay.expect_close(SESSION, "e2e-required").await;
+    // The declaration is no protection. A gateway that ignores it gets the same refusal, both when
+    // it opens a session without a key exchange and when it says that the app has none.
+    relay
+        .send(Down::SessionOpened(SessionOpened {
+            session_id: SESSION.into(),
+            ..Default::default()
+        }))
+        .await;
+    relay
+        .expect_close(SESSION, "unsupported-session-open")
+        .await;
+    relay
+        .send(Down::E2eNotSupported(E2eNotSupported {
+            session_id: SESSION.into(),
             ..Default::default()
         }))
         .await;
