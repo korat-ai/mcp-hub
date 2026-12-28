@@ -33,6 +33,29 @@ public sealed class WindowsStopTests
         Assert.Equal(0, exitCode);
     }
 
+    /// <summary>There the service does not end by itself when somebody has to sign in.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_key_in_the_console_stops_a_service_that_waits_for_a_sign_in(bool refused)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "checks a Windows console");
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        if (refused) await hub.SignInAsync(home);
+        var korat = home.Start("service", "run");
+        if (refused)
+        {
+            var connection = await hub.NextConnectionAsync();
+            hub.Answer = message => message.PayloadCase == Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase.Hello
+                ? [FakeHub.Deny("Invalid node auth token")] : null;
+            connection.Drop(Grpc.Core.StatusCode.Unauthenticated);
+        }
+        await korat.SaysAsync(refused ? "Run `korat login` to sign in again." : "Run `korat login` first.");
+
+        Assert.Equal(0, await korat.InterruptAsync());
+    }
+
     /// <summary>For example a browser with a sign-in page. Only a forced end takes it along.</summary>
     [SkippableFact]
     public async Task An_orderly_stop_leaves_open_what_a_server_has_started_for_the_user()

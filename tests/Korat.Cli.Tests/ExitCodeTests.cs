@@ -17,7 +17,6 @@ public sealed class ExitCodeTests
     [InlineData("mcp", "list")]
     [InlineData("runtimes")]
     [InlineData("connect", "files")]
-    [InlineData("service", "run")]
     [InlineData("login", "--cloud", "http://127.0.0.1:1", "--issuer", "http://127.0.0.1:1", "--no-browser")]
     public async Task A_command_that_failed_exits_with_1(params string[] arguments)
     {

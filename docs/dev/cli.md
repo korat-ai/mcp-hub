@@ -356,7 +356,7 @@ A token of a provider cannot be revoked from here: the provider has **no revocat
 
 `korat up` is a **foreground debug mode**: it keeps the local publisher runtime online, serves all registered MCP servers, and exits when the terminal closes.
 
-`korat service install` installs an OS-managed background daemon (`korat service run`) that does the same but persists across sessions, auto-starts at login, and reconciles live when `korat mcp add` / `korat mcp remove` edits `config.json`: it publishes new servers and servers whose command changed, and unpublishes removed ones. launchd and systemd also restart it after a crash.
+`korat service install` installs an OS-managed background daemon (`korat service run`) that does the same but persists across sessions, auto-starts at login, and reconciles live when `korat mcp add` / `korat mcp remove` edits `config.json`: it publishes new servers and servers whose command changed, and unpublishes removed ones. The OS also restarts it after a crash.
 
 The service mechanism differs by OS:
 
@@ -364,7 +364,7 @@ The service mechanism differs by OS:
 |---|---|---|
 | macOS | launchd `LaunchAgent` | `~/Library/LaunchAgents/ai.korat.node.plist`; `KeepAlive=true`; PATH captured at install. |
 | Linux | `systemd --user` | `~/.config/systemd/user/korat-node.service`; `Restart=on-failure`; PATH captured at install. A service installed before the CLI wrote paths with spaces correctly keeps its old file until `korat service reinstall`. |
-| Windows | Per-user Scheduled Task | Task name `KoratNode`; trigger `ONLOGON`; `/RL LIMITED /IT` (user session, no admin). Runs in the user's interactive session so per-user `npx`/`uvx`/`node` installs resolve correctly. Note: no auto-restart on crash — the daemon reconnects on stream loss; a hard crash restarts at next logon. Where the Task Scheduler is not available, a registry Run entry starts the daemon instead. The daemon records its process id in `~/.korat/service.pid`, and `service uninstall` stops only that process. |
+| Windows | Per-user Scheduled Task | Task name `KoratNode`, without administrator rights. Runs in the user's interactive session so per-user `npx`/`uvx`/`node` installs resolve correctly. Starts at sign-in, and within a minute after the daemon has ended, for example after a crash. Also runs on battery power and without a time limit. A service installed by an earlier version keeps its old settings until `korat service reinstall`. Where the Task Scheduler is not available, a registry Run entry starts the daemon at sign-in instead, and nothing restarts it after a crash. The daemon records its process id in `~/.korat/service.pid`. `service status` reads it, and `service uninstall` stops only that process. One daemon runs at a time: one that starts, also by hand, ends the recorded one. When Windows does not tell whether the task exists, `service uninstall` still removes the registry entry, but fails with exit code 1. |
 
 Source: `apps/Korat.Cli/Commands/UpCommand.cs`, `apps/Korat.Cli/Commands/ServiceCommand.cs`, `apps/Korat.Cli/Gateway/NodeGatewayConnection.cs`.
 
@@ -441,11 +441,13 @@ an expired token.
 |---|---|
 | Stream lost, no heartbeat answer, hub not reachable | Reconnects |
 | Hello refused | Reconnects, and prints the hub's reason with a hint to run `korat login`. The hub also refuses while it cannot check a token, so this can pass. |
-| Hub ends an open stream as `Unauthenticated` (the token was revoked or expired) | Reconnects once with the credentials now on disk. If the hub refuses those too, it asks for `korat login` and exits with 1. |
+| Hub ends an open stream as `Unauthenticated` (the token was revoked or expired) | Reconnects once with the credentials now on disk. If the hub refuses those too, it asks for `korat login` and exits with 1, except for the service on Windows. |
 
 On macOS and Linux the service manager starts the daemon again after that exit, so
-it comes back by itself after `korat login`. On Windows, or when you started the
-runtime by hand, start it again.
+it comes back by itself after `korat login`. On Windows each start would open a
+window, so `service run` does not exit there: it looks for a new sign-in every five
+seconds. It does the same when nobody is signed in at its start. `korat up` always
+exits, so start it again.
 
 ### Declaring servers
 
@@ -481,6 +483,9 @@ server could not be confirmed, also on an earlier connection.
 
 On Windows and Linux, `korat service reinstall` and `uninstall` change nothing and exit with 1 when an
 MCP server of the service runs them. Stopping the service would end the command as well, before it is done.
+
+Windows lets only an administrator change or remove a scheduled task that was created in a terminal opened
+as administrator. In an ordinary terminal both commands say so, change nothing and exit with 1.
 
 ---
 

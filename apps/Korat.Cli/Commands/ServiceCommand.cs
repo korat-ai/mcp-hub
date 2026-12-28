@@ -96,6 +96,9 @@ public static class ServiceCommand
             return;
         }
 
+        // There it replaces the runtime that runs, and that would end this command as well.
+        if (OperatingSystem.IsWindows() && RefusesToEndItself(ctrl)) return;
+
         try
         {
             await ctrl.InstallAsync();
@@ -237,6 +240,7 @@ public static class ServiceCommand
     // ─────────────────────────────────────────────────────────────────────────
 
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(25);
+    private static readonly TimeSpan SignInCheckInterval = TimeSpan.FromSeconds(5);
 
     // Hello precedes sync. Refresh only the local server list on each attempt, keeping
     // the original publisher and endpoint. Sync still requires its own authoritative
@@ -255,14 +259,31 @@ public static class ServiceCommand
 
     private static async Task RunDaemonAsync()
     {
+        // Before anything that waits: `korat service uninstall` has to find this process, and only this one.
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                ScheduledTaskController.TakeOver();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[service] This process cannot become the only publisher runtime: {ex.Message}");
+                Environment.ExitCode = 1;
+                return;
+            }
+        }
+
         // ── Credentials & identity ──────────────────────────────────────────
         var credStore = new CredentialStore();
         var cliCreds = await credStore.LoadAsync();
         if (cliCreds is null)
         {
             Console.Error.WriteLine("[service] Not authenticated. Run `korat login` first.");
-            Environment.ExitCode = 1;
-            return;
+            using var stop = new CancellationTokenSource();
+            using var stopSignals = new ShutdownSignals(stop);
+            cliCreds = await WaitForSignInAsync(credStore, null, stop.Token);
+            if (cliCreds is null) return;
         }
 
         var identityStore = new LocalIdentityStore();
@@ -281,18 +302,6 @@ public static class ServiceCommand
         using var cts = new CancellationTokenSource();
         using var signals = new ShutdownSignals(cts);
         using var job = WindowsJob.Start();
-
-        if (OperatingSystem.IsWindows())
-        {
-            try
-            {
-                ScheduledTaskController.RecordCurrentProcess();
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[service] `korat service uninstall` will not find this process: {ex.Message}");
-            }
-        }
 
         var nodeName = Environment.MachineName;
 
@@ -337,8 +346,10 @@ public static class ServiceCommand
                 Console.Error.WriteLine(
                     $"[service] The hub at {identity.CloudUrl} no longer accepts this sign-in: {ex.Reason}. " +
                     "Run `korat login` to sign in again.");
-                Environment.ExitCode = 1;
-                break;
+                cliCreds = await WaitForSignInAsync(credStore, cliCreds, cts.Token);
+                if (cliCreds is null) break;
+                credentialRejected = false;
+                continue;
             }
             catch (Exception ex)
             {
@@ -567,6 +578,35 @@ public static class ServiceCommand
         }
 
         Console.WriteLine("[service] Publisher runtime stopped.");
+    }
+
+    /// <summary>
+    /// Only a person can go on from here. launchd and systemd start the runtime again after its exit
+    /// and nobody sees it. On Windows every start opens a window, so the runtime stays and looks for
+    /// a sign-in other than <paramref name="refused"/>. Returns null when it has to end.
+    /// </summary>
+    private static async Task<CliCredentials?> WaitForSignInAsync(
+        CredentialStore store, CliCredentials? refused, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Environment.ExitCode = 1;
+            return null;
+        }
+
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(SignInCheckInterval, ct);
+                if (await store.LoadAsync(ct) is { } found && found.AccessToken != refused?.AccessToken)
+                    return found;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     /// <summary>Did `korat login` switch this machine to a hub other than the connected one?</summary>
