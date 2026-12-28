@@ -45,16 +45,23 @@ Description=Korat publisher runtime — publishes local MCP servers to Korat
 After=network.target
 
 [Service]
-ExecStart="{exePath}" service run
+ExecStart={Quote(exePath)} service run
 Restart=on-failure
 RestartSec=5
-WorkingDirectory={home}
-Environment=PATH={path}
-Environment=HOME={home}
+WorkingDirectory={EscapePercent(home)}
+Environment={Quote($"PATH={path}")}
+Environment={Quote($"HOME={home}")}
 
 [Install]
 WantedBy=default.target
 """;
+
+    /// <summary>One word for systemd, which otherwise ends it at a space and drops the rest.</summary>
+    private static string Quote(string word) =>
+        $"\"{EscapePercent(word).Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n")}\"";
+
+    /// <summary>A percent sign starts a specifier of systemd. <c>WorkingDirectory=</c> needs only this: there, quotes would be part of the path.</summary>
+    private static string EscapePercent(string value) => value.Replace("%", "%%");
 
     // ── IServiceController ───────────────────────────────────────────────────
 
