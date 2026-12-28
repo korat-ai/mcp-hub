@@ -19,6 +19,17 @@ message shapes; this document covers semantics the proto comments cannot express
 - The cloud checks the token again while the stream is open. When it has been revoked or has
   expired, the stream ends with the gRPC status `Unauthenticated`. Do not reconnect with the
   same token.
+- A token of the sign-in provider (§5) expires long before the stream that it opened. When
+  `GatewayHello.accepts_sign_in_renewal` is true, get a new token shortly before that and send
+  `RenewSignIn { access_token }` on the open stream. The cloud answers
+  `SignInRenewed { accepted }`:
+  - `true`: the stream goes on with the new token.
+  - `false`: the cloud could not verify the token. Nothing has changed; try again later.
+  - A valid token that is not for the active account that opened the stream ends the stream with
+    `Unauthenticated`.
+- A node that does this lists `renew-sign-in` in `NodeHello.capabilities`. Without
+  `accepts_sign_in_renewal` do not send `RenewSignIn`: an older cloud does not answer it, and other
+  tokens are not renewed this way.
 
 ## 2. Heartbeat & presence
 

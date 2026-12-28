@@ -74,6 +74,9 @@ internal sealed class ConnectionContext
     /// </summary>
     public string AgentId { get; set; } = string.Empty;
 
+    /// <summary>The stream was opened with a token of the sign-in provider, which expires long before it.</summary>
+    public bool CanRenewSignIn { get; set; }
+
     /// <summary>User-facing runtime/consumer name captured from NodeHello.</summary>
     public string DisplayName { get; set; } = string.Empty;
 }
@@ -200,6 +203,7 @@ public sealed class NodeGatewayService(
             apps: apps);
         conn.BearerUserId = bearerResult.UserId;
         conn.App = bearerResult.App;
+        conn.CanRenewSignIn = bearerResult.SsoSubject is not null;
         conn.BearerPresentButInvalid = bearerResult.Outcome == BearerOutcome.Invalid;
 
         // The stream outlives the check above by days, so it ends when its credential does.
@@ -301,6 +305,14 @@ public sealed class NodeGatewayService(
                         // ARCH-HIGH-1: bind heartbeat attribution to the Hello-authenticated
                         // NodeId on this stream — ignore whatever the wire payload claims.
                         await HandleHeartbeatAsync(message.Heartbeat, conn, responseStream, streamToken);
+                        break;
+                    case NodeToGatewayMessage.PayloadOneofCase.RenewSignIn:
+                        if (await RenewSignInAsync(message.RenewSignIn, bearerResult, responseStream, streamToken))
+                            break;
+                        logger.LogInformation(
+                            "Node stream closed: the new sign-in is not that of its account user={UserId}",
+                            bearerResult.UserId);
+                        await credentialLost.CancelAsync();
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.PublishMcpServer:
                         // cloud-m3: publisher-only message — reject if this stream is an agent.
@@ -562,6 +574,33 @@ public sealed class NodeGatewayService(
         // Trailers would wait behind the data the peer does not read. A reset does not.
         if (peerStalled.IsCancellationRequested)
             context.GetHttpContext().Abort();
+    }
+
+    /// <summary>Answers a new sign-in on an open stream. False when the stream must end instead.</summary>
+    private async Task<bool> RenewSignInAsync(RenewSignIn renewal, GrpcBearerResult credential,
+        IServerStreamWriter<GatewayToNodeMessage> responseStream, CancellationToken ct)
+    {
+        RenewalOutcome outcome;
+        // The other messages of this stream wait meanwhile, and the provider may not answer.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            outcome = await GrpcAuthHelper.RenewAsync(
+                credential, renewal.AccessToken, ssoTokens, ssoIdentities, limit.Token);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // An unreachable provider or database is no reason to cut the sessions on this stream.
+            logger.LogWarning("Sign-in renewal failed errorType={ErrorType}", ex.GetType().Name);
+            outcome = RenewalOutcome.NotVerified;
+        }
+        if (outcome == RenewalOutcome.Refused) return false;
+        await responseStream.WriteAsync(new GatewayToNodeMessage
+        {
+            SignInRenewed = new SignInRenewed { Accepted = outcome == RenewalOutcome.Accepted }
+        }, ct);
+        return true;
     }
 
     /// <summary>
@@ -886,6 +925,7 @@ public sealed class NodeGatewayService(
                 // from the Bearer token above); this makes it observable to the client.
                 ResolvedSpaceId = conn.SpaceId.Value,
                 ConsumerId = conn.App?.ConsumerId.Value ?? "",
+                AcceptsSignInRenewal = conn.CanRenewSignIn,
             }
         }, cancellationToken);
         return true;

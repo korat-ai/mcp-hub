@@ -1,0 +1,195 @@
+using System.Collections.Concurrent;
+using Korat.Cli.Auth;
+using Korat.Cli.Gateway;
+using Korat.Relay.V1;
+using Microsoft.AspNetCore.Http;
+using Kind = Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase;
+
+namespace Korat.Cli.Tests;
+
+/// <summary>
+/// A token of the sign-in provider expires long before the connection that it opened. The runtime
+/// renews it and hands the new one to the hub over that same connection.
+/// </summary>
+public sealed class SignInRenewalTests : IDisposable
+{
+    private static readonly TimeSpan Soon = TimeSpan.FromMilliseconds(20);
+    private readonly string _directory = Directory.CreateTempSubdirectory("korat-renewal-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    [Theory]
+    [InlineData("service", "run")]
+    [InlineData("up")]
+    public async Task A_runtime_hands_its_new_sign_in_to_the_hub_over_the_open_connection(params string[] command)
+    {
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        var provider = new Provider(hub);
+        AcceptRenewals(hub);
+        // The command reads the sign-in twice until it is connected. The token that opens the
+        // connection is about to expire, and the next one is not.
+        provider.Lifetimes.Enqueue(TimeSpan.FromSeconds(30));
+        provider.Lifetimes.Enqueue(TimeSpan.FromSeconds(30));
+        await SignInAsync(hub, home);
+
+        home.Start(command);
+
+        var connection = await hub.NextConnectionAsync();
+        Assert.Equal("Bearer access-2", connection.Authorization);
+        Assert.Contains("renew-sign-in", connection.Hello.Capabilities);
+        Assert.Equal("access-3", (await connection.NextAsync(Kind.RenewSignIn)).RenewSignIn.AccessToken);
+        Assert.True(connection.IsOpen);
+        Assert.Single(hub.Authorizations);
+        Assert.Equal("access-3", (await new CredentialStore(home.KoratDirectory).LoadAsync())!.AccessToken);
+    }
+
+    [Fact]
+    public async Task Two_processes_that_find_the_same_expired_sign_in_renew_it_once()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        var provider = new Provider(hub) { Pause = TimeSpan.FromSeconds(2) };
+        await SignInAsync(hub, home);
+
+        home.Start("up");
+        home.Start("service", "run");
+
+        // The provider accepts a refresh token once. A second request would have failed.
+        Assert.Equal("Bearer access-1", (await hub.NextConnectionAsync()).Authorization);
+        Assert.Equal("Bearer access-1", (await hub.NextConnectionAsync()).Authorization);
+        Assert.Equal(["refresh-0"], provider.Presented);
+    }
+
+    [Fact]
+    public async Task It_tries_again_until_the_hub_has_the_new_sign_in_and_says_so_once()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        var renewals = 0;
+        AcceptRenewals(hub, _ => ++renewals > 2);
+        var asked = 0;
+        var store = new CredentialStore(_directory, (old, _) => Task.FromResult<CliCredentials?>(++asked > 2
+            ? old with { AccessToken = "new", ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) }
+            : null));
+        var old = Expiring(hub);
+        await store.SaveAsync(old);
+        await using var connection = await NodeGatewayConnection.ConnectAsync(hub.Identity(), "node", default, old);
+        var reports = new ConcurrentQueue<string>();
+        using var stop = new CancellationTokenSource();
+
+        var renewal = SignInRenewal.RunAsync(connection, store, old, reports.Enqueue, stop.Token, Soon);
+
+        for (var waited = 0; reports.Count < 2 && waited < 200; waited++) await Task.Delay(50);
+        await Task.Delay(200);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => renewal);
+        Assert.Collection(reports,
+            report => Assert.Contains("gave no new token", report),
+            report => Assert.Equal("The sign-in is renewed.", report));
+        Assert.Equal((3, 3), (asked, renewals));
+    }
+
+    [Theory]
+    [InlineData("an older hub")]
+    [InlineData("a token of the hub itself")]
+    public async Task Without_need_it_neither_asks_the_provider_nor_tells_the_hub(string why)
+    {
+        await using var hub = await FakeHub.StartAsync();
+        if (why != "an older hub") AcceptRenewals(hub);
+        var store = new CredentialStore(_directory,
+            (_, _) => throw new InvalidOperationException("The provider was asked."));
+        var old = Expiring(hub);
+        if (why != "an older hub") old = old with { Issuer = null };
+        await store.SaveAsync(old);
+        await using var connection = await NodeGatewayConnection.ConnectAsync(hub.Identity(), "node", default, old);
+
+        // Ends at once, because nothing will ever need to be renewed on this connection.
+        await SignInRenewal.RunAsync(connection, store, old, Assert.Fail, default, Soon).WaitAsync(FakeHub.Deadline);
+    }
+
+    [Fact]
+    public async Task A_sign_in_to_another_hub_is_not_sent_to_this_one()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        AcceptRenewals(hub, _ => throw new InvalidOperationException("The hub got a token of another hub."));
+        var old = Expiring(hub);
+        var store = new CredentialStore(_directory, (_, _) => Task.FromResult<CliCredentials?>(null));
+        await store.SaveAsync(old with
+        {
+            AccessToken = "of another hub", CloudUrl = "https://another.example", ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+        });
+        await using var connection = await NodeGatewayConnection.ConnectAsync(hub.Identity(), "node", default, old);
+        var reported = new TaskCompletionSource<string>();
+        using var stop = new CancellationTokenSource();
+
+        var renewal = SignInRenewal.RunAsync(connection, store, old, text => reported.TrySetResult(text), stop.Token, Soon);
+
+        Assert.Contains("no longer signed in to this hub", await reported.Task.WaitAsync(FakeHub.Deadline));
+        await connection.SendHeartbeatAsync();
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => renewal);
+    }
+
+    // ── helpers ───────────────────────────────────────────────────────────────
+
+    private static void AcceptRenewals(FakeHub hub, Func<string, bool>? accept = null) =>
+        hub.Answer = message => message.PayloadCase switch
+        {
+            Kind.Hello => [new() { Hello = new() { GatewayId = "gateway", ConnectionId = "connection", AcceptsSignInRenewal = true } }],
+            Kind.RenewSignIn => [new() { SignInRenewed = new() { Accepted = accept?.Invoke(message.RenewSignIn.AccessToken) ?? true } }],
+            _ => null,
+        };
+
+    private static CliCredentials Expiring(FakeHub hub) =>
+        new("access-0", "openid", DateTimeOffset.UtcNow, hub.CloudUrl, "refresh-0", hub.CloudUrl + "/");
+
+    private static async Task SignInAsync(FakeHub hub, KoratHome home)
+    {
+        await new CredentialStore(home.KoratDirectory).SaveAsync(Expiring(hub));
+        home.Config.Save(hub.Identity());
+    }
+
+    /// <summary>A sign-in provider that accepts every refresh token once and gives the next one with the answer.</summary>
+    private sealed class Provider
+    {
+        private int _issued;
+
+        public Provider(FakeHub hub) => hub.Rest = async context =>
+        {
+            if (context.Request.Path == "/.well-known/openid-configuration")
+            {
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    token_endpoint = hub.CloudUrl + "/token",
+                    device_authorization_endpoint = hub.CloudUrl + "/device",
+                });
+                return;
+            }
+            if (context.Request.Path != "/token")
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+            var token = (await context.Request.ReadFormAsync())["refresh_token"].ToString();
+            Presented.Enqueue(token);
+            await Task.Delay(Pause);
+            if (token != $"refresh-{_issued}")
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await context.Response.WriteAsJsonAsync(new { error = "invalid_grant" });
+                return;
+            }
+            var number = ++_issued;
+            await context.Response.WriteAsJsonAsync(new
+            {
+                access_token = $"access-{number}",
+                refresh_token = $"refresh-{number}",
+                expires_in = (int)(Lifetimes.TryDequeue(out var lifetime) ? lifetime : TimeSpan.FromHours(1)).TotalSeconds,
+            });
+        };
+
+        public TimeSpan Pause { get; init; }
+        public ConcurrentQueue<TimeSpan> Lifetimes { get; } = new();
+        public ConcurrentQueue<string> Presented { get; } = new();
+    }
+}

@@ -143,6 +143,7 @@ The CLI maintains two separate on-disk stores with distinct security properties.
 | File | Class | Content | Unix mode |
 |---|---|---|---|
 | `~/.korat/credentials` | `CliCredentials` | Access and refresh token, scope, expiry, cloud URL, issuer | `0600` (atomic temp-rename write) |
+| `~/.korat/credentials.lock` | — | Empty. Lets one process at a time renew the sign-in | umask |
 | `config.json` (see paths below) | `LocalIdentity` | NodeId, CloudUrl, CloudGrpcUrl, SpaceId, McpServers | `0600` |
 
 `CliCredentials` is a positional record defined in `apps/Korat.Cli/Auth/CredentialStore.cs`:
@@ -331,10 +332,14 @@ Key implementation details:
 
 The access token lives hours, not forever, so `CredentialStore.LoadAsync` renews it in place: if the token is expired (or within `DeviceFlowClient.ExpiryLeeway` of expiring), it exchanges the refresh token via `grant_type=refresh_token` and saves the result. Every command already calls `LoadAsync`, so none of them has to know about expiry.
 
-Two properties are easy to get wrong and are covered by tests:
+Three properties are easy to get wrong and are covered by tests:
 
 - The provider **rolls** the refresh token — the response carries a new one and the old is dead after the exchange. Storing the old one breaks the *next* renewal, hours later, with nothing wrong at the moment of the bug.
 - When renewal fails (provider unreachable, no answer within 15 seconds, session ended), the store keeps the expired credentials rather than deleting them. A provider outage must not read as "you were never logged in". `korat doctor` then reports `renewal did not succeed` rather than a bare "expired".
+
+- Only one process renews at a time, because the second one would present a refresh token that is already dead. `LoadAsync` takes `~/.korat/credentials.lock`, reads the file again, and asks the provider only if the token is still expired. If `korat login` or `korat logout` changed the file while the provider was asked, their result stays.
+
+`up` and `service run` also hand the renewed token to the hub over the open connection (`SignInRenewal`), so the sessions on it go on. They look every 30 seconds whether the token is about to expire. If the renewal fails, they say so once and try again, at most five minutes apart. Older hubs do not announce `accepts_sign_in_renewal` and get no token this way.
 
 A credentials file written before the move to the provider carries no usable token under the new field names; `LoadAsync` reports it as not-logged-in and asks for `korat login`.
 

@@ -186,6 +186,9 @@ public static class UpCommand
                             FrameDispatchLoopAsync(connection, bridge, identity, buffered!, iterCts.Token));
                         var heartbeatTask = Task.Run(() =>
                             HeartbeatLoopAsync(connection, iterCts.Token));
+                        var signedInWith = cliCreds;
+                        var renewalTask = Task.Run(() => SignInRenewal.RunAsync(connection, credStore, signedInWith,
+                            Console.Error.WriteLine, iterCts.Token));
 
                         try
                         {
@@ -197,6 +200,7 @@ public static class UpCommand
                             iterCts.Cancel();
                             try { await frameTask; } catch { /* swallow on shutdown */ }
                             try { await heartbeatTask; } catch { /* swallow on shutdown */ }
+                            try { await renewalTask; } catch { /* swallow on shutdown */ }
                         }
 
                         if (cts.IsCancellationRequested)

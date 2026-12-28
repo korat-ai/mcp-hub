@@ -35,6 +35,22 @@ public readonly record struct GrpcBearerResult(BearerOutcome Outcome, Guid? User
     public AppStream? App { get; init; }
 }
 
+/// <summary>Outcome of <see cref="GrpcAuthHelper.RenewAsync"/>.</summary>
+public enum RenewalOutcome
+{
+    /// <summary>A new token of the person who opened the stream.</summary>
+    Accepted,
+
+    /// <summary>The token is not valid, or cannot be verified right now. The stream stays as it was.</summary>
+    NotVerified,
+
+    /// <summary>
+    /// The token is valid, but not for the active account that opened the stream: somebody else signed
+    /// in, or the account was suspended. The stream must end.
+    /// </summary>
+    Refused,
+}
+
 /// <summary>
 /// Pure helper for resolving call-level authentication from gRPC call metadata.
 ///
@@ -113,7 +129,8 @@ public static class GrpcAuthHelper
     /// revoked nor expired, the owner still lets the app in, or the sign-in provider's subject still
     /// belongs to an active account.
     /// The expiry of a sign-in provider token is deliberately not checked here: it is short-lived
-    /// and is presented again on every connection.
+    /// and is presented again on every connection, and by newer runtimes also on an open one
+    /// (<see cref="RenewAsync"/>).
     /// </summary>
     public static async Task<bool> IsStillValidAsync(
         GrpcBearerResult credential,
@@ -129,6 +146,27 @@ public static class GrpcAuthHelper
                 && valid.UserId == credential.UserId;
         return credential.SsoSubject is { } subject
             && (await ssoIdentities.FindAsync(subject, ct))?.Value == credential.UserId;
+    }
+
+    /// <summary>
+    /// Checks a new token of the sign-in provider for a stream that is already open. The rules for the
+    /// token are those of a new connection. A stream opened with a CLI token or by an app has nothing
+    /// to renew.
+    /// </summary>
+    public static async Task<RenewalOutcome> RenewAsync(
+        GrpcBearerResult credential,
+        string token,
+        ISsoTokenValidator ssoTokens,
+        ISsoIdentityResolver ssoIdentities,
+        CancellationToken ct)
+    {
+        if (credential.SsoSubject is not { } subject ||
+            await ssoTokens.ValidateAsync(token, ct) is not { } renewed)
+            return RenewalOutcome.NotVerified;
+        return renewed.Subject == subject
+            && (await ssoIdentities.FindAsync(subject, ct))?.Value == credential.UserId
+            ? RenewalOutcome.Accepted
+            : RenewalOutcome.Refused;
     }
 
     /// <summary>
