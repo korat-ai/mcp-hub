@@ -32,3 +32,9 @@ if [ "$platform" = win-x64 ]; then build=$(cygpath -m "$build"); fi
 export KORAT_TEST_OLD_PROGRAM="$build/0.0.1/$program" KORAT_TEST_NEW_PROGRAM="$build/0.0.2/$program"
 dotnet test tests/Korat.Cli.Tests --filter "FullyQualifiedName~UpdateTests|FullyQualifiedName~is_updated" \
   --logger 'console;verbosity=normal' | tee "$build/results"
+
+# Every one of them has to pass. A step that was skipped or is gone has checked nothing.
+if ! tr -d '\r' < "$build/results" | grep -qE '^ *Passed: 16$'; then
+  echo "Not all of the 16 steps were checked." >&2
+  exit 1
+fi
