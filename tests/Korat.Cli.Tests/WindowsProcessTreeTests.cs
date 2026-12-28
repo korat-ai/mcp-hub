@@ -22,8 +22,8 @@ public sealed class WindowsProcessTreeTests
 
         await session.Launcher.ShutdownAsync(Grace).WaitAsync(FakeHub.Deadline);
 
-        Assert.All(session.Servers, server => Assert.True(server.HasExited));
-        Assert.All(another.Servers, server => Assert.False(server.HasExited));
+        Assert.All(session.Servers, server => Assert.True(HasEnded(server)));
+        Assert.All(another.Servers, server => Assert.False(HasEnded(server)));
     }
 
     /// <summary>One of the servers cannot end, because a debugger holds it.</summary>
@@ -45,11 +45,14 @@ public sealed class WindowsProcessTreeTests
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 session.Launcher.ShutdownAsync(Grace).WaitAsync(FakeHub.Deadline));
 
-            Assert.False(held.HasExited);
-            Assert.True(other.HasExited);
+            Assert.False(HasEnded(held));
+            Assert.True(HasEnded(other));
         }
         finally { debugger.Kill(); }
     }
+
+    /// <summary>HasExited says yes as soon as the end has begun, also for a process that is held there.</summary>
+    private static bool HasEnded(Process process) => process.WaitForExit(0);
 
     private static async Task<Session> StartAsync()
     {
