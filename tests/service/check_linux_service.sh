@@ -15,29 +15,57 @@ fi
 
 cd "$(dirname "$0")/../.."
 user=korat-check
+rights=/etc/sudoers.d/$user
+# Every one of them has to pass. A test that was skipped or is gone has checked nothing.
+scenarios=(
+  'It_runs_from_the_installation_to_the_removal'
+  'One_of_its_MCP_servers_cannot_remove_it(command: "reinstall")'
+  'One_of_its_MCP_servers_cannot_remove_it(command: "uninstall")'
+)
+
+# What exists so far, for the clean-up.
+build='' uid=''
+
+clean_up() {
+  local status=$? problems=0
+  trap - EXIT
+  set +e
+  if [ -n "$uid" ]; then
+    if [ "$status" != 0 ]; then sudo journalctl --no-pager -n 100 "_UID=$uid"; fi
+    sudo loginctl disable-linger "$user" || problem "$user would still be started with the machine"
+    sudo systemctl stop "user@$uid.service" "user-runtime-dir@$uid.service" || problem "the systemd of $user did not stop"
+    if pgrep -l -u "$uid"; then
+      problem "these processes of $user were still running"
+      sudo pkill -KILL -u "$uid"
+      sleep 1
+    fi
+    sudo rm -f "$rights" || problem "$rights is left"
+    sudo find /tmp /var/tmp -user "$uid" -delete || problem "temporary files of $user are left"
+    sudo userdel --remove "$user" || problem "$user or the home directory is left"
+  fi
+  if [ -n "$build" ]; then rm -rf "$build" || problem "$build is left"; fi
+  # The first failure is the one to report.
+  if [ "$status" = 0 ] && [ "$problems" != 0 ]; then status=1; fi
+  exit "$status"
+}
+problem() {
+  echo "Clean-up: $1." >&2
+  problems=$((problems + 1))
+}
+trap clean_up EXIT
+
+if getent passwd "$user" || sudo test -e "$rights"; then
+  echo "This machine already has $user. Nothing was changed." >&2
+  exit 2
+fi
 dotnet=$(readlink -f "$(command -v dotnet)")
 build=$(mktemp -d)
-
 dotnet publish apps/Korat.Cli -c Release -r "linux-$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')" \
   --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -o "$build/korat"
 dotnet build tests/Korat.Cli.Tests -o "$build/tests"
 
-clean_up() {
-  status=$?
-  set +e
-  if [ "$status" != 0 ]; then sudo journalctl --no-pager -n 100 "_UID=$uid"; fi
-  sudo loginctl disable-linger "$user"
-  sudo systemctl stop "user@$uid.service"
-  sudo rm -f "/etc/sudoers.d/$user"
-  # Fails if a process of the user is left.
-  sudo userdel --remove "$user" || { echo "Something of $user is left." >&2; status=1; }
-  rm -rf "$build"
-  exit "$status"
-}
-sudo useradd --create-home --shell /bin/sh "$user" # fails if it exists, before anything is removed
+sudo useradd --create-home --shell /bin/sh "$user"
 uid=$(id -u "$user")
-trap clean_up EXIT
-
 home=$(getent passwd "$user" | cut -d: -f6)
 sudo cp -r "$build/tests" "$home/tests"
 sudo install -D "$build/korat/Korat.Cli" "$home/.local/bin/korat"
@@ -49,7 +77,7 @@ sudo chown -R "$user:" "$home"
 # unit would remove the user's runtime directory while the new systemd already uses it.
 end_session="/usr/bin/systemctl stop user@$uid.service user-runtime-dir@$uid.service"
 start_session="/usr/bin/systemctl start user@$uid.service"
-echo "$user ALL=(root) NOPASSWD: $end_session, $start_session" | sudo install -m 0440 /dev/stdin "/etc/sudoers.d/$user"
+echo "$user ALL=(root) NOPASSWD: $end_session, $start_session" | sudo install -m 0440 /dev/stdin "$rights"
 sudo loginctl enable-linger "$user" # starts the user's own systemd, as a login does
 as_user=(sudo -u "$user" env -i HOME="$home" USER="$user" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$uid")
 for _ in $(seq 50); do "${as_user[@]}" systemctl --user is-active --quiet default.target 2> /dev/null && break; sleep 0.2; done
@@ -64,4 +92,11 @@ fi
   DOTNET_ROOT="$(dirname "$dotnet")" DOTNET_CLI_TELEMETRY_OPTOUT=1 KORAT_TELEMETRY=0 NO_PROXY=127.0.0.1,localhost \
   KORAT_TEST_SERVICE_PROGRAM="$home/.local/bin/korat" KORAT_TEST_NEW_SESSION="sudo -n $end_session && sudo -n $start_session" \
   sh -c 'cd && exec "$0" test tests/Korat.Cli.Tests.dll --filter FullyQualifiedName~LinuxServiceTests \
-    --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true' "$dotnet"
+    --logger "console;verbosity=normal"' "$dotnet" | tee "$build/results"
+
+for scenario in "${scenarios[@]}"; do
+  if ! grep -qF " Passed Korat.Cli.Tests.LinuxServiceTests.$scenario [" "$build/results"; then
+    echo "Not checked: $scenario" >&2
+    exit 1
+  fi
+done
