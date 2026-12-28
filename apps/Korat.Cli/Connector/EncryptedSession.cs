@@ -92,12 +92,6 @@ internal sealed class EncryptedSession : IServerSession
         {
             return await NodeGatewayConnection.ConnectAsync(identity, app, ct, credentials, nodeKind: "agent");
         }
-        catch (GatewayRefusedException ex) when (ex.Reason == "Missing NodeId")
-        {
-            // An app has none. Only a hub from before apps could connect here asks for it.
-            throw new ConnectorException(
-                $"The hub at {profile.HubUrl} is too old for `korat connect`. Upgrade the hub.", final: true);
-        }
         catch (Exception ex) when (IsConnectionLoss(ex) && !ct.IsCancellationRequested)
         {
             throw new ConnectorException($"Cannot reach the hub at {profile.GatewayUrl}: {Describe(ex)}");
