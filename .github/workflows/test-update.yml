@@ -47,9 +47,11 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Update korat with a release that this machine makes up
+      - name: Ways to replace a program
         shell: bash
         run: |
-          # The child apphost checks DOTNET_ROOT_<ARCH> before setup-dotnet's DOTNET_ROOT.
-          export "DOTNET_ROOT_$RUNNER_ARCH=$DOTNET_ROOT"
-          tests/update/check_update.sh
+          for v in 0.0.1 0.0.2; do dotnet publish apps/Korat.Cli -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -p:Version=$v -o "$RUNNER_TEMP/pub/$v" -v q; done
+          export OLD="$(cygpath -w "$RUNNER_TEMP/pub/0.0.1/Korat.Cli.exe")" NEW="$(cygpath -w "$RUNNER_TEMP/pub/0.0.2/Korat.Cli.exe")" ZIP="$(cygpath -w "$RUNNER_TEMP/new.zip")"
+          pwsh -NoProfile -Command 'Compress-Archive $env:NEW $env:ZIP; Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled | Format-List'
+          pwsh -NoProfile -File try.ps1
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -Command 'Remove-Item Env:PSModulePath; & powershell.exe -NoProfile -ExecutionPolicy Bypass -File try.ps1'
