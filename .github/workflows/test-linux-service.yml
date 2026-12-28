@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        break: [skipped, missing, build, crash, crash2, crash3, crash4, crash5]
+        break: [skipped, missing, build, killed, crash, crash2, crash3, crash4, crash5]
     steps:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +55,8 @@ jobs:
             skipped) sed -i 's|    public async Task One_of_its_MCP_servers_cannot_remove_it(string command)|&|; s|await SignInAsync(\$"""|Skip.If(command == "uninstall", "experiment"); &|' $t;;
             missing) sed -i '/InlineData("uninstall")/d' $t;;
             crash*) sed -i 's|var first = await ServeAsync();|& Environment.FailFast("experiment");|' $t
+              sed -i 's#| tee "$build/results"#|| exit 37#' tests/service/check_linux_service.sh;;
+            killed) sed -i 's|var first = await ServeAsync();|& Process.GetCurrentProcess().Kill();|' $t
               sed -i 's#| tee "$build/results"#|| exit 37#' tests/service/check_linux_service.sh;;
             build) sed -i 's|^dotnet build .*|false|' tests/service/check_linux_service.sh;;
           esac
