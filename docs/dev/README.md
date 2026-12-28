@@ -237,6 +237,20 @@ for version in . ../older; do for app in Korat.Cloud Korat.Cli; do (cd "$version
 python3 tests/versions/check_versions.py ../older .
 ```
 
+### Restart of the hub
+
+[`check_restart.py`](../../tests/versions/check_restart.py) uses the same programs in one version. It ends
+the hub while a publisher and an app with end-to-end encryption are connected, and starts it again with
+the same database: once the hub stops by itself, once it is killed. A request that was under way gets an
+error and is not repeated. Then the same `korat connect` goes on without a new sign-in, approval or key.
+If the owner withdraws the approval before the app is back, nothing reaches the server. It takes about
+seven minutes, mostly the waits between two attempts to connect.
+
+```bash
+for app in Korat.Cloud Korat.Cli; do dotnet build "apps/$app"; done
+python3 tests/versions/check_restart.py .
+```
+
 ## Branch model
 
 Feature branches target **`main`**.
