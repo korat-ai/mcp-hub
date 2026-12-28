@@ -135,9 +135,11 @@ identity provider, PostgreSQL, keys, collector and optional cross-instance
 backplane. Serve verified, versioned artifacts from the configured origin.
 Provide an offline trust and update path. Exercise backup and restore with
 the matching keys, ACLs, invalidation history and audit chain before routing
-traffic. Preserve Community recovery, audit and revocation on optional
-extension expiry. See [distribution](https://github.com/korat-ai/mcp-hub/issues/18)
-and [capability boundaries](https://github.com/korat-ai/mcp-hub/issues/19).
+traffic. In both deployments, verify that operators can recover data,
+authorized users can inspect audit history and revoked access stays blocked
+after an upgrade, rollback or restore. These checks must work without a
+commercial subscription. See [distribution](https://github.com/korat-ai/mcp-hub/issues/18)
+and [shared release checks](https://github.com/korat-ai/mcp-hub/issues/19).
 
 | Failure | Required behavior |
 | --- | --- |

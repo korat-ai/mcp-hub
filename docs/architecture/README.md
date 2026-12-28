@@ -55,7 +55,7 @@ grant approval and delivery. It identifies which steps still require runtime wor
 | Runtime admission | [#23](https://github.com/korat-ai/mcp-hub/issues/23) — prove identity and capacity isolation under multi-replica load. |
 | Observability | [#15](https://github.com/korat-ai/mcp-hub/issues/15) — correlate a call and a denial without recording content. |
 | Publisher and SDKs | [#16](https://github.com/korat-ai/mcp-hub/issues/16) and [#17](https://github.com/korat-ai/mcp-hub/issues/17) — test each supported transport and platform against the same fixture. |
-| Packaging and operations | [#18](https://github.com/korat-ai/mcp-hub/issues/18) and [#19](https://github.com/korat-ai/mcp-hub/issues/19) — verify origin, offline install, rollback and Community recovery. |
+| Packaging and operations | [#18](https://github.com/korat-ai/mcp-hub/issues/18) and [#19](https://github.com/korat-ai/mcp-hub/issues/19) — verify artifact origin and offline installation. Test upgrades, rollback, recovery and access revocation in both hosted and self-managed deployments. |
 
 Keep [Codex setup](https://github.com/korat-ai/mcp-hub/issues/2),
 [per-tool permissions](https://github.com/korat-ai/mcp-hub/issues/9),
