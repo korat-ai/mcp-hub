@@ -835,6 +835,7 @@ Tests live in `tests/Korat.Cli.Tests/` and use xUnit 2.9. The project references
 | `PublisherLoopTests` | The reconnect loops of `service run` and `up` |
 | `NodeServiceHost*Tests` | Sync, publish and live reconcile |
 | `SessionBridge*Tests`, `McpServerProcessTests`, `PublisherProcessExitTests`, `MemberPublisherDispatchTests` | Relay sessions and server processes |
+| `LauncherTests` | Servers that start with the real `npx` and `uvx`, see below |
 | `E2e*Tests` | The encryption handshake and its failure modes |
 | `McpAddCommandTests`, `ConnectCommandResolveTests`, `UpgradeCommandTests` | Parsing, name resolution, self-update |
 
@@ -862,6 +863,17 @@ dotnet test tests/Korat.Cli.Tests/ \
 ```
 
 `LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does.
+
+`LauncherTests` needs `npx`, `uvx` and the two small servers from `tests/launchers`, and is skipped without them. The [workflow](../../.github/workflows/test-launchers.yml) pins the versions. To run it yourself:
+
+```sh
+mkdir /tmp/launchers
+npm pack ./tests/launchers/npm --pack-destination /tmp/launchers
+uv build --wheel tests/launchers/python --out-dir /tmp/launchers
+KORAT_TEST_LAUNCHERS=/tmp/launchers dotnet test tests/Korat.Cli.Tests --filter FullyQualifiedName~LauncherTests
+```
+
+The launchers keep their files in that directory and do not use the network during the test.
 
 Other tests use in-process stub `HttpMessageHandler` implementations (`QueueHandler`, `CallbackHandler` defined in `LoginCommandTests`) and temp directories (`Path.GetTempPath()` + random name) so the real `~/.korat` is never touched. All tests that require specific platform behavior (Unix file modes, `DetectPlatform` on Windows) skip gracefully on unsupported hosts.
 

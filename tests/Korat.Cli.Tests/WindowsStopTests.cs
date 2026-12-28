@@ -205,7 +205,7 @@ public sealed class WindowsStopTests
         }
     }
 
-    private static async Task<int> ParentAsync(int process) => int.Parse(await PowerShellAsync(
+    internal static async Task<int> ParentAsync(int process) => int.Parse(await PowerShellAsync(
         $"(Get-CimInstance Win32_Process -Filter 'ProcessId={process}').ParentProcessId"), CultureInfo.InvariantCulture);
 
     private static Task<string> PowerShellAsync(string command) =>
