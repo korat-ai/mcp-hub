@@ -41,45 +41,72 @@ $tag = Split-Path $out -LeafBase
   'finished'
 } *>&1 | Out-File $out -Encoding utf8
 '@
-$pwsh = (Get-Command pwsh).Source
-function Elevated-Task {
-  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  (Get-Content "$PSScriptRoot\elevated.xml" -Raw).Replace('SID', $sid) | Set-Content "$open\elevated.xml" -Encoding Unicode
-  schtasks /Create /TN Elevated /XML "$open\elevated.xml" /F
-}
-function Result($name) {
-  for ($i = 0; $i -lt 60 -and -not (Select-String -Quiet '^finished' "$open\$name.txt" -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
-  if (Test-Path "$open\$name.txt") { Get-Content "$open\$name.txt" } else { 'no result' }
-}
-Elevated-Task
-Title 'the same account without administrator rights'
-runas /machine:amd64 /trustlevel:0x20000 "`"$pwsh`" -NoProfile -File $open\inside.ps1 $open\basic.txt"; "exit $LASTEXITCODE"
-Result basic
-Elevated-Task
-Title 'an ordinary account'
-$word = "Aa1-$([guid]::NewGuid())"
-New-LocalUser plain -Password (ConvertTo-SecureString $word -AsPlainText -Force) | Out-Null
-Add-LocalGroupMember Users plain -ErrorAction SilentlyContinue
-$who = [pscredential]::new("$env:COMPUTERNAME\plain", (ConvertTo-SecureString $word -AsPlainText -Force))
-Start-Process $pwsh -Credential $who -LoadUserProfile -WorkingDirectory $open -ArgumentList "-NoProfile -File $open\inside.ps1 $open\plain.txt"
-Result plain
-schtasks /Delete /TN Elevated /F | Out-Null
 
-Title 'a runtime that ends at once because nobody is signed in: how often does a window appear?'
-Remove-Item "$HOME\.korat\credentials"
-Elevated-Task
-Add-Type @'
-using System; using System.Text; using System.Runtime.InteropServices;
-public static class Win {
-  delegate bool Each(IntPtr w, IntPtr p);
-  [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr p);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder s, int n);
-  public static bool Korat() { bool any = false; EnumWindows((w, p) => { var t = new StringBuilder(300); GetWindowText(w, t, 300); if (IsWindowVisible(w) && t.ToString().ToLower().Contains("korat.exe")) any = true; return true; }, IntPtr.Zero); return any; }
-}
+$open = 'C:\try'
+function Xml($sid, $logon) { (Get-Content "$PSScriptRoot\elevated.xml" -Raw).Replace('<LogonTrigger><UserId>SID</UserId></LogonTrigger>', $logon).Replace('SID', $sid) }
+Set-Content "$open\inside.cmd" @'
+@echo off
+echo started
+whoami
+whoami /groups /fo csv | findstr "S-1-16- S-1-5-32-544"
+echo --- as korat does it now
+schtasks /Create /TN "Now%1" /TR notepad.exe /SC ONLOGON /RL LIMITED /IT /F
+echo exit %errorlevel%
+echo --- XML, trigger for any user
+schtasks /Create /TN "Any%1" /XML C:\try\%1.any.xml /F
+echo exit %errorlevel%
+echo --- XML, trigger for this user
+schtasks /Create /TN "Xml%1" /XML C:\try\%1.xml /F
+echo exit %errorlevel%
+schtasks /Query /TN "Xml%1" /FO LIST
+schtasks /Run /TN "Xml%1"
+echo exit %errorlevel%
+echo --- disable, end, delete the own one
+schtasks /Change /TN "Xml%1" /DISABLE < nul
+echo exit %errorlevel%
+schtasks /End /TN "Xml%1"
+echo exit %errorlevel%
+schtasks /Delete /TN "Xml%1" /F
+echo exit %errorlevel%
+echo --- a task that an administrator terminal created for this account
+schtasks /Query /TN "Elevated%1"
+echo exit %errorlevel%
+schtasks /Change /TN "Elevated%1" /DISABLE < nul
+echo exit %errorlevel%
+schtasks /End /TN "Elevated%1"
+echo exit %errorlevel%
+schtasks /Create /TN "Elevated%1" /XML C:\try\%1.xml /F
+echo exit %errorlevel%
+schtasks /Delete /TN "Elevated%1" /F
+echo exit %errorlevel%
+schtasks /Query /TN "Elevated%1"
+echo exit %errorlevel%
 '@
-$clock = [Diagnostics.Stopwatch]::StartNew(); $was = $false
-while ($clock.Elapsed.TotalSeconds -lt 200) { $is = [Win]::Korat(); if ($is -ne $was) { "{0,6:N1} s window {1}" -f $clock.Elapsed.TotalSeconds, $(if ($is) { 'appears' } else { 'gone' }); $was = $is }; Start-Sleep -Milliseconds 20 }
-Info Elevated
-schtasks /Delete /TN Elevated /F
+Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' | Select-Object EnableLUA, ConsentPromptBehaviorAdmin, FilterAdministratorToken | Format-List
+foreach ($name in 'plain', 'boss') {
+  Title $name
+  $secret = ConvertTo-SecureString "Aa1-$([guid]::NewGuid())" -AsPlainText -Force
+  $sid = (New-LocalUser $name -Password $secret).SID.Value
+  Add-LocalGroupMember Users $name -ErrorAction SilentlyContinue
+  if ($name -eq 'boss') { Add-LocalGroupMember Administrators $name }
+  Xml $sid "<LogonTrigger><UserId>$sid</UserId></LogonTrigger>" | Set-Content "$open\$name.xml" -Encoding Unicode
+  Xml $sid '<LogonTrigger></LogonTrigger>' | Set-Content "$open\$name.any.xml" -Encoding Unicode
+  schtasks /Create /TN "Elevated$name" /XML "$open\$name.xml" /F
+  $who = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
+  $p = Start-Process cmd -Credential $who -LoadUserProfile -WorkingDirectory $open -ArgumentList "/c $open\inside.cmd $name" -RedirectStandardOutput "$open\$name.out" -RedirectStandardError "$open\$name.err" -PassThru
+  if (-not $p.WaitForExit(90000)) { 'still running'; $p.Kill($true) }
+  "ended with $($p.ExitCode)"
+  Get-Content "$open\$name.out"; '... errors:'; Get-Content "$open\$name.err"
+}
+Title 'the race: end the task, wait for the next minute, then delete'
+$mine = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+Xml $mine '<LogonTrigger></LogonTrigger>' | Set-Content "$open\race.xml" -Encoding Unicode
+foreach ($disable in $false, $true) {
+  "disable first: $disable"
+  schtasks /Create /TN Race /XML "$open\race.xml" /F; schtasks /Run /TN Race; Wait-Daemon 20
+  if ($disable) { cmd /c 'schtasks /Change /TN Race /DISABLE < nul'; "exit $LASTEXITCODE" }
+  schtasks /End /TN Race; Start-Sleep 65
+  schtasks /Delete /TN Race /F; Start-Sleep 3; Show
+  Daemon | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+}
 exit 0
