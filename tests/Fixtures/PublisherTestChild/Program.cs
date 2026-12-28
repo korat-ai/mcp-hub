@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -9,6 +10,9 @@ if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
 
 if (args is ["hold-exit", var held] && OperatingSystem.IsWindows())
     return Debugger.HoldExit(uint.Parse(held, CultureInfo.InvariantCulture));
+
+if (args is ["launch", var servers] && OperatingSystem.IsWindows())
+    return Launcher.Launch(int.Parse(servers, CultureInfo.InvariantCulture));
 
 // The task scheduler passes no environment on. This process sets it and then is that program itself.
 if (args is ["run", var lines])
@@ -69,6 +73,43 @@ internal sealed class HostedProgram(string path) : AssemblyLoadContext
 
     protected override Assembly? Load(AssemblyName name) =>
         _dependencies.ResolveAssemblyToPath(name) is { } file ? LoadFromAssemblyPath(file) : null;
+}
+
+/// <summary>
+/// Starts servers as npx and uvx do: each behind a shell that Windows ends together with this
+/// process. Windows does not do that to the server behind the shell.
+/// </summary>
+internal static class Launcher
+{
+    private const int ExtendedLimitInformation = 9, Flags = 4;
+    private const uint SilentBreakawayOk = 0x1000, KillOnJobClose = 0x2000;
+
+    public static int Launch(int servers)
+    {
+        var job = CreateJobObjectW(0, 0);
+        // JOBOBJECT_EXTENDED_LIMIT_INFORMATION of a 64-bit system: the flags come after two 64-bit numbers.
+        var limits = new uint[36];
+        limits[Flags] = SilentBreakawayOk | KillOnJobClose;
+        if (!SetInformationJobObject(job, ExtendedLimitInformation, limits, limits.Length * sizeof(uint)))
+            return Marshal.GetLastPInvokeError();
+        for (var i = 0; i < servers; i++)
+        {
+            using var shell = Process.Start(new ProcessStartInfo("cmd.exe",
+                $"/d /s /c \"\"{Environment.ProcessPath}\" ignore-stdin\"") { UseShellExecute = false })!;
+            if (!AssignProcessToJobObject(job, shell.Handle)) return Marshal.GetLastPInvokeError();
+        }
+        Thread.Sleep(TimeSpan.FromSeconds(30));
+        return 24;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint CreateJobObjectW(nint attributes, nint name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(nint job, int kind, uint[] limits, int size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(nint job, nint process);
 }
 
 /// <summary>

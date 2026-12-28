@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Threading.Channels;
+using Korat.Cli.Util;
 
 namespace Korat.Cli.Mcp;
 
@@ -295,8 +296,13 @@ internal sealed class McpServerProcess : IMcpServerProcess
     }
 
     // On Windows a script runs in cmd.exe. Its end alone does not mean that the server has ended.
-    private Task ForceExitAsync() => ForceExitAsync(
-        _process, () => _process.Kill(entireProcessTree: true), wholeTree: OperatingSystem.IsWindows());
+    private Task ForceExitAsync() => ForceExitAsync(_process, KillTree, wholeTree: OperatingSystem.IsWindows());
+
+    private void KillTree()
+    {
+        if (OperatingSystem.IsWindows()) WindowsProcessTree.End(_process, ForcedExitTimeout);
+        else _process.Kill(entireProcessTree: true);
+    }
 
     /// <param name="wholeTree">Whether a failure to end a descendant counts although <paramref name="process"/> has exited.</param>
     internal static async Task ForceExitAsync(Process process, Action killTree, bool wholeTree)
