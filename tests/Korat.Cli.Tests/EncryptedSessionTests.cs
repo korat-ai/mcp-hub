@@ -17,6 +17,10 @@ namespace Korat.Cli.Tests;
 public sealed class EncryptedSessionTests : IAsyncLifetime
 {
     private const string App = "claude";
+
+    /// <summary>What a hub says to an app when its token has expired, and an older hub to every app.</summary>
+    private const string NotRecognised = "Missing NodeId";
+
     private readonly string _home = Directory.CreateTempSubdirectory("korat-apps-").FullName;
     private readonly EncryptedPublisher _publisher = new();
     private readonly HttpClient _http = AppSignIn.CreateHttpClient();
@@ -231,17 +235,32 @@ public sealed class EncryptedSessionTests : IAsyncLifetime
         Assert.Equal(_publisher.Key.Fingerprint, _profiles.Load(App)!.PublisherKeys["files"]);
     }
 
-    [Fact]
-    public async Task A_token_that_the_hub_refuses_is_renewed_once()
+    [Theory]
+    [InlineData("Invalid node auth token")]
+    [InlineData(NotRecognised)]
+    public async Task A_token_that_the_hub_refuses_is_renewed_once(string reason)
     {
         _hub.Rest = context => context.Response.WriteAsJsonAsync(Tokens(1));
         _hub.Answer = message =>
             message.PayloadCase == NodeToGatewayMessage.PayloadOneofCase.Hello && _hub.Authorizations.Last() != "Bearer access-1"
-                ? [FakeHub.Deny("expired")]
+                ? [FakeHub.Deny(reason)]
                 : _publisher.Answer(message);
 
         await using var session = await OpenAsync();
 
+        Assert.Equal(["Bearer access-0", "Bearer access-1"], _hub.Authorizations);
+    }
+
+    [Fact]
+    public async Task A_hub_that_never_recognises_the_app_may_be_too_old()
+    {
+        _hub.Rest = context => context.Response.WriteAsJsonAsync(Tokens(1));
+        _hub.Answer = _ => [FakeHub.Deny(NotRecognised)];
+
+        var refused = await Assert.ThrowsAsync<ConnectorException>(() => OpenAsync());
+
+        Assert.Contains("check its version", refused.Message);
+        Assert.Contains("--setup", refused.Message);
         Assert.Equal(["Bearer access-0", "Bearer access-1"], _hub.Authorizations);
     }
 
