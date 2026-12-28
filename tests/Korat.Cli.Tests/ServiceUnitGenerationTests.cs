@@ -150,6 +150,10 @@ public class ServiceUnitGenerationTests
     public void SystemdController_knows_a_command_that_ends_together_with_the_service(string controlGroups, bool expected) =>
         Assert.Equal(expected, SystemdController.BelongsToService(controlGroups));
 
+    [Fact]
+    public void SystemdController_goes_on_when_it_cannot_read_the_control_groups() =>
+        Assert.False(SystemdController.RunsInService(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
+
     [SkippableFact]
     public void SystemdController_does_not_take_a_command_from_outside_for_one_of_the_service()
     {

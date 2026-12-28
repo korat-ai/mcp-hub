@@ -9,6 +9,7 @@ namespace Korat.Cli.Tests;
 /// Verifies that reinstall = uninstall (ignore-absent) then install,
 /// using a stub <see cref="IServiceController"/> so no OS interaction occurs.
 /// </summary>
+[Collection("Console state")]
 public class ServiceReinstallTests
 {
     // ──────────────────────────────────────────────────────────────────────────
@@ -86,15 +87,46 @@ public class ServiceReinstallTests
     {
         // Stopping the service would end the command halfway, with the autostart already removed.
         var ctrl = new StubController { RunsThisCommand = true };
-        Environment.ExitCode = 0;
 
-        await (command == "reinstall"
-            ? ServiceCommand.ReinstallWithControllerAsync(ctrl)
-            : ServiceCommand.UninstallWithControllerAsync(ctrl));
+        var (exitCode, errors) = await RunAsync(command, ctrl);
 
         Assert.Empty(ctrl.Calls);
-        Assert.Equal(1, Environment.ExitCode);
+        Assert.Equal(1, exitCode);
+        Assert.Contains("Nothing was changed. Run the command in a terminal of its own.", errors);
+    }
+
+    [Theory]
+    [InlineData("reinstall", "uninstall", "install")]
+    [InlineData("uninstall", "uninstall")]
+    public async Task A_command_from_outside_the_service_does_its_work(string command, params string[] calls)
+    {
+        var ctrl = new StubController();
+
+        var (exitCode, errors) = await RunAsync(command, ctrl);
+
+        Assert.Equal(calls, ctrl.Calls);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(errors);
+    }
+
+    private static async Task<(int ExitCode, string Errors)> RunAsync(string command, IServiceController ctrl)
+    {
+        var (exitCode, stderr) = (Environment.ExitCode, Console.Error);
+        using var errors = new StringWriter();
         Environment.ExitCode = 0;
+        Console.SetError(errors);
+        try
+        {
+            await (command == "reinstall"
+                ? ServiceCommand.ReinstallWithControllerAsync(ctrl)
+                : ServiceCommand.UninstallWithControllerAsync(ctrl));
+            return (Environment.ExitCode, errors.ToString());
+        }
+        finally
+        {
+            Console.SetError(stderr);
+            Environment.ExitCode = exitCode;
+        }
     }
 
     // ──────────────────────────────────────────────────────────────────────────

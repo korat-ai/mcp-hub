@@ -112,11 +112,14 @@ WantedBy=default.target
         await ShellHelper.RunAsync("systemctl", "--user daemon-reload", ct);
     }
 
-    public bool StoppingEndsThisCommand()
+    public bool StoppingEndsThisCommand() => RunsInService("/proc/self/cgroup");
+
+    /// <summary>False with a note when the file cannot be read: a command from outside must still work.</summary>
+    internal static bool RunsInService(string controlGroupFile)
     {
         try
         {
-            return BelongsToService(File.ReadAllText("/proc/self/cgroup"));
+            return BelongsToService(File.ReadAllText(controlGroupFile));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
