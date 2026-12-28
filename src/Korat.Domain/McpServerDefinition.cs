@@ -87,18 +87,22 @@ public static class McpServerDefinition
     }
 
     /// <summary>
-    /// True when the owner has already approved what <paramref name="server"/> reads today, for
-    /// whichever consumer. Then there is no change to show, even if the permission itself has to be
-    /// given again. An approval from an older hub answers this only while it is the server's last
-    /// one: a later approval of something else is what a change has to be compared with.
+    /// Compare with the owner's last approval for this server, across all consumers.
+    /// Revocation ends access but does not erase what the owner last reviewed.
+    /// An earlier match must not hide a return from a later approved command.
     /// </summary>
     public static bool WasReviewed(McpServer server, IEnumerable<Grant> grants)
     {
-        var digest = Digest(server);
         var approvals = grants.Where(g => g.McpServerId == server.Id).ToList();
-        return approvals.Any(g => g.ApprovedDefinitionDigest == digest)
-            || (approvals.MaxBy(g => g.ApprovedAt) is { } last
-                && IsSameOnOlderHub(last.ApprovedDefinitionDigest, server));
+        if (approvals.Count == 0) return false;
+        // At equal timestamps, an active grant identifies the version still
+        // in use before a re-publication. If the most recent records still
+        // disagree, show a comparison regardless of their enumeration order.
+        static (DateTimeOffset At, bool Active) Order(Grant g) => (g.ApprovedAt, g.Status == GrantStatus.Active);
+        var latest = approvals.Max(Order);
+        var digest = Digest(server);
+        return approvals.Where(g => Order(g) == latest).All(g =>
+            g.ApprovedDefinitionDigest == digest || IsSameOnOlderHub(g.ApprovedDefinitionDigest, server));
     }
 
     /// <summary>
