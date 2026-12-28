@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
-using DotNet.Testcontainers.Builders;
-using DotNet.Testcontainers.Containers;
 using Google.Protobuf;
 using Grpc.Core;
 using Korat.Cloud.Gateways;
@@ -33,29 +31,15 @@ namespace Korat.Cloud.IntegrationTests.Gateways;
 /// </summary>
 public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixture<KoratIntegrationFixture>, IAsyncLifetime
 {
-    // NATS 2.10.29, the series of NatsAuthzTests. The digest fixes what is downloaded.
-    private const string Image = "nats:2.10.29@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";
-
     private const string PublisherHub = "hub-of-the-publisher", AppHub = "hub-of-the-app";
 
     // On a busy machine it takes 4 seconds to open a session and to get the first answer.
     private static readonly TimeSpan SignInLasts = TimeSpan.FromSeconds(12);
 
-    private readonly IContainer _nats = new ContainerBuilder(Image)
-        .WithPortBinding(4222, assignRandomHostPort: true)
-        .WithCreateParameterModifier(create =>
-        {
-            foreach (var binding in create.HostConfig!.PortBindings.Values.SelectMany(bindings => bindings))
-                binding.HostIP = "127.0.0.1";
-        })
-        // Without the helper image that removes containers later. This one removes itself.
-        .WithCleanUp(false).WithAutoRemove(true)
-        .WithWaitStrategy(Wait.ForUnixContainer().UntilMessageIsLogged("Server is ready"))
-        .Build();
-
     private readonly SignInRenewalTests.Provider _provider = new();
     private readonly List<NatsConnection> _connections = [];
     private readonly ConcurrentQueue<(string Subject, GatewayToNodeMessage Message)> _overNats = new();
+    private TestNats _nats = null!;
     private WebApplicationFactory<Program> _publisherHub = null!, _appHub = null!;
 
     public async Task InitializeAsync()
@@ -70,7 +54,7 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
 
     private async Task StartAsync()
     {
-        await _nats.StartAsync();
+        _nats = await TestNats.StartAsync();
         _publisherHub = CreateHub(PublisherHub);
         _appHub = CreateHub(AppHub);
         // Now, so that the start does not take from the time of a sign-in.
@@ -91,7 +75,7 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         _appHub?.Dispose();
         _publisherHub?.Dispose();
         foreach (var connection in _connections) await connection.DisposeAsync();
-        await _nats.DisposeAsync();
+        if (_nats is not null) await _nats.DisposeAsync();
     }
 
     [Fact]
@@ -102,8 +86,10 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         await session.CallAsync("before");
 
         _provider.Issue("second", "me");
-        await session.Publisher.RequestStream.WriteAsync(new() { RenewSignIn = new() { AccessToken = "second", RequestId = "r" } });
-        Assert.True((await NextAsync(session.Publisher)).SignInRenewed.Accepted);
+        await session.Publisher.RequestStream.WriteAsync(new() { RenewSignIn = new() { AccessToken = "second", RequestId = "renewal" } });
+        var renewed = (await NextAsync(session.Publisher)).SignInRenewed;
+        Assert.True(renewed.Accepted);
+        Assert.Equal("renewal", renewed.RequestId);
         await Task.Delay(firstExpires.AddSeconds(1) - DateTimeOffset.UtcNow);
 
         await session.CallAsync("after");
@@ -127,7 +113,8 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         var end = await Assert.ThrowsAsync<RpcException>(() => NextAsync(session.Publisher));
         Assert.Equal(StatusCode.Unauthenticated, end.StatusCode);
         // The hub of the app has heard it from the hub of the publisher.
-        await SeenAsync(1, seen => seen.Subject == session.ToApp && seen.Message.PayloadCase == Payload.CloseSession);
+        var close = await SeenAsync(1, seen => seen.Subject == session.ToApp && seen.Message.PayloadCase == Payload.CloseSession);
+        Assert.Equal(session.Id, close[0].Message.CloseSession.SessionId);
     }
 
     /// <summary>Every frame that arrived is one that NATS carried, and none of them can be read there.</summary>
@@ -136,7 +123,11 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         var frames = await SeenAsync(session.Arrived.Count, seen => seen.Message.PayloadCase == Payload.Frame);
         Assert.Equal(session.Arrived.Select(frame => frame.Ciphertext), frames.Select(seen => seen.Message.Frame.Ciphertext));
         Assert.Equal(frames.Select((_, i) => i % 2 == 0 ? session.ToPublisher : session.ToApp), frames.Select(seen => seen.Subject));
-        Assert.All(frames, seen => Assert.DoesNotContain("known answer", seen.Message.Frame.Ciphertext.ToStringUtf8()));
+        Assert.All(frames, seen =>
+        {
+            session.AssertIsEncryptedFrame(seen.Message);
+            Assert.DoesNotContain("known answer", seen.Message.Frame.Ciphertext.ToStringUtf8());
+        });
     }
 
     /// <summary>What NATS has carried. The witness may get it a moment later than the hubs.</summary>
@@ -156,7 +147,7 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
 
     private NatsConnection Connect(string name)
     {
-        var connection = new NatsConnection(NatsUrl.ToOpts($"nats://127.0.0.1:{_nats.GetMappedPublicPort(4222)}", name));
+        var connection = new NatsConnection(NatsUrl.ToOpts(_nats.Url, name));
         _connections.Add(connection);
         return connection;
     }
@@ -279,6 +270,14 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         /// <summary>The frames in the order in which they arrived at either end.</summary>
         public List<RelayFrame> Arrived { get; } = [];
 
+        /// <summary>A frame of this session. korat, too, decides by these fields what to do with it.</summary>
+        public void AssertIsEncryptedFrame(GatewayToNodeMessage message)
+        {
+            Assert.Equal(Payload.Frame, message.PayloadCase);
+            Assert.Equal(Id, message.Frame.SessionId);
+            Assert.Equal(1u, message.Frame.Enc);
+        }
+
         /// <summary>The app asks, and the publisher gives the known answer.</summary>
         public async Task CallAsync(string text)
         {
@@ -303,7 +302,7 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
                 },
             });
             var message = await NextAsync(to);
-            Assert.Equal(Payload.Frame, message.PayloadCase);
+            AssertIsEncryptedFrame(message);
             Arrived.Add(message.Frame);
             return Encoding.UTF8.GetString(open.Open(message.Frame.Ciphertext.Span, direction,
                 message.Frame.SequenceNumber, message.Frame.Meta.ToByteArray()));
