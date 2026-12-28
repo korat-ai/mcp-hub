@@ -828,6 +828,7 @@ Tests live in `tests/Korat.Cli.Tests/` and use xUnit 2.9. The project references
 | `LoginCommandTests`, `DeviceFlowClientTests`, `CredentialStoreTests`, `FreshBearerHandlerTests` | Sign-in, renewal, logout, and what is stored |
 | `LocalConfigTests`, `ResolvedSpaceIdTests` | `config.json`: unreadable files, the Space id |
 | `ExitCodeTests`, `LaunchdInstallTests`, `ScheduledTaskControllerTests`, `ServiceProcessFileTests` | Exit codes and the OS services |
+| `LinuxServiceTests` | The installed service with the real systemd, see below |
 | `GatewayConnectionTests` | Message size, hello, heartbeat and ping limits of the gateway stream |
 | `PublisherLoopTests` | The reconnect loops of `service run` and `up` |
 | `NodeServiceHost*Tests` | Sync, publish and live reconcile |
@@ -857,6 +858,8 @@ dotnet test tests/Korat.Cli.Tests/ \
 dotnet test tests/Korat.Cli.Tests/ \
   --filter "FullyQualifiedName~DeviceFlowClientTests"
 ```
+
+`LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does.
 
 Other tests use in-process stub `HttpMessageHandler` implementations (`QueueHandler`, `CallbackHandler` defined in `LoginCommandTests`) and temp directories (`Path.GetTempPath()` + random name) so the real `~/.korat` is never touched. All tests that require specific platform behavior (Unix file modes, `DetectPlatform` on Windows) skip gracefully on unsupported hosts.
 

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Takes the released form of korat through the life of its Linux service with the real systemd:
+# installation, a crash, a new session of the user, reinstallation, removal, and the refusal to be
+# removed by one of its own MCP servers. The steps are in tests/Korat.Cli.Tests/LinuxServiceTests.cs.
+#
+# It creates a user with passwordless sudo for one command and removes the user again. That is only
+# for a machine that is thrown away. It needs systemd as the first process, sudo, and a .NET SDK in a
+# directory that every user can read.
+set -euo pipefail
+
+if [ "${GITHUB_ACTIONS:-}" != true ] && [ "${1:-}" != --throw-away-machine ]; then
+  echo "This creates a user and changes sudo. On a machine that is thrown away: $0 --throw-away-machine" >&2
+  exit 2
+fi
+
+cd "$(dirname "$0")/../.."
+user=korat-check
+dotnet=$(readlink -f "$(command -v dotnet)")
+build=$(mktemp -d)
+
+dotnet publish apps/Korat.Cli -c Release -r "linux-$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')" \
+  --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -o "$build/korat"
+dotnet build tests/Korat.Cli.Tests -o "$build/tests"
+
+clean_up() {
+  status=$?
+  set +e
+  if [ "$status" != 0 ]; then sudo journalctl --no-pager -n 100 "_UID=$uid"; fi
+  sudo loginctl disable-linger "$user"
+  sudo systemctl stop "user@$uid.service"
+  sudo rm -f "/etc/sudoers.d/$user"
+  # Fails if a process of the user is left.
+  sudo userdel --remove "$user" || status=1
+  rm -rf "$build"
+  exit "$status"
+}
+sudo useradd --create-home --shell /bin/sh "$user" # fails if it exists, before anything is removed
+uid=$(id -u "$user")
+trap clean_up EXIT
+
+home=$(getent passwd "$user" | cut -d: -f6)
+sudo cp -r "$build/tests" "$home/tests"
+sudo install -D "$build/korat/Korat.Cli" "$home/.local/bin/korat"
+# For the service itself: systemd gives it nothing from the environment of the tests.
+printf 'KORAT_TELEMETRY=0\nNO_PROXY=127.0.0.1,localhost\n' |
+  sudo install -D /dev/stdin "$home/.config/environment.d/korat-check.conf"
+sudo chown -R "$user:" "$home"
+new_session="/usr/bin/systemctl restart user@$uid.service"
+echo "$user ALL=(root) NOPASSWD: $new_session" | sudo install -m 0440 /dev/stdin "/etc/sudoers.d/$user"
+sudo loginctl enable-linger "$user" # starts the user's own systemd, as a login does
+for _ in $(seq 50); do [ -S "/run/user/$uid/systemd/private" ] && break; sleep 0.2; done
+
+sudo -u "$user" env -i HOME="$home" USER="$user" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$uid" \
+  DOTNET_ROOT="$(dirname "$dotnet")" DOTNET_CLI_TELEMETRY_OPTOUT=1 KORAT_TELEMETRY=0 NO_PROXY=127.0.0.1,localhost \
+  KORAT_TEST_SERVICE_PROGRAM="$home/.local/bin/korat" KORAT_TEST_NEW_SESSION="sudo -n $new_session" \
+  sh -c 'cd && exec "$0" test tests/Korat.Cli.Tests.dll --filter FullyQualifiedName~LinuxServiceTests \
+    --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true' "$dotnet"
