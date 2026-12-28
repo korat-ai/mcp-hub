@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Korat.Cli.Config;
 using Korat.Cli;
+using Korat.Cli.Util;
 
 namespace Korat.Cli.Auth;
 
@@ -9,7 +10,8 @@ namespace Korat.Cli.Auth;
 /// Файл на Unix — 0600.
 /// </summary>
 /// <param name="AccessToken">
-///   Предъявляется хабу как <c>Authorization: Bearer</c>. Живёт часы, а не вечно.
+///   Предъявляется хабу как <c>Authorization: Bearer</c>. Пропуск провайдера живёт часы,
+///   пропуск самого хаба — до года.
 /// </param>
 /// <param name="Scope">Права, выданные провайдером (строка OAuth: <c>openid email offline_access</c>).</param>
 /// <param name="ExpiresAt">Когда <see cref="AccessToken"/> перестанет действовать.</param>
@@ -20,7 +22,8 @@ namespace Korat.Cli.Auth;
 ///   означает новый <c>korat login</c> руками.
 /// </param>
 /// <param name="Issuer">
-///   Провайдер, выдавший пропуск. Хранится рядом с токенами, а не берётся из настроек при
+///   Провайдер, выдавший пропуск, или <see langword="null"/>, если его выдал сам хаб
+///   (<see cref="HubSignIn"/>). Хранится рядом с токенами, а не берётся из настроек при
 ///   обновлении: обновлять надо там же, где выдали, даже если умолчание CLI с тех пор
 ///   поменялось.
 /// </param>
@@ -72,44 +75,14 @@ public sealed class CredentialStore
     /// ограниченный до 0600, и только потом переименовывается на место, так что пропуск
     /// ни мгновения не лежит с более широкими правами.
     /// </summary>
-    public async Task SaveAsync(CliCredentials creds, CancellationToken ct = default)
+    public Task SaveAsync(CliCredentials creds, CancellationToken ct = default)
     {
         KoratConfigPaths.EnsureDirSecure(_dir);
 
         var json = JsonSerializer.Serialize(creds, KoratCliJsonContext.Default.CliCredentials);
 
-        if (!OperatingSystem.IsWindows())
-        {
-            var tmp = Path.Combine(_dir, $".credentials.{Path.GetRandomFileName()}.tmp");
-            try
-            {
-                await using (var fs = new FileStream(
-                    tmp,
-                    new FileStreamOptions
-                    {
-                        Mode   = FileMode.Create,
-                        Access = FileAccess.Write,
-                        Share  = FileShare.None,
-                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-                    }))
-                await using (var sw = new StreamWriter(fs))
-                {
-                    await sw.WriteAsync(json);
-                }
-
-                File.Move(tmp, FilePath, overwrite: true);
-            }
-            catch
-            {
-                // По возможности прибрать за собой, если что-то пошло не так.
-                try { File.Delete(tmp); } catch { /* ignored */ }
-                throw;
-            }
-        }
-        else
-        {
-            await File.WriteAllTextAsync(FilePath, json, ct);
-        }
+        PrivateFile.Write(FilePath, json);
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -152,7 +125,11 @@ public sealed class CredentialStore
     internal static bool IsExpiring(CliCredentials creds) =>
         creds.ExpiresAt - DeviceFlowClient.ExpiryLeeway <= DateTimeOffset.UtcNow;
 
-    private async Task<CliCredentials?> ReadAsync(CancellationToken ct)
+    /// <summary>
+    /// То, что лежит в файле, без обновления истёкшего пропуска. Для выхода: обновлять пропуск
+    /// ровно перед тем, как его выбросить, незачем.
+    /// </summary>
+    internal async Task<CliCredentials?> ReadAsync(CancellationToken ct)
     {
         if (!File.Exists(FilePath))
             return null;
@@ -200,7 +177,7 @@ public sealed class CredentialStore
             var client = new DeviceFlowClient(http, issuer: creds.Issuer, output: TextWriter.Null);
             return await client.RefreshAsync(creds, ct);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
             return null;
         }

@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using System.Threading.Channels;
 using Google.Protobuf;
 using Korat.Cli.Commands;
+using Korat.Domain.Persistence;
 using Korat.Protocol;
 using Korat.Relay.V1;
 
@@ -29,9 +31,12 @@ namespace Korat.Cli.Mcp;
 /// Direction notes:
 ///   - <see cref="OnFrameReceivedAsync"/> is called for every inbound Frame on the
 ///     gateway stream. On first frame for a given session_id, the bridge resolves
-///     the target spec, spawns the subprocess, and starts a stdout→frame pump.
+///     the target spec, spawns the subprocess, and starts one pump per direction.
 ///   - Outbound frames carry server-to-client direction and an incrementing sequence
 ///     per session.
+///
+/// One dispatch loop feeds every session, so nothing it calls here may wait for a subprocess:
+/// a server that hangs, dies or cannot start costs its own session and no other.
 /// </summary>
 internal sealed partial class SessionBridge : IAsyncDisposable
 {
@@ -65,13 +70,32 @@ internal sealed partial class SessionBridge : IAsyncDisposable
 
     private readonly ConcurrentDictionary<string, E2ePendingConfirm> _e2eConfirmPending = new();
 
+    // What one session may queue for a server that is not reading its stdin. Room for two
+    // messages of the largest size the cloud relays; the overhead bounds a flood of tiny ones.
+    private const long MaxQueuedInputBytes = 34 * 1024 * 1024;
+    private const int QueuedFrameOverhead = 256;
+
+    // How long a closing session waits for the server to read what arrived before the close.
+    private static readonly TimeSpan InputDrainTimeout = TimeSpan.FromSeconds(3);
+
+    // Ordinary sessions that are still ending. Guarded by _memberGate.
+    private readonly HashSet<Task> _ending = new();
+
     private volatile bool _disposed;
     private Task? _disposeTask;
 
+    // Signs the handshake, so that a connector can tell this runtime from a relay in between.
+    private readonly E2ePublisherIdentity? _identity;
+
+    // Sessions whose consumer asked for encryption. They never carry plaintext, also when the
+    // handshake fails: otherwise a relay could drop one message of it and continue in the open.
+    private readonly ConcurrentDictionary<string, byte> _encryptedSessions = new();
+
     public SessionBridge(ISessionBridgeGateway gateway, IReadOnlyDictionary<string, McpServerSpec> routingMap,
         Func<McpServerSpec, IMcpServerProcess>? launch = null, TimeProvider? clock = null,
-        Func<IReadOnlyList<LocalMcpServer>>? readServers = null)
+        Func<IReadOnlyList<LocalMcpServer>>? readServers = null, E2ePublisherIdentity? identity = null)
     {
+        _identity = identity;
         _gateway = gateway;
         _routingMap = new Dictionary<string, McpServerSpec>(routingMap);
         _launch = launch;
@@ -96,16 +120,26 @@ internal sealed partial class SessionBridge : IAsyncDisposable
     /// <summary>
     /// Ordinary sessions retain their cached spec. A removed or replaced member
     /// launch binding is terminal, including while a dispatch decision is pending.
+    /// So is a plaintext session of a server that has become encrypted-only.
     /// </summary>
     public void UpdateRoutingMap(IReadOnlyDictionary<string, McpServerSpec> newMap)
     {
+        List<string> inTheOpen;
         lock (_memberGate)
         {
             _routingMap = new Dictionary<string, McpServerSpec>(newMap);
             foreach (var (id, member) in _members.ToArray())
                 if (!IsCurrentRoute(member.Spec))
                     EndMemberLocked(id);
+
+            var encryptedOnly = newMap.Values.Where(s => s.EncryptedOnly).Select(s => s.DisplayName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            inTheOpen = [.. _sessionSpecs
+                .Where(s => encryptedOnly.Contains(s.Value.DisplayName) && !_encryptedSessions.ContainsKey(s.Key))
+                .Select(s => s.Key)];
         }
+        foreach (var id in inTheOpen)
+            Refuse(id, "encryption-required");
     }
 
     // ── 031: E2E publisher-side handshake ────────────────────────────────────────────────────────
@@ -142,17 +176,38 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         if (_disposed) return;
         var sessionId = offer.SessionId;
 
-        if (offer.Curve != "p256")
+        if (offer.Version != 1 || offer.Curve != "p256")
         {
             Console.Error.WriteLine(
-                $"[e2e] Unsupported curve '{offer.Curve}' in offer for session {sessionId}.");
+                $"[e2e] Unsupported key offer for session {sessionId} (version {offer.Version}, curve '{offer.Curve}').");
+            Refuse(sessionId, "unsupported-key-offer");
             return;
         }
 
-        if (_e2eConfirmPending.ContainsKey(sessionId) || _e2eCiphers.ContainsKey(sessionId))
+        McpServerSpec? spec;
+        lock (_memberGate)
         {
-            Console.Error.WriteLine(
-                $"[e2e] Duplicate E2eKeyOffer for session {sessionId} — ignoring.");
+            if (_disposed || _closed.Contains(sessionId) || _members.ContainsKey(sessionId)) return;
+            if (_encryptedSessions.ContainsKey(sessionId))
+            {
+                Console.Error.WriteLine(
+                    $"[e2e] Duplicate E2eKeyOffer for session {sessionId} — ignoring.");
+                return;
+            }
+            // The server is settled here and signed below. The relay names a server in every frame
+            // too, and could otherwise start a different one than the consumer was told about.
+            if (!_sessions.ContainsKey(sessionId)
+                && (_sessionSpecs.TryGetValue(sessionId, out spec) || _routingMap.TryGetValue(offer.McpServerId, out spec)))
+            {
+                _sessionSpecs[sessionId] = spec;
+                _encryptedSessions[sessionId] = 0;
+            }
+            else spec = null;
+        }
+        if (spec is null)
+        {
+            Console.Error.WriteLine($"[e2e] Key offer for session {sessionId} names no server that can start — refusing.");
+            Refuse(sessionId, "unexpected-key-offer");
             return;
         }
 
@@ -187,6 +242,7 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         {
             Console.Error.WriteLine(
                 $"[e2e] ECDH derivation failed for session {sessionId}: {ex.Message}");
+            Refuse(sessionId, "encryption-failed");
             return;
         }
 
@@ -216,20 +272,27 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         // Send the answer.
         try
         {
-            await _gateway.SendE2eKeyAnswerAsync(
-                sessionId,
-                version: 1,
-                curve: "p256",
-                pubKey: publisherSpki,
-                confirmTag: publisherTagFinal,
-                cancellationToken: ct);
+            var answer = new E2eKeyAnswer
+            {
+                SessionId = sessionId,
+                Version = 1,
+                Curve = "p256",
+                PubKey = ByteString.CopyFrom(publisherSpki),
+                ConfirmTag = ByteString.CopyFrom(publisherTagFinal),
+            };
+            if (_identity is not null)
+            {
+                answer.ServerName = spec.DisplayName;
+                answer.IdentityKey = ByteString.CopyFrom(_identity.PublicKey);
+                answer.IdentitySignature = ByteString.CopyFrom(_identity.Sign(transcriptHash, spec.DisplayName));
+            }
+            await _gateway.SendE2eKeyAnswerAsync(answer, ct);
         }
         catch (Exception ex)
         {
-            _e2eConfirmPending.TryRemove(sessionId, out _);
-            cipher.Dispose();
             Console.Error.WriteLine(
                 $"[e2e] Failed to send E2eKeyAnswer for session {sessionId}: {ex.Message}");
+            Refuse(sessionId, "encryption-failed");
             return;
         }
 
@@ -244,12 +307,11 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            // Timeout: remove the pending entry and dispose the pre-built cipher
-            // (it was never installed — HandleE2eKeyConfirm never fired or was too slow).
-            if (_e2eConfirmPending.TryRemove(sessionId, out var timedOutPending))
-                timedOutPending.Cipher.Dispose();
+            // Closing the session cancels the signal as well; then there is nothing left to do.
+            if (!_e2eConfirmPending.ContainsKey(sessionId)) return;
             Console.Error.WriteLine(
-                $"[e2e] Timed out waiting for E2eKeyConfirm for session {sessionId} — falling back to plaintext.");
+                $"[e2e] Timed out waiting for E2eKeyConfirm for session {sessionId} — closing session.");
+            Refuse(sessionId, "encryption-timeout");
         }
     }
 
@@ -282,8 +344,9 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         {
             pending.Cipher.Dispose();
             Console.Error.WriteLine(
-                $"[e2e] Agent confirm tag FAILED for session {sessionId} — discarding.");
+                $"[e2e] Agent confirm tag FAILED for session {sessionId} — closing session.");
             pending.ConfirmSignal.TrySetResult();
+            Refuse(sessionId, "encryption-failed");
             return;
         }
 
@@ -298,7 +361,7 @@ internal sealed partial class SessionBridge : IAsyncDisposable
     // ── Frame dispatch ───────────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Routes one inbound frame to the matching subprocess's stdin. Lazily spawns
+    /// Queues one inbound frame for the matching subprocess's stdin. Lazily spawns
     /// the subprocess on first frame for a previously-unseen session_id.
     ///
     /// On the FIRST frame for a session, <paramref name="mcpServerId"/> must be
@@ -311,8 +374,11 @@ internal sealed partial class SessionBridge : IAsyncDisposable
     ///
     /// 031: if the frame has enc==1 and a cipher is installed for this session, decrypt
     /// before forwarding to stdin.
+    ///
+    /// The returned task is complete once the frame is queued. A server that reads slowly must
+    /// not hold up the dispatch loop, which also carries every other session.
     /// </summary>
-    public async Task OnFrameReceivedAsync(
+    public Task OnFrameReceivedAsync(
         string sessionId,
         string mcpServerId,
         ReadOnlyMemory<byte> bytes,
@@ -321,20 +387,20 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         ulong sequenceNumber,
         CancellationToken cancellationToken)
     {
-        if (_disposed) return;
+        if (_disposed || cancellationToken.IsCancellationRequested) return Task.CompletedTask;
 
         McpServerSpec capturedSpec;
         lock (_memberGate)
         {
             // A member session can never enter the ordinary lazy-launch path.
-            if (_disposed || _closed.Contains(sessionId) || _members.ContainsKey(sessionId)) return;
+            if (_disposed || _closed.Contains(sessionId) || _members.ContainsKey(sessionId)) return Task.CompletedTask;
             if (!_sessionSpecs.TryGetValue(sessionId, out var spec))
             {
                 if (string.IsNullOrEmpty(mcpServerId) || !_routingMap.TryGetValue(mcpServerId, out spec))
                 {
                     Console.Error.WriteLine(
                         $"[bridge] session={sessionId} unknown mcp_server_id='{mcpServerId}' — dropping session.");
-                    return;
+                    return Task.CompletedTask;
                 }
                 _sessionSpecs[sessionId] = spec;
             }
@@ -365,13 +431,20 @@ internal sealed partial class SessionBridge : IAsyncDisposable
             {
                 Console.Error.WriteLine(
                     $"[e2e] AEAD decryption failed session={sessionId}: {ex.Message} — closing session.");
-                await CloseSessionAsync(sessionId);
-                return;
+                Refuse(sessionId, "encryption-failed");
+                return Task.CompletedTask;
             }
         }
-        else if (enc == 0 && cipher is null)
+        else if (enc == 0 && cipher is null && capturedSpec.EncryptedOnly)
         {
-            // Plaintext path — no E2E negotiated (legacy or --e2e=off).
+            Console.Error.WriteLine(
+                $"[e2e] session={sessionId} is not encrypted, but '{capturedSpec.DisplayName}' accepts only encrypted sessions — refusing.");
+            Refuse(sessionId, "encryption-required");
+            return Task.CompletedTask;
+        }
+        else if (enc == 0 && cipher is null && !_encryptedSessions.ContainsKey(sessionId))
+        {
+            // Plaintext path — the consumer never asked for encryption.
             plaintext = bytes;
         }
         else
@@ -381,29 +454,45 @@ internal sealed partial class SessionBridge : IAsyncDisposable
             // or unexpected enc value. Fail closed without spawning any subprocess.
             Console.Error.WriteLine(
                 $"[e2e] enc/cipher mismatch session={sessionId} enc={enc} cipher={cipher is not null} — closing session (fail-closed).");
-            await CloseSessionAsync(sessionId);
-            return;
+            Refuse(sessionId, "encryption-mismatch");
+            return Task.CompletedTask;
         }
 
         // Now that the frame is validated (and decrypted if needed), materialize the session.
         // Lazy<T> with ExecutionAndPublication makes the factory idempotent under
         // concurrent calls — at most one McpServerProcess is spawned per session_id
         // even if multiple frames arrive in parallel for a previously-unseen session.
-        var lazy = _sessions.GetOrAdd(
-            sessionId,
-            id => new Lazy<SessionContext>(() => CreateSession(id, capturedSpec), LazyThreadSafetyMode.ExecutionAndPublication));
-        var ctx = lazy.Value;
+        Lazy<SessionContext> lazy;
+        lock (_memberGate)
+        {
+            // The session's own pumps close it from other threads. Reopening it here would
+            // start a second subprocess that nothing ever closes.
+            if (_disposed || !_sessionSpecs.ContainsKey(sessionId)) return Task.CompletedTask;
+            lazy = _sessions.GetOrAdd(
+                sessionId,
+                id => new Lazy<SessionContext>(() => CreateSession(id, capturedSpec), LazyThreadSafetyMode.ExecutionAndPublication));
+        }
 
+        SessionContext ctx;
         try
         {
-            await ctx.Process.WriteStdinAsync(plaintext, cancellationToken);
+            ctx = lazy.Value;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine(
-                $"[bridge] session={sessionId} stdin write failed errorType={ex.GetType().Name}");
-            await CloseSessionAsync(sessionId);
+                $"[bridge] session={sessionId} could not start MCP server '{capturedSpec.DisplayName}': {ex.Message} — closing session.");
+            _ = CloseSessionAsync(sessionId);
+            return Task.CompletedTask;
         }
+
+        if (!ctx.TryQueueInput(plaintext) && !ctx.Closing)
+        {
+            Console.Error.WriteLine(
+                $"[bridge] session={sessionId} MCP server '{capturedSpec.DisplayName}' is not reading its input — closing session.");
+            _ = CloseSessionAsync(sessionId);
+        }
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -441,8 +530,29 @@ internal sealed partial class SessionBridge : IAsyncDisposable
             ? new McpServerProcess(spec.LaunchCommand, spec.LaunchArguments)
             : _launch(spec);
         var ctx = new SessionContext(sessionId, process);
+        ctx.InputTask = Task.Run(() => FrameToStdinPumpAsync(ctx));
         ctx.PumpTask = Task.Run(() => StdoutToFramePumpAsync(ctx));
         return ctx;
+    }
+
+    private async Task FrameToStdinPumpAsync(SessionContext ctx)
+    {
+        try
+        {
+            await foreach (var frame in ctx.Input.Reader.ReadAllAsync())
+            {
+                await ctx.Process.WriteStdinAsync(frame, CancellationToken.None);
+                ctx.InputWritten(frame);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Ending a session closes stdin under a write that may still be waiting.
+            if (ctx.Closing) return;
+            Console.Error.WriteLine(
+                $"[bridge] session={ctx.SessionId} stdin write failed errorType={ex.GetType().Name}");
+            _ = CloseSessionAsync(ctx.SessionId);
+        }
     }
 
     private async Task StdoutToFramePumpAsync(SessionContext ctx)
@@ -456,12 +566,16 @@ internal sealed partial class SessionBridge : IAsyncDisposable
                 // the cipher's internal counter (starting at 0) rather than the
                 // independent ctx.NextSequence (which starts at 1 after the first
                 // increment and would cause a nonce mismatch on the receiver).
-                if (_e2eCiphers.TryGetValue(ctx.SessionId, out var cipher))
+                var encrypted = _e2eCiphers.TryGetValue(ctx.SessionId, out var cipher);
+                // Ending a session drops its cipher. Checked after the lookup, so late output
+                // of an encrypted session is discarded and never leaves as plaintext.
+                if (ctx.Closing) continue;
+                if (encrypted)
                 {
                     var meta = FrameMetadataFactory.FromPlaintext(
                         chunk.AsSpan(), E2eSessionCipher.DirectionServerToClient, (ulong)chunk.Length);
                     var metaBytes = meta.ToByteArray();
-                    var wire = cipher.Seal(
+                    var wire = cipher!.Seal(
                         chunk.AsSpan(),
                         E2eSessionCipher.DirServerToClient,
                         metaBytes,
@@ -488,22 +602,45 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            if (ctx.Closing) return;
             Console.Error.WriteLine(
                 $"[bridge] session={ctx.SessionId} stdout pump terminated errorType={ex.GetType().Name}");
         }
+
+        if (ctx.Closing) return;
+        // Nothing can answer this session any more. Say so, or the consumer waits for a reply
+        // until its own timeout.
+        Console.Error.WriteLine($"[bridge] session={ctx.SessionId} MCP server stopped — closing session.");
+        _ = CloseSessionAsync(ctx.SessionId);
     }
 
-    public async Task CloseSessionAsync(string sessionId)
+    /// <summary>
+    /// Ends a session and returns without waiting for its subprocess, so the dispatch loop can
+    /// call it. The returned task completes when the subprocess is gone and never faults;
+    /// <see cref="ShutdownAllAsync"/> waits for every session that is still ending.
+    /// </summary>
+    public Task CloseSessionAsync(string sessionId)
     {
+        var ending = Task.CompletedTask;
         lock (_memberGate)
         {
             if (_members.ContainsKey(sessionId))
             {
                 EndMemberLocked(sessionId);
-                return;
+                return Task.CompletedTask;
             }
             RememberClosed(sessionId);
             _sessionSpecs.TryRemove(sessionId, out _);
+            // CLI-MINOR-1: only the call that removed the session entry tells the cloud. A
+            // redundant SendCloseSessionAsync on an already-removed (or never-existed) session
+            // wastes a round-trip and can confuse the cloud reaper.
+            if (_sessions.TryRemove(sessionId, out var lazy))
+            {
+                if (lazy.IsValueCreated) lazy.Value.StopInput();
+                ending = Task.Run(() => EndSessionAsync(sessionId, lazy));
+                _ending.RemoveWhere(t => t.IsCompleted);
+                _ending.Add(ending);
+            }
         }
         // MAJOR-1: pending record holds a pre-built cipher; cancel the signal so the
         // detached HandleE2eKeyOfferAsync unblocks, and dispose the unused cipher.
@@ -514,37 +651,65 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         }
         if (_e2eCiphers.TryRemove(sessionId, out var cipher))
             cipher.Dispose();
+        _encryptedSessions.TryRemove(sessionId, out _);
+        return ending;
+    }
+
+    /// <summary>
+    /// Ends a session that must not continue and tells the consumer why. Closing alone reports
+    /// only sessions that have a subprocess, and a refused one usually has none yet.
+    /// </summary>
+    private void Refuse(string sessionId, string reason)
+    {
+        var started = _sessions.ContainsKey(sessionId);
+        _ = CloseSessionAsync(sessionId);
+        if (!started) _ = NotifyClosedAsync(sessionId, reason);
+    }
+
+    private async Task EndSessionAsync(string sessionId, Lazy<SessionContext> lazy)
+    {
         // cli-m8: notify the cloud that we are closing this session so it can tear
         // down the cloud-side routing entry instead of waiting for the reaper.
-        // CLI-MINOR-1: TryRemove guard first — only send the cloud notification when
-        // this call actually owned and removed the session entry.  A redundant
-        // SendCloseSessionAsync on an already-removed (or never-existed) session
-        // wastes a round-trip and can confuse the cloud reaper.
-        if (!_sessions.TryRemove(sessionId, out var lazy))
-            return;
-        try { await _gateway.SendCloseSessionAsync(sessionId, "publisher-initiated", CancellationToken.None); }
-        catch { /* best-effort — don't let send failure block local teardown */ }
-        // If the Lazy was never materialized (rare — TryRemove won the race against the
-        // first frame), there is nothing to dispose. Otherwise dispose the subprocess.
-        if (lazy.IsValueCreated)
-            await lazy.Value.Process.DisposeAsync();
+        var notification = NotifyClosedAsync(sessionId, "publisher-initiated");
+        SessionContext? ctx = null;
+        // A server can exit so early that its launch has not returned yet: wait for it here.
+        try { ctx = lazy.Value; }
+        catch { /* it never started, so there is nothing to dispose */ }
+        if (ctx is not null)
+        {
+            ctx.StopInput();
+            // A request sent right before the close still reaches a server that is reading.
+            await Task.WhenAny(ctx.InputTask, Task.Delay(InputDrainTimeout));
+            try { await ctx.Process.DisposeAsync(); }
+            catch { _exitUnconfirmed = true; }
+        }
+        await notification;
+    }
+
+    // Best effort and bounded: a send that cannot finish must not hold up local teardown.
+    private async Task NotifyClosedAsync(string sessionId, string reason)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(MemberDispatchProtocol.Lifetime);
+            await _gateway.SendCloseSessionAsync(sessionId, reason, timeout.Token).WaitAsync(timeout.Token);
+        }
+        catch { /* best effort */ }
     }
 
     public async Task ShutdownAllAsync()
     {
-        Task[] closing;
         lock (_memberGate)
         {
             foreach (var id in _members.Keys.ToArray()) EndMemberLocked(id);
-            closing = _closing.ToArray();
         }
         // Start independent cleanup even when a member is still launching.
         // A failed exit must not skip the other sessions or leak process details.
         foreach (var key in _sessions.Keys.ToArray())
-        {
-            try { await CloseSessionAsync(key); }
-            catch { _exitUnconfirmed = true; }
-        }
+            _ = CloseSessionAsync(key);
+
+        Task[] closing;
+        lock (_memberGate) closing = [.. _closing, .. _ending];
         await Task.WhenAll(closing);
         if (_exitUnconfirmed)
             throw new InvalidOperationException("Could not confirm local process shutdown.");
@@ -565,5 +730,27 @@ internal sealed partial class SessionBridge : IAsyncDisposable
         public IMcpServerProcess Process { get; } = process;
         public ulong NextSequence;
         public Task? PumpTask;
+
+        // The rest serves ordinary sessions; a member session orders its own writes.
+        private long _queuedInputBytes;
+        private volatile bool _closing;
+
+        public Channel<ReadOnlyMemory<byte>> Input { get; } = Channel.CreateUnbounded<ReadOnlyMemory<byte>>(
+            new UnboundedChannelOptions { SingleReader = true });
+        public Task InputTask { get; set; } = Task.CompletedTask;
+        public bool Closing => _closing;
+
+        public bool TryQueueInput(ReadOnlyMemory<byte> frame) =>
+            Interlocked.Add(ref _queuedInputBytes, frame.Length + QueuedFrameOverhead) <= MaxQueuedInputBytes &&
+            Input.Writer.TryWrite(frame);
+
+        public void InputWritten(ReadOnlyMemory<byte> frame) =>
+            Interlocked.Add(ref _queuedInputBytes, -(frame.Length + QueuedFrameOverhead));
+
+        public void StopInput()
+        {
+            _closing = true;
+            Input.Writer.TryComplete();
+        }
     }
 }

@@ -479,6 +479,7 @@ public class E2eSecurityTests
             PubKey = ByteString.CopyFrom(agentSpki),
             Salt = ByteString.CopyFrom(salt),
             AgentClientId = agentClientId,
+            McpServerId = "server1",
         };
 
         // ACT PART 1 (BLOCKING-1 fix): fire-and-forget the offer handler, exactly as
@@ -599,6 +600,7 @@ public class E2eSecurityTests
             PubKey = ByteString.CopyFrom(agentSpki),
             Salt = ByteString.CopyFrom(salt),
             AgentClientId = agentClientId,
+            McpServerId = "server1",
         };
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -748,12 +750,10 @@ public class E2eSecurityTests
         public int FramesSent { get; private set; }
         public int E2eFramesSent { get; private set; }
 
-        public Task SendE2eKeyAnswerAsync(
-            string sessionId, uint version, string curve, byte[] pubKey, byte[] confirmTag,
-            CancellationToken cancellationToken = default)
+        public Task SendE2eKeyAnswerAsync(E2eKeyAnswer answer, CancellationToken cancellationToken = default)
         {
-            CapturedPublisherSpki = pubKey;
-            CapturedPublisherConfirmTag = confirmTag;
+            CapturedPublisherSpki = answer.PubKey.ToByteArray();
+            CapturedPublisherConfirmTag = answer.ConfirmTag.ToByteArray();
             E2eAnswerSent = true;
             return Task.CompletedTask;
         }

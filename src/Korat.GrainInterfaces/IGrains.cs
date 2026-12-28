@@ -15,7 +15,8 @@ namespace Korat.GrainInterfaces;
 /// <param name="DisplayName">Unique name within the Space (same as PublishMcpServer).</param>
 /// <param name="Command">Launch command (e.g. npx, uvx).</param>
 /// <param name="Args">Launch arguments as a single space-joined string (mirrors HandlePublishAsync).</param>
-public record McpServerSpec(string DisplayName, string Command, string Args);
+/// <param name="EncryptedOnly">See <see cref="McpServer.EncryptedOnly"/>.</param>
+public record McpServerSpec(string DisplayName, string Command, string Args, bool EncryptedOnly = false);
 
 /// <summary>Space — корень trust-метаданных: запросы доступа, grants, публикация MCP.</summary>
 public interface ISpaceGrain : IGrainWithStringKey
@@ -50,7 +51,7 @@ public interface ISpaceGrain : IGrainWithStringKey
     /// approved — use this overload anywhere that reacts to publishes from the wire.
     /// </summary>
     Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(
-        NodeId publisherNodeId, string displayName, string command, string args);
+        NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false);
 
     /// <summary>
     /// All nodes for this Space, served from the grain's in-memory hydrate cache (SC-6).
@@ -155,6 +156,23 @@ public interface ISpaceGrain : IGrainWithStringKey
     /// <returns>Новый Grant со статусом Active.</returns>
     Task<Grant> ApproveAccessRequestAsync(AccessRequestId accessRequestId, UserId userId);
 
+    /// <summary>
+    /// <see cref="ApproveAccessRequestAsync"/> bound to the definition the owner actually reviewed.
+    /// </summary>
+    /// <param name="reviewedDefinitionDigest"><see cref="McpServerDefinition.Digest(McpServer)"/>
+    /// shown with the request, or null when the caller has none (older clients).</param>
+    /// <exception cref="KoratDomainException">DefinitionChanged — the server's current definition
+    /// is a different one; nothing is approved.</exception>
+    Task<Grant> ApproveReviewedAccessRequestAsync(
+        AccessRequestId accessRequestId, UserId userId, string? reviewedDefinitionDigest);
+
+    /// <summary>
+    /// Р26 for definitions that change without a publish (the owner edits an HTTP server): suspends
+    /// the permissions given for the previous definition and returns the live sessions the caller
+    /// must terminate. Safe to repeat.
+    /// </summary>
+    Task<IReadOnlyList<SessionId>> SuspendOutdatedGrantsAsync(McpServerId serverId);
+
     /// <summary>Отклоняет pending-заявку без создания Grant.</summary>
     /// <param name="accessRequestId">Id заявки в статусе Pending.</param>
     /// <param name="userId">Владелец, который отклонил.</param>
@@ -164,10 +182,11 @@ public interface ISpaceGrain : IGrainWithStringKey
     Task<IReadOnlyList<Grant>> ListGrantsAsync();
 
     /// <summary>
-    /// Revokes an active grant and returns the ids of the live (Active/Opening)
-    /// sessions that the revoke affected, so the caller can tear them down.
+    /// Revokes a grant and returns the ids of its live (Active/Opening) sessions, so the caller
+    /// can tear them down. Repeating it for an already revoked grant changes nothing and returns
+    /// the sessions that are still live, so a retry finishes an interrupted teardown.
     /// </summary>
-    /// <param name="grantId">Id grant в статусе Active.</param>
+    /// <param name="grantId">Id grant.</param>
     /// <param name="userId">Владелец, который отозвал.</param>
     Task<IReadOnlyList<SessionId>> RevokeGrantAsync(GrantId grantId, UserId userId);
 
@@ -362,7 +381,9 @@ public interface IMcpServerGrain : IGrainWithStringKey
     /// <param name="command">Бинарь/команда запуска (первая часть argv).</param>
     /// <param name="args">Остальные аргументы командной строки (склеиваются при launch на node).</param>
     /// <returns>Сохранённый <see cref="McpServer"/>; Id grain = <see cref="McpServer.Id"/>.</returns>
-    Task<McpServer> PublishAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, string command, string args);
+    /// <param name="encryptedOnly">See <see cref="McpServer.EncryptedOnly"/>.</param>
+    Task<McpServer> PublishAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, string command, string args,
+        bool encryptedOnly = false);
 
     /// <summary>
     /// Обновляет команду/аргументы существующего сервера без изменения Id или CreatedAt.
@@ -373,7 +394,11 @@ public interface IMcpServerGrain : IGrainWithStringKey
     /// <param name="command">Новая команда запуска.</param>
     /// <param name="args">Новые аргументы.</param>
     /// <returns>Обновлённый <see cref="McpServer"/>.</returns>
-    Task<McpServer> UpdateCommandAsync(string command, string args);
+    /// <param name="currentWasApproved">True when the owner approved the definition being replaced.
+    /// The saved "previous" definition then starts from it; otherwise it keeps the older baseline.</param>
+    /// <param name="encryptedOnly">See <see cref="McpServer.EncryptedOnly"/>. Not part of the approved
+    /// definition: it does not change what runs.</param>
+    Task<McpServer> UpdateCommandAsync(string command, string args, bool currentWasApproved = true, bool encryptedOnly = false);
 
     /// <summary>
     /// Отключает сервер для новых grants/сессий; существующие grants не удаляются.
@@ -633,6 +658,12 @@ public interface IPublisherSessionGrain : IGrainWithStringKey
     Task<bool?> IsMemberPublisherAsync(ConnectionId connection, NodeId publisher);
     Task<bool> HasPublisherClaimAsync(ConnectionId connection, NodeId publisher, Guid epoch);
     Task<bool> ClaimPublisherFrameAsync(ConnectionId connection, NodeId publisher, Guid epoch, ulong sequence);
+
+    /// <summary>
+    /// Records that the publisher accepted encryption for this session. From then on it refuses
+    /// plaintext in it.
+    /// </summary>
+    Task MarkEncryptedAsync();
 }
 
 // The server mints a fresh connection for each authenticated stream.
@@ -721,7 +752,10 @@ public sealed record DeleteMcpServerResult(
 [GenerateSerializer]
 public sealed record PruneAgentNodesResult(
     [property: Id(0)] IReadOnlyList<string> PrunedNames,
-    [property: Id(1)] IReadOnlyList<SessionId> AffectedSessionIds);
+    [property: Id(1)] IReadOnlyList<SessionId> AffectedSessionIds,
+    /// <summary>Nodes that matched but could not be removed. They stay registered; a repeated
+    /// prune finishes them.</summary>
+    [property: Id(2)] IReadOnlyList<string> FailedNames);
 
 /// <summary>
 /// 031 (mobile-push increment 2): result of <see cref="ISpaceGrain.CreateAccessRequestWithStatusAsync"/>.

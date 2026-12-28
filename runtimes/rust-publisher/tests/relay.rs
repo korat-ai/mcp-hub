@@ -4,6 +4,7 @@ use hmac::{Hmac, Mac};
 use p256::{
     PublicKey,
     ecdh::EphemeralSecret,
+    ecdsa::{Signature, VerifyingKey, signature::Verifier},
     elliptic_curve::rand_core::OsRng,
     pkcs8::{DecodePublicKey, EncodePublicKey},
 };
@@ -305,6 +306,20 @@ impl Connection {
             tag.finalize().into_bytes().to_vec()
         };
         assert_eq!(answer.confirm_tag, confirm(b"publisher-confirm"));
+        let identity = PublicKey::from_public_key_der(&answer.identity_key).unwrap();
+        let signed = [
+            &b"korat-publisher-identity-v1\0"[..],
+            &transcript,
+            answer.server_name.as_bytes(),
+        ]
+        .concat();
+        VerifyingKey::from(identity)
+            .verify(
+                &signed,
+                &Signature::from_slice(&answer.identity_signature).unwrap(),
+            )
+            .unwrap();
+        assert!(answer.server_name.starts_with("Synthetic Runbooks ["));
         self.send(Down::E2eKeyConfirm(E2eKeyConfirm {
             session_id: session.into(),
             confirm_tag: if valid {
@@ -548,6 +563,21 @@ async fn replay_closes_an_authenticated_session() {
     relay.send(Down::Frame(frame)).await;
     relay.expect_close(SESSION, "invalid-sequence").await;
     expect_marker(&marker, "closed").await;
+}
+
+#[tokio::test]
+async fn a_missing_frame_closes_an_authenticated_session() {
+    let mut fixture = Fixture::start().await;
+    let marker = fixture.marker();
+    let _publisher = fixture.spawn(&marker, BEARER, "v1", SPACE);
+    let mut relay = fixture.connection().await;
+    relay.register().await;
+    let mut agent = relay.confirm(SESSION, true).await;
+    // Never delivered: the server must not even start from what comes after it.
+    let _ = agent.frame(INIT);
+    relay.send(Down::Frame(agent.frame(INIT))).await;
+    relay.expect_close(SESSION, "invalid-sequence").await;
+    assert!(!marker.exists());
 }
 
 #[tokio::test]
@@ -805,6 +835,26 @@ async fn gateway_sized_payload_refusal_preserves_the_publisher_stream() {
     let mut next = relay.confirm("after-refusal", true).await;
     next.send(&relay, INIT).await;
     assert_eq!(next.response(&mut relay).await["id"], 1);
+}
+
+#[tokio::test]
+async fn message_of_a_newer_gateway_is_ignored() {
+    let mut fixture = Fixture::start().await;
+    let marker = fixture.marker();
+    let _publisher = fixture.spawn(&marker, BEARER, "v1", SPACE);
+    let mut relay = fixture.connection().await;
+    relay.register().await;
+
+    // A message kind this build does not know decodes to an empty payload.
+    relay
+        .send
+        .send(Ok(GatewayToNodeMessage { payload: None }))
+        .await
+        .unwrap();
+
+    let mut agent = relay.confirm(SESSION, true).await;
+    agent.send(&relay, INIT).await;
+    assert_eq!(agent.response(&mut relay).await["id"], 1);
 }
 
 async fn send_padded_calls(agent: &mut Agent, relay: &Connection, count: u32) {

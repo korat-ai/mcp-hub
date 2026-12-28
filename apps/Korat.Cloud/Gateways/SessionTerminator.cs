@@ -9,19 +9,17 @@ namespace Korat.Cloud.Gateways;
 
 /// <summary>
 /// Step-A security: tears down an in-flight relay session in response to a lifecycle event
-/// (grant revoke / server delete). Pushes a CloseSession control message to BOTH ends — the
-/// publisher (by NodeId) and the agent bridge (by ConnectionId) — each over the local fast
-/// path or the backplane, so the close reaches the owning silo in a multi-silo cluster. Then
-/// evicts the local route cache and persists Closed on the SessionGrain.
+/// (grant revoke / server delete). Evicts the local route cache, persists Closed on the
+/// SessionGrain, then pushes a CloseSession control message to BOTH ends — the publisher (by
+/// NodeId) and the agent bridge (by ConnectionId) — each over the local fast path or the
+/// backplane, so the close reaches the owning silo in a multi-silo cluster.
 ///
 /// Idempotent / best-effort: an already-closed or unknown session is a no-op. Sends are
 /// best-effort (a dead peer stream must not throw into the caller).
 ///
 /// OnActivateAsync force-close hazard: we deliberately call ONLY CloseAsync on the SessionGrain
 /// (single-activation cluster-wide). We do NOT enumerate/activate other grains speculatively,
-/// so the activation-time force-close in SessionGrain.OnActivateAsync is not tripped by teardown —
-/// the route eviction + dual CloseSession are what stop traffic; CloseAsync only persists the
-/// terminal state.
+/// so the activation-time force-close in SessionGrain.OnActivateAsync is not tripped by teardown.
 /// </summary>
 public sealed class SessionTerminator
 {
@@ -62,20 +60,26 @@ public sealed class SessionTerminator
     }
 
     /// <summary>
-    /// Tear down a relay session: push CloseSession to both ends, evict the local route, and
-    /// persist the terminal state on the SessionGrain. Safe to call multiple times (idempotent).
+    /// Tear down a relay session: end it on this instance, persist the terminal state on the
+    /// SessionGrain, then push CloseSession to both ends. Safe to call multiple times (idempotent).
+    ///
+    /// The grain is closed BEFORE the ends are told: every other instance resolves routes through
+    /// it, so from that moment none of them can revive the session. A peer that hears the close
+    /// first could otherwise send one more frame into a session that still resolves.
     /// </summary>
-    public async Task TerminateSessionAsync(SessionId sessionId, SessionCloseReason reason, CancellationToken cancellationToken)
+    /// <returns>False when the terminal state was not confirmed. The session is refused on this
+    /// instance all the same, and the routing table's sweep repeats the close.</returns>
+    public async Task<bool> TerminateSessionAsync(SessionId sessionId, SessionCloseReason reason, CancellationToken cancellationToken)
     {
         var session = await _repository.GetSessionAsync(sessionId, cancellationToken);
         if (session is null)
-            return; // unknown — nothing to tear down
+            return true; // unknown — nothing to tear down
 
         // Already terminal — only ensure the local route is gone (idempotent, no-op otherwise).
         if (session.Status is SessionStatus.Closed or SessionStatus.Failed)
         {
             _routingTable.CloseSession(sessionId);
-            return;
+            return true;
         }
 
         var reasonText = reason.ToString();
@@ -85,44 +89,67 @@ public sealed class SessionTerminator
         // IsHttpCloud resolution in) so this authoritative close path releases the consumer's
         // upstream MCP session inside HttpMcpProxyGrain instead of notifying a publisher node
         // that, for an http_cloud session, was never there to begin with.
+        // Resolved first: once the session has ended there is no route to resolve.
         var route = await _routingTable.GetRouteAsync(sessionId, cancellationToken);
+
+        // 1. Evict the local route so any in-flight ForwardFrameAsync returns false here, and
+        //    persist the terminal state on the grain (single cluster-wide activation).
+        var confirmed = await _routingTable.EndSessionAsync(
+            sessionId, reason, () => _sessionGrainFactory(sessionId.Value));
+
         if (route is { IsHttpCloud: true } r)
         {
             await _routingTable.CloseHttpCloudConsumerSessionAsync(r.McpServerId, sessionId, cancellationToken);
         }
         else if (!string.IsNullOrEmpty(session.PublisherNodeId.Value))
         {
-            // 1. Publisher end (by NodeId). Best-effort.
+            // 2. Publisher end (by NodeId). Best-effort.
             await SendBestEffortAsync(
                 () => _routingTable.SendToNodeAsync(session.PublisherNodeId,
                     BuildClose(sessionId, reasonText), cancellationToken),
                 $"publisher node={session.PublisherNodeId.Value}");
         }
 
-        // 2. Agent end (by ConnectionId). Best-effort; may be "" for pre-migration rows.
+        // 3. Agent end (by ConnectionId). Best-effort; may be "" for pre-migration rows.
         if (!string.IsNullOrEmpty(session.AgentConnectionId.Value))
             await SendBestEffortAsync(
                 () => _routingTable.SendToConnectionAsync(session.AgentConnectionId,
                     BuildClose(sessionId, reasonText), cancellationToken),
                 $"agent conn={session.AgentConnectionId.Value}");
 
-        // 3. Evict the local route so any in-flight ForwardFrameAsync returns false here.
-        _routingTable.CloseSession(sessionId);
-
-        // 4. Persist terminal state on the grain (single cluster-wide activation — safe across silos).
-        try
-        {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(2));
-            await _sessionGrainFactory(sessionId.Value).CloseAsync(reason).WaitAsync(cts.Token);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(
-                "Terminate: grain CloseAsync failed session={SessionId} errorType={ErrorType}",
-                sessionId.Value, ex.GetType().Name);
-        }
+        return confirmed;
     }
+
+    /// <summary>
+    /// Tears down every session a revoke, delete or redefinition affected. Deliberately takes no
+    /// cancellation token: the permission is already gone, so a closed browser tab must not leave
+    /// the rest of the sessions open. One failure does not stop the others.
+    /// </summary>
+    /// <returns>How many sessions could not be confirmed as closed.</returns>
+    public async Task<int> TerminateSessionsAsync(IReadOnlyCollection<SessionId> sessionIds, SessionCloseReason reason)
+    {
+        var failed = 0;
+        await Parallel.ForEachAsync(sessionIds, new ParallelOptions { MaxDegreeOfParallelism = 8 }, async (sessionId, _) =>
+        {
+            try
+            {
+                // Bounds a dead peer stream or a slow store, not the caller's request.
+                using var timeout = new CancellationTokenSource(TeardownTimeout);
+                if (await TerminateSessionAsync(sessionId, reason, timeout.Token))
+                    return;
+            }
+            catch (Exception ex)
+            {
+                _routingTable.EndSession(sessionId, reason);
+                _logger.LogError("Terminate failed session={SessionId} errorType={ErrorType}",
+                    sessionId.Value, ex.GetType().Name);
+            }
+            Interlocked.Increment(ref failed);
+        });
+        return failed;
+    }
+
+    private static readonly TimeSpan TeardownTimeout = TimeSpan.FromSeconds(15);
 
     private static GatewayToNodeMessage BuildClose(SessionId id, string reason) => new()
     {

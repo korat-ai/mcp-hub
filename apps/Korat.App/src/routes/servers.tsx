@@ -56,6 +56,8 @@ function ServerAddActions({ locale }: { locale: ReturnType<typeof useLocale> }) 
   );
 }
 
+/** The list hides itself while its data is not current. The child route stays mounted beside it,
+ * so a failed poll cannot discard a dialog together with what the owner typed into it. */
 export function ServersPage() {
   const space = useSpace();
   const pending = useContext(PersonalWorkspacePending);

@@ -48,7 +48,8 @@ Korat treats the following as defects and fixes them:
   [trust-and-privacy.md](../trust-and-privacy.md)).
 - Privilege escalation beyond what a presented credential is meant to buy —
   in particular, obtaining the effect of an owner approval without one.
-- Downgrade of a session that was requested with `--e2e=require`.
+- Plaintext in a session of `korat connect`, or its messages changed, repeated,
+  reordered or left out unnoticed by the hub.
 
 ## Not protected — accepted boundaries
 
@@ -104,8 +105,11 @@ runtime. Within the user's own Space it can register runtimes, publish MCP
 servers, and change the definition of servers it published. It cannot reach
 another Space.
 
-Rotating the credential (`korat login` again, or revoking the token in the
-console) invalidates the stolen copy.
+How to invalidate a stolen copy depends on who issued it. A token of the hub
+ends at once when it is revoked in the console or with `korat logout`. Without
+that it can last up to a year. A token of a sign-in provider ends within hours,
+and its renewal ends with the session at the provider. Running `korat login`
+again invalidates neither.
 
 ### 4. Approving a phone approves everything currently enabled on it
 
@@ -130,13 +134,20 @@ which reaches applications that expose no MCP interface of their own.
 in-app capability toggles on the device itself, and grant phone access only to
 agents trusted at that level.
 
-### 5. Not every transport is end-to-end encrypted
+### 5. Only `korat connect` is end-to-end encrypted
 
-Runtime-to-runtime sessions can negotiate per-session E2E encryption. HTTP MCP
-proxying and Space-MCP backend sessions terminate in the Cloud and are
-cloud-readable there. The promise is **no payload persistence or logging**, not
-that the Cloud can never technically observe bytes. See
-[trust-and-privacy.md](../trust-and-privacy.md).
+HTTP MCP proxying and Space-MCP backend sessions terminate in the Cloud and are
+cloud-readable there. This includes every employee connection. For them the promise
+is **no payload persistence or logging**, not that the Cloud can never technically
+observe bytes.
+
+Sessions of [`korat connect`](../dev/cli.md#5-connect--encrypted-access-for-one-app)
+are encrypted between the app's computer and the publisher. The Cloud still sees who
+connects to what, when, message sizes and tool names. It also decides who may open a
+session, so a hostile Cloud could open one of its own. The first contact relies on the
+Cloud unless the person passes `--publisher-key`. A publisher can refuse all other
+sessions for a server with `korat mcp add --encrypted-only`. See
+[CRYPTO.md](../../protocol/CRYPTO.md) and [trust-and-privacy.md](../trust-and-privacy.md).
 
 ## Known gaps being closed
 

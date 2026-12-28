@@ -44,6 +44,8 @@ async fn run() -> Result<()> {
         return Err(Error("usage: korat-rust-publisher CONFIG.json"));
     }
     let config = config::Config::read(PathBuf::from(config))?;
+    // What a person compares with the key that a connector shows.
+    println!("Publisher key: {}", config.identity.fingerprint());
     let bearer = Zeroizing::new(
         std::env::var("KORAT_RUST_PUBLISHER_BEARER")
             .map_err(|_| Error("KORAT_RUST_PUBLISHER_BEARER is required"))?,

@@ -252,21 +252,24 @@ public static class ServiceCommand
             return;
         }
 
+        if (UpCommand.LoadPublisherKey("[service] ") is not { } publisherKey) return;
+        using var publisherKeyLifetime = publisherKey;
+
         // ── Cancellation (SIGINT/SIGTERM) ────────────────────────────────────
         using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) =>
+        using var signals = new ShutdownSignals(cts);
+
+        if (OperatingSystem.IsWindows())
         {
-            e.Cancel = true;
-            cts.Cancel();
-        };
-        // On Unix, SIGTERM (e.g. launchd/systemd stopping the service) is raised as
-        // AppDomain.ProcessExit. Guard against the disposal race: on a clean Ctrl+C exit
-        // `using var cts` may already be disposed when ProcessExit fires, and Cancel() would
-        // then throw ObjectDisposedException → the process aborts with a stack trace.
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-        {
-            try { cts.Cancel(); } catch (ObjectDisposedException) { /* already shutting down */ }
-        };
+            try
+            {
+                ScheduledTaskController.RecordCurrentProcess();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[service] `korat service uninstall` will not find this process: {ex.Message}");
+            }
+        }
 
         var nodeName = Environment.MachineName;
 
@@ -280,26 +283,37 @@ public static class ServiceCommand
         // real cancellation (SIGINT/SIGTERM). The backoff resets after a connection
         // that was live for at least 60 s (normal cloud restart scenario).
         var backoff = new ReconnectBackoff();
+        var credentialRejected = false; // why the hub ended the last stream
 
         while (!cts.IsCancellationRequested)
         {
-            // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
-            // Демон живёт неделями, а пропуск провайдера — часы: со снимком служба после
-            // первого же истечения переподключалась бы с мёртвым пропуском и оставалась
-            // офлайн до перезапуска руками. Чтение заодно обновляет истёкший
-            // (см. CredentialStore.LoadAsync).
-            cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
-
             // ── gRPC connection ──────────────────────────────────────────────
             NodeGatewayConnection connection;
             try
             {
+                // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
+                // Демон живёт неделями, а пропуск провайдера — часы: со снимком служба после
+                // первого же истечения переподключалась бы с мёртвым пропуском и оставалась
+                // офлайн до перезапуска руками. Чтение заодно обновляет истёкший
+                // (см. CredentialStore.LoadAsync).
+                cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
+                identity = identityStore.FollowSignIn(identity, cliCreds);
                 RefreshPublisherProfiles(identityStore, identity);
                 connection = await NodeGatewayConnection.ConnectAsync(
                     identity, nodeName, cts.Token, cliCreds, nodeKind: "publisher");
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
+                break;
+            }
+            catch (GatewayRefusedException ex) when (credentialRejected)
+            {
+                // The hub ended the last stream because of its credential and turned down the one
+                // on disk now, renewed or not. Only a person can fix that.
+                Console.Error.WriteLine(
+                    $"[service] The hub at {identity.CloudUrl} no longer accepts this sign-in: {ex.Reason}. " +
+                    "Run `korat login` to sign in again.");
+                Environment.ExitCode = 1;
                 break;
             }
             catch (Exception ex)
@@ -314,7 +328,15 @@ public static class ServiceCommand
             Korat.Cli.Util.UpgradeNotice.MaybeWarn(connection.GatewayHello.CurrentCliVersion);
             // fix/default-space-placeholder: persist the server-authoritative SpaceId on first
             // successful connect so the client no longer stores the "default" placeholder.
-            identityStore.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            try
+            {
+                identityStore.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            }
+            catch (Exception ex)
+            {
+                // The connection works without it. The next one tries again.
+                Console.Error.WriteLine($"[service] Could not save the Space id: {ex.Message}");
+            }
             Console.WriteLine(
                 $"[service] Publisher runtime {identity.NodeId} online -> {identity.CloudUrl}");
             Console.WriteLine(
@@ -330,8 +352,24 @@ public static class ServiceCommand
                     await using var bridge = new SessionBridge(connection, emptyMap,
                         readServers: connection.MemberDispatchEnabled
                             ? () => identityStore.ReadPublisherServers(identity)
-                            : null);
+                            : null,
+                        identity: publisherKey);
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
+
+                    // ── Config watcher (phase 2: live reconcile) ──────────────────────
+                    // Reconcile requests are serialized via a channel so they run on the same
+                    // task that owns the bridge, avoiding concurrent mutations.
+                    // Watch before the sync reads the file: a change made while the sync waits for
+                    // its acks would otherwise go unnoticed until the next one.
+                    var reconcileChannel = System.Threading.Channels.Channel.CreateUnbounded<LocalIdentity>(
+                        new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
+
+                    using var configWatcher = new ConfigWatcher(configPath);
+                    configWatcher.Changed += newIdentity =>
+                    {
+                        Console.WriteLine("[service] config.json changed — scheduling reconcile.");
+                        reconcileChannel.Writer.TryWrite(newIdentity);
+                    };
 
                     // ── 021 (Layer 1): declarative sync on (re)connect (#13 ghost fix) ──────
                     // Replace the old PublishMcpServer-per-server bootstrap with ONE
@@ -351,8 +389,8 @@ public static class ServiceCommand
                     try
                     {
                         // Authoritative config read: try to read and parse config.json directly.
-                        // We do NOT use LocalIdentityStore.LoadOrCreate() here because on parse
-                        // error it mints a fresh identity (empty McpServers) that is
+                        // We do NOT use LocalIdentityStore.LoadOrCreate() here because for a
+                        // missing file it mints a fresh identity (empty McpServers) that is
                         // indistinguishable from a genuine authoritative-empty config — which
                         // would silently retire all cloud servers. Instead we attempt the raw
                         // read and only proceed with sync when it fully succeeds.
@@ -442,19 +480,6 @@ public static class ServiceCommand
                         // wrongly reset backoff on a connect-then-publish-fail hot-loop.
                         backoff.OnConnected();
 
-                        // ── Config watcher (phase 2: live reconcile) ──────────────────────
-                        // Reconcile requests are serialized via a channel so they run on the same
-                        // task that owns the bridge, avoiding concurrent mutations.
-                        var reconcileChannel = System.Threading.Channels.Channel.CreateUnbounded<LocalIdentity>(
-                            new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
-
-                        using var configWatcher = new ConfigWatcher(configPath);
-                        configWatcher.Changed += newIdentity =>
-                        {
-                            Console.WriteLine("[service] config.json changed — scheduling reconcile.");
-                            reconcileChannel.Writer.TryWrite(newIdentity);
-                        };
-
                         // C2: per-iteration linked CTS so frame/heartbeat tasks can be
                         // cancelled independently of the outer cts on stream loss.
                         // The shared cts must remain uncancelled so the outer loop reconnects;
@@ -463,7 +488,8 @@ public static class ServiceCommand
 
                         // ── Frame dispatch + reconcile loop ───────────────────────────────
                         var frameTask = Task.Run(() =>
-                            FrameDispatchLoopAsync(connection, bridge, host, identity, buffered!, reconcileChannel.Reader, iterCts.Token));
+                            FrameDispatchLoopAsync(connection, bridge, host, identity, buffered!, reconcileChannel.Reader,
+                                latest => SignedInElsewhereAsync(credStore, identity, latest, iterCts.Token), iterCts.Token));
 
                         var heartbeatTask = Task.Run(() => HeartbeatLoopAsync(connection, iterCts.Token));
 
@@ -504,6 +530,7 @@ public static class ServiceCommand
             if (!lostConnection || cts.IsCancellationRequested)
                 break;
 
+            credentialRejected = connection.CredentialRejected;
             var retryDelay = backoff.OnDisconnect();
             Console.Error.WriteLine(
                 $"[service] Disconnected from cloud — reconnecting in {retryDelay.TotalSeconds:F0}s");
@@ -512,6 +539,12 @@ public static class ServiceCommand
 
         Console.WriteLine("[service] Publisher runtime stopped.");
     }
+
+    /// <summary>Did `korat login` switch this machine to a hub other than the connected one?</summary>
+    private static async Task<bool> SignedInElsewhereAsync(
+        CredentialStore credentials, LocalIdentity connected, LocalIdentity latest, CancellationToken ct) =>
+        !CloudOrigin.Same(connected.CloudUrl, latest.CloudUrl) &&
+        CloudOrigin.Same((await credentials.LoadAsync(ct))?.CloudUrl, latest.CloudUrl);
 
     // ─────────────────────────────────────────────────────────────────────────
     // Heartbeat loop (identical pattern to UpCommand)
@@ -532,17 +565,15 @@ public static class ServiceCommand
             {
                 return;
             }
-            catch (GatewayDisconnectedException)
+            catch (GatewayDisconnectedException ex)
             {
-                Console.Error.WriteLine("[service] Lost connection to cloud gateway — exiting.");
-                Environment.ExitCode = 1;
-                return;
+                Console.Error.WriteLine($"[service] Lost connection to cloud gateway: {ex.Message}");
+                return; // triggers reconnect via Task.WhenAny → iterCts.Cancel()
             }
             catch (RpcException ex)
             {
                 Console.Error.WriteLine(
                     $"[service] Lost connection to cloud gateway: {ex.Status.Detail}");
-                Environment.ExitCode = 1;
                 return;
             }
         }
@@ -559,6 +590,7 @@ public static class ServiceCommand
         LocalIdentity identity,
         IReadOnlyList<GatewayToNodeMessage> bufferedMessages,
         System.Threading.Channels.ChannelReader<LocalIdentity> reconcileRequests,
+        Func<LocalIdentity, Task<bool>> signedInElsewhere,
         CancellationToken ct)
     {
         // Track current identity so E2E handshakes use the latest NodeId even after reconcile.
@@ -595,6 +627,11 @@ public static class ServiceCommand
                         latest = req;
                     if (latest is not null)
                     {
+                        if (await signedInElsewhere(latest))
+                        {
+                            Console.WriteLine($"[service] Signed in to {latest.CloudUrl} — moving there.");
+                            return; // the reconnect loop follows
+                        }
                         currentIdentity = latest;
                         try
                         {
@@ -630,14 +667,33 @@ public static class ServiceCommand
         {
             Console.Error.WriteLine(
                 $"[service] Frame dispatch failed errorType={ex.GetType().Name}: {ex.Message}");
-            Environment.ExitCode = 1;
         }
     }
 
-    internal static async Task DispatchMessageAsync(
+    internal static Task DispatchMessageAsync(
         NodeGatewayConnection connection,
         SessionBridge bridge,
         NodeServiceHost host,
+        LocalIdentity identity,
+        GatewayToNodeMessage msg,
+        CancellationToken ct)
+    {
+        try
+        {
+            Dispatch(bridge, identity, msg, ct);
+        }
+        catch (Exception ex)
+        {
+            // Every session shares this loop, so one message must not end it.
+            Console.Error.WriteLine(
+                $"[service] Could not handle {msg.PayloadCase} errorType={ex.GetType().Name}: {ex.Message}");
+        }
+        return Task.CompletedTask;
+    }
+
+    // Runs on the dispatch loop: hand work over, never wait for it here.
+    private static void Dispatch(
+        SessionBridge bridge,
         LocalIdentity identity,
         GatewayToNodeMessage msg,
         CancellationToken ct)
@@ -655,7 +711,7 @@ public static class ServiceCommand
                 break;
             case GatewayToNodeMessage.PayloadOneofCase.Frame:
                 // 031: pass enc + meta + sequenceNumber so the bridge can decrypt E2E frames.
-                await bridge.OnFrameReceivedAsync(
+                _ = bridge.OnFrameReceivedAsync(
                     msg.Frame.SessionId,
                     msg.Frame.McpServerId,
                     msg.Frame.Ciphertext.Memory,
@@ -700,7 +756,7 @@ public static class ServiceCommand
                 break;
 
             case GatewayToNodeMessage.PayloadOneofCase.CloseSession:
-                await bridge.CloseSessionAsync(msg.CloseSession.SessionId);
+                _ = bridge.CloseSessionAsync(msg.CloseSession.SessionId);
                 break;
 
             // PublishMcpServerAck arriving here means a reconcile publish completed;

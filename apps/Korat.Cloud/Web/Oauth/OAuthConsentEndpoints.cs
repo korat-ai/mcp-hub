@@ -1,3 +1,4 @@
+using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Auth;
@@ -98,6 +99,7 @@ public static class OAuthConsentEndpoints
             IOpenIddictApplicationManager applications,
             IOpenIddictTokenManager tokens,
             IClusterClient clusterClient,
+            NodeStreamCredentials streams,
             IAuditLog auditLog,
             CancellationToken ct) =>
         {
@@ -129,6 +131,9 @@ public static class OAuthConsentEndpoints
             foreach (var token in consentTokens)
                 await tokens.TryRevokeAsync(token, ct);
             await authorizations.TryRevokeAsync(authorization, ct);
+            // The app's relay streams, and with them its encrypted sessions. Streams on other
+            // instances end at their next credential check.
+            streams.CloseForApp(consentId);
 
             // (3) SF-6 live-session teardown via the Task-7 registry. Task-7 handoff: call
             // TerminateAllAsync() — do NOT duplicate its snapshot-then-fan-out loop here. The

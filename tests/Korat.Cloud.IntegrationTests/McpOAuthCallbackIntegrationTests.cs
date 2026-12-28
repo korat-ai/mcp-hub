@@ -146,6 +146,35 @@ public sealed class McpOAuthCallbackIntegrationTests(KoratIntegrationFixture fix
         Assert.Null(await repository.GetMcpServerOAuthTokenCiphertextAsync(server.Id, default));
     }
 
+    [Fact]
+    public async Task Callback_ServerMovedToAnotherAddressMidConsent_IsRejectedAndStoresNoToken()
+    {
+        // The owner consented for the old address. The token must not be sent to the new one.
+        var seeded = await fixture.SeedUserAsync($"oauth-moved-{Guid.NewGuid():N}@example.com", "Moved");
+        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(seeded.SpaceId);
+        var server = await space.CreateHttpMcpServerAsync($"srv-moved-{Guid.NewGuid():N}", "https://mcp.example.test/", McpServerAuthModes.Oauth, null, null);
+
+        var state = $"state-{Guid.NewGuid():N}";
+        var pending = new PendingOAuthState(
+            server.Id.Value, seeded.UserId.Value, seeded.SpaceId, "verifier-1",
+            "https://as.example.test", "https://as.example.test/authorize", "https://as.example.test/token", "client-1", null,
+            "https://mcp.example.test/");
+        await fixture.ClusterClient.GetGrain<IPendingOAuthGrain>(state).InitializeAsync(pending, TimeSpan.FromMinutes(15));
+        await fixture.ClusterClient.GetGrain<IPendingOAuthPointerGrain>(server.Id.Value).SetCurrentStateAsync(state, TimeSpan.FromMinutes(15));
+
+        // The address changes without a new consent replacing the old one: discovery fails there.
+        await fixture.ClusterClient.GetGrain<IMcpServerGrain>(server.Id.Value).UpdateHttpCloudConfigAsync(
+            "https://elsewhere.example.test/", null, null, null, clearAuthHeaderName: false, clearSecretHint: false);
+
+        using var client = await CreateAuthenticatedClientNoRedirectAsync(seeded.UserId);
+        var resp = await client.GetAsync($"/api/mcp/oauth/callback/{server.Id.Value}?code=whatever&state={state}");
+
+        Assert.Equal(System.Net.HttpStatusCode.Redirect, resp.StatusCode);
+        Assert.Contains("reason=superseded", resp.Headers.Location!.ToString());
+        var repository = fixture.Services.GetRequiredService<Korat.Domain.Persistence.IMetadataRepository>();
+        Assert.Null(await repository.GetMcpServerOAuthTokenCiphertextAsync(server.Id, default));
+    }
+
     /// <summary>
     /// Reality-over-plan fix: <c>fixture.CreateAuthenticatedClientAsync</c> builds its client via
     /// <c>Factory.CreateClient()</c>, whose default <see cref="WebApplicationFactoryClientOptions.AllowAutoRedirect"/>

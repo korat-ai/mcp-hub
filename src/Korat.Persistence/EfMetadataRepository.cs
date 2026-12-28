@@ -193,7 +193,10 @@ public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContex
             from cn in cg.DefaultIfEmpty()
             join pn in db.Nodes on s.PublisherNodeId equals pn.Id into pg
             from pn in pg.DefaultIfEmpty()
-            where ((s.ClientNodeId != Korat.Domain.WellKnownNodeIds.AggregatorSentinelNodeId)
+            // A live session whose permission is revoked means the teardown after the revoke was
+            // interrupted (restart, lost connection). It must not outlive the next sweep.
+            where db.Grants.Any(g => g.Id == s.GrantId && g.Status == GrantStatus.Revoked)
+               || ((s.ClientNodeId != Korat.Domain.WellKnownNodeIds.AggregatorSentinelNodeId)
                    && (cn == null || cn.LastSeenAt == null || cn.LastSeenAt < cutoff))
                || ((srv == null || srv.Transport != Korat.Domain.McpServerTransports.HttpCloud)
                    && (pn == null || pn.LastSeenAt == null || pn.LastSeenAt < cutoff))
@@ -518,13 +521,23 @@ public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContex
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
 
         // FR-007: не больше одного active grant на (space, agent, server).
-        var duplicateActive = await LegacyGrants(db).AnyAsync(g =>
+        var active = await LegacyGrants(db).Where(g =>
             g.SpaceId == grant.SpaceId.Value &&
             g.ConsumerId == grant.ConsumerId.Value &&
             g.McpServerId == grant.McpServerId.Value &&
-            g.Status == GrantStatus.Active, cancellationToken);
-        if (duplicateActive)
+            g.Status == GrantStatus.Active).ToListAsync(cancellationToken);
+        if (active.Any(g => g.ApprovedDefinitionDigest == grant.ApprovedDefinitionDigest))
             throw new KoratDomainException(KoratErrorCode.AccessDenied);
+
+        // Р26: a permission pinned to another definition is not in force (admission refuses it),
+        // but it used to block the new one for good. Replace it in the same write. No revoker is
+        // recorded: the owner approved, they did not revoke.
+        foreach (var outdated in active)
+        {
+            outdated.Status = GrantStatus.Revoked;
+            outdated.RevokedAt = grant.ApprovedAt;
+            outdated.RevokedByUserId = null;
+        }
 
         var requestRecord = EntityMapping.ToRecord(request);
         var existingRequest = await db.AccessRequests.FindAsync([requestRecord.Id], cancellationToken);

@@ -4,9 +4,9 @@ import { queryKeys } from '@/lib/queryKeys';
 import { POLL_INTERVAL_MS, POLL_STALE_TIME_MS } from '@/lib/polling';
 import type { SpaceDto } from '@/types/api';
 
-/** These lists predate viewer-specific keys. Keep in-flight decisions separate. */
+/** Reset viewer-derived lists when the active workspace is rechecked. Keep in-flight decisions separate. */
 export function resetViewerLists(client: QueryClient) {
-  for (const queryKey of [queryKeys.grants.all, queryKeys.sessions.all, queryKeys.oauthConsents.all]) {
+  for (const queryKey of [queryKeys.grants.all, queryKeys.sessions.all, queryKeys.oauthConsents.all, [...queryKeys.accessRequests.all, 'pending']]) {
     void client.resetQueries({ queryKey });
   }
 }

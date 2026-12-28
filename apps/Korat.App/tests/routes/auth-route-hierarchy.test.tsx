@@ -125,4 +125,30 @@ describe('authentication in the generated route hierarchy', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/'))
     expect(screen.queryByRole('heading', { name: /sign in to korat/i })).toBeNull()
   })
+
+  function signIn() {
+    server.use(
+      http.get('/api/space', () => HttpResponse.json({
+        id: { value: 'default' }, displayName: 'Test Space', nodes: [], mcpServers: [], pendingAccessRequests: [],
+      })),
+      http.get('/api/auth/me', () => HttpResponse.json({
+        userId: 'user-1', displayName: 'Alice', primaryEmail: 'alice@example.com', providers: [], pendingEmailChange: null,
+      })),
+      http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
+      http.get('/api/organization-sharing', () => new HttpResponse(null, { status: 404 })),
+    )
+  }
+
+  it('opens the profile at the account address, which has no content of its own', async () => {
+    signIn()
+    const router = renderRoute('/app/account')
+    await waitFor(() => expect(router.state.location.pathname).toBe('/account/profile'))
+  })
+
+  it('explains an unknown address and leads back to the overview', async () => {
+    signIn()
+    renderRoute('/app/no-such-page')
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Go to overview' })).toHaveAttribute('href', '/app/')
+  })
 })

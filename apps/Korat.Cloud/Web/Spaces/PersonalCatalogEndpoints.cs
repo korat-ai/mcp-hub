@@ -102,7 +102,8 @@ internal static class PersonalCatalogEndpoints
                 NodePresenceRules.EffectiveStatus(n) == NodeStatus.Online && NodeId.IsWellFormed(n.Id.Value))
             .Select(n => n.Id).ToHashSet();
 
-        return snapshot.Servers.Where(s => s.SpaceId == space && s.IsAsserted &&
+        // Setup connects a client to the hub's own endpoint, which has no encrypted-only servers.
+        return snapshot.Servers.Where(s => s.SpaceId == space && s.IsAsserted && !s.EncryptedOnly &&
                 s.Status == McpServerStatus.Published && !string.IsNullOrWhiteSpace(s.Id.Value) &&
                 !string.IsNullOrWhiteSpace(s.DisplayName) && s.Transport is "Stdio" or McpServerTransports.HttpCloud)
             .OrderBy(s => s.DisplayName, StringComparer.OrdinalIgnoreCase)

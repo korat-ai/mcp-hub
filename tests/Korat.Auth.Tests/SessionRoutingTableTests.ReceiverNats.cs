@@ -217,9 +217,18 @@ public partial class SessionRoutingTableTests
     [Fact]
     public async Task NatsOrdinarySubscriptionKeepsBestEffortUnsubscribe()
     {
-        var nats = new ReceiverNatsSubscription { BeforeDispose = () => Task.FromException(new InvalidOperationException()) };
-        var subscription = await nats.CreateBackplane().SubscribeConnectionAsync(Employee,
-            (_, _) => Task.CompletedTask, default);
+        var confirmed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nats = new ReceiverNatsSubscription
+        {
+            BeforeDispose = () => Task.FromException(new InvalidOperationException()),
+            Confirmation = confirmed.Task,
+        };
+        var pending = nats.CreateBackplane().SubscribeConnectionAsync(Employee, (_, _) => Task.CompletedTask, default);
+        await nats.Confirming.Task.WaitAsync(Deadline);
+        Assert.True(nats.SetupStarted.Task.IsCompletedSuccessfully);
+        Assert.False(pending.IsCompleted);
+        confirmed.SetResult(TimeSpan.Zero);
+        var subscription = await pending.WaitAsync(Deadline);
         await subscription.DisposeAsync().AsTask().WaitAsync(Deadline);
         Assert.Equal(1, nats.Disposals);
     }
@@ -247,6 +256,8 @@ public partial class SessionRoutingTableTests
         internal bool HonorSetupCancellation { get; init; }
         internal Task ReleaseSetup { get; init; } = Task.CompletedTask;
         internal Func<Task>? BeforeDispose { get; set; }
+        internal readonly TaskCompletionSource Confirming = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task<TimeSpan> Confirmation { get; init; } = Task.FromResult(TimeSpan.Zero);
         internal int Disposals;
 
         internal void Push(GatewayToNodeMessage message) =>
@@ -273,10 +284,17 @@ public partial class SessionRoutingTableTests
             var connection = Stub<INatsConnection>((method, args) => method.Name switch
             {
                 "get_Opts" => Options,
+                nameof(INatsConnection.PingAsync) => PingAsync(),
                 nameof(INatsConnection.SubscribeCoreAsync) => SubscribeAsync(sub, (CancellationToken)args![4]!),
                 _ => throw new NotSupportedException(method.Name)
             });
             return new(connection, NullLogger<NatsRelayBackplane>.Instance);
+        }
+
+        private ValueTask<TimeSpan> PingAsync()
+        {
+            Confirming.TrySetResult();
+            return new(Confirmation);
         }
 
         private async ValueTask<INatsSub<byte[]>> SubscribeAsync(INatsSub<byte[]> sub, CancellationToken token)

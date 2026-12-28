@@ -7,6 +7,8 @@ using Korat.Cloud.Web.Oauth;
 using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Domain.Persistence;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
 using OpenIddict.Abstractions;
 using OpenIddict.Validation;
 using Microsoft.Extensions.Options;
@@ -180,6 +182,11 @@ public static class SpaceMcpAuth
             return Unauthorized(ctx, spaceSeg, cliOptions);
         }
         var owner = new UserId(ownerGuid);
+
+        // The token outlives a suspension, as a session or a CLI token would without this check.
+        if (!await ctx.RequestServices.GetRequiredService<KoratDbContext>().Users
+                .AnyAsync(u => u.Id == owner && u.Status == UserStatus.Active, ct))
+            return Unauthorized(ctx, spaceSeg, cliOptions);
 
         // Ownership re-checked at request time (Space deleted/transferred since consent → 404).
         var space = await repository.GetSpaceAsync(spaceId.Value, ct);

@@ -151,6 +151,15 @@ Off Fly, Orleans uses localhost clustering. On Fly, `FLY_PRIVATE_IP` enables
 PostgreSQL ADO.NET clustering and shared Data Protection keys. Multi-instance
 relay forwarding uses NATS when `NATS_URL` is configured.
 
+The relay accepts messages up to 16 MB, but a NATS server refuses anything over
+its `max_payload`, 1 MB by default. Set it above the relay limit, or larger
+messages between two instances close their session:
+
+```
+max_payload: 17MB
+max_pending: 64MB
+```
+
 Migration execution is explicit on Fly:
 
 ```bash
@@ -159,6 +168,17 @@ KORAT_RUN_MIGRATIONS=1
 
 Only a serialized release step or designated instance should apply schema
 changes.
+
+## Streams and revoked credentials
+
+Revoking a CLI token ends the gRPC streams it opened on the same instance at
+once. Every open stream also has its credential checked again every
+`Korat:Cloud:CredentialRecheckSeconds` (default 30), which covers other
+instances, expiry, and suspended accounts. Such a stream ends with the gRPC
+status `Unauthenticated`.
+
+A peer that does not read its stream for 20 seconds is disconnected, so that one
+stuck client cannot hold up the other sessions of the same runtime.
 
 ## Production startup gates
 

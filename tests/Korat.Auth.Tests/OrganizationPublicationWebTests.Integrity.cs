@@ -183,6 +183,8 @@ public sealed partial class OrganizationPublicationWebTests
             var migrator = db.GetService<IMigrator>();
             var exDown = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(prior));
             Assert.Contains("Withdraw publications", exDown.MessageText);
+            // The migrations after the one that refused are already undone. Today's code needs them.
+            await db.Database.MigrateAsync();
             Assert.Equal(id, Assert.Single((await ReadServicesAsync(recipient)).Catalog).Id);
             Assert.Equal(NoContent, await ActAsync(reviewer, id, "withdraw"));
             var retired = await verifier.VerifyAsync();

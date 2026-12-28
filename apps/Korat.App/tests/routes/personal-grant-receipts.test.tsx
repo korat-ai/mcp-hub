@@ -185,6 +185,7 @@ describe('Personal permission receipts on Access', () => {
     };
     server.events.on('request:start', track);
     server.use(
+      http.get('/api/access-requests', () => HttpResponse.json([{ id: request.id }])),
       http.get('/api/access-requests/request-1', () => HttpResponse.json(detail)),
       http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
     );
@@ -315,6 +316,7 @@ describe('Personal permission receipts on Access', () => {
     };
     const detailRead = vi.fn(() => HttpResponse.json(detail));
     server.use(
+      http.get('/api/access-requests', () => HttpResponse.json([{ id: request.id }])),
       http.get('/api/access-requests/request-1', () => detailRead()),
       http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
     );

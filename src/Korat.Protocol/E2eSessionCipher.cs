@@ -28,15 +28,16 @@ namespace Korat.Protocol;
 ///
 /// <para><b>Wire format</b>: <c>tag(16) || ciphertext</c>. No length prefix — the caller owns framing.</para>
 ///
-/// <para><b>Replay / reorder protection</b>: the receiver enforces strict monotonic seq per direction;
-/// any frame with seq ≤ last-seen is rejected with <see cref="CryptographicException"/>.</para>
+/// <para><b>Sequence</b>: the receiver accepts each direction only in order and without gaps;
+/// a frame that was repeated, moved or left out is rejected with <see cref="CryptographicException"/>.
+/// One message can span several frames, so a frame missing in the middle would change its meaning.</para>
 ///
 /// <para><b>Memory</b>: K_payload is zeroed on <see cref="Dispose"/>.</para>
 ///
 /// <para><b>Concurrency</b>: <see cref="Seal"/> is safe for concurrent calls from multiple threads
 /// — each call atomically claims its own sequence number via <see cref="Interlocked"/>
-/// so two concurrent <c>Seal</c> calls can never reuse a nonce. <see cref="Open"/> enforces
-/// strict monotonic receive-seq per direction; callers are expected to serialize <see cref="Open"/>
+/// so two concurrent <c>Seal</c> calls can never reuse a nonce. <see cref="Open"/> expects
+/// the next sequence number of its direction; callers are expected to serialize <see cref="Open"/>
 /// per direction (one reader per direction).</para>
 /// </summary>
 public sealed class E2eSessionCipher : IDisposable
@@ -146,7 +147,7 @@ public sealed class E2eSessionCipher : IDisposable
 
     /// <summary>
     /// Decrypt a received frame for the given direction and sequence number.
-    /// Enforces strict monotonic seq (replay/reorder protection).
+    /// Accepts only the next frame of the direction.
     /// Returns plaintext on success; throws <see cref="CryptographicException"/> on any failure.
     /// </summary>
     /// <param name="direction">Direction byte of the RECEIVED frame (opposite of our send direction).</param>
@@ -161,7 +162,7 @@ public sealed class E2eSessionCipher : IDisposable
         if (wire.Length < TagSize)
             throw new CryptographicException("Sealed frame too short (< 16 bytes for tag).");
 
-        EnforceMonotonicSeq(direction, seq);
+        EnforceNextSeq(direction, seq);
 
         var nonce = BuildNonce(direction, seq);
         var aad   = BuildAad(_sessionIdUtf8, direction, seq, metaBytes);
@@ -250,18 +251,12 @@ public sealed class E2eSessionCipher : IDisposable
         return (ulong)prev;
     }
 
-    private void EnforceMonotonicSeq(byte direction, ulong seq)
+    private void EnforceNextSeq(byte direction, ulong seq)
     {
-        // Reject seq values that would overflow long: a frame with seq > long.MaxValue would
-        // cast to a negative long, pass the last >= 0 guard, and disable monotonic enforcement.
-        if (seq > (ulong)long.MaxValue)
+        var expected = (ulong)((direction == DirClientToServer ? _lastRecvSeqC2S : _lastRecvSeqS2C) + 1);
+        if (seq != expected)
             throw new CryptographicException(
-                $"Sequence number out of range: seq={seq} exceeds long.MaxValue. Rejecting frame.");
-
-        ref var last = ref (direction == DirClientToServer ? ref _lastRecvSeqC2S : ref _lastRecvSeqS2C);
-        if (last >= 0 && (long)seq <= last)
-            throw new CryptographicException(
-                $"Replay or reorder detected: seq={seq} last={last} dir={direction}");
+                $"A frame was repeated, moved or left out: seq={seq} expected={expected} dir={direction}");
     }
 
     private void UpdateLastRecvSeq(byte direction, ulong seq)

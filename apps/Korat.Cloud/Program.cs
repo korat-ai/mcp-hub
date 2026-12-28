@@ -4,6 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Serialization;
 using Korat.Cloud;
 using Korat.Cloud.Gateways;
+using Korat.Cloud.Hosting;
 using Korat.Cloud.Orleans;
 using Microsoft.AspNetCore.Antiforgery;
 using Korat.Cloud.Web;
@@ -184,16 +185,11 @@ builder.WebHost.ConfigureKestrel(options =>
 {
     foreach (var url in restUrls)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var u))
-            continue;
-        var addr = System.Net.IPAddress.TryParse(u.Host, out var ip)
-            ? ip
-            : System.Net.IPAddress.Loopback;
-        options.Listen(addr, u.Port, listen =>
-        {
-            // REST/UI traffic — leave protocols at the Kestrel default (Http1AndHttp2,
-            // which over plain HTTP resolves to HTTP/1.1).
-        });
+        // REST/UI traffic: protocols stay at the Kestrel default (Http1AndHttp2, which over plain
+        // HTTP resolves to HTTP/1.1).
+        var (address, port) = ListenAddress.Parse(url);
+        if (address is null) options.ListenAnyIP(port);
+        else options.Listen(address, port);
     }
     options.Listen(
         grpcBindAddress,
@@ -309,6 +305,7 @@ if (!builder.Environment.IsDevelopment() && !isTesting
 // session cookies minted on one instance are valid on any other instance — the app name
 // is mixed into the key-derivation function, so mismatched names silently break cookies.
 var dpKeyPath = builder.Configuration["Korat:DataProtectionKeyPath"];
+string? firstKeysIn = null;
 // 032 C7 (#57 Leg 3 item 4): OPTIONAL key-ring protection certificate. Inert until the
 // KORAT__DATAPROTECTION__CERTPFXBASE64 secret is set (post-rollout, #55-KEK-style activation).
 // When present, NEW ring keys are written cert-encrypted → a DB dump alone can no longer forge
@@ -331,12 +328,20 @@ if (clustered)
 else if (!string.IsNullOrWhiteSpace(dpKeyPath))
 {
     // Single-instance / local path: persist to the mounted /data volume (Fly) or a local dir.
-    Directory.CreateDirectory(dpKeyPath);
+    if (!migrateOnly) firstKeysIn = Korat.Cloud.Security.KeyFiles.CheckFolder(dpKeyPath) ? null : dpKeyPath;
     var dpBuilder = builder.Services.AddDataProtection()
         .PersistKeysToFileSystem(new DirectoryInfo(dpKeyPath))
         .SetApplicationName("Korat.Cloud");
     if (dpProtectionCert is not null)
         dpBuilder.ProtectKeysWithCertificate(dpProtectionCert);
+}
+else if (!builder.Environment.IsDevelopment() && !isTesting && !migrateOnly)
+{
+    // The default is a folder in the home directory, which a container loses when it is replaced.
+    throw new InvalidOperationException(
+        "The Hub has no place to keep its Data Protection keys, and new keys at every start would sign everybody out. " +
+        "Set 'Korat:DataProtectionKeyPath' (Korat__DataProtectionKeyPath) to a folder on a persistent volume, or " +
+        "KORAT_ADVERTISED_IP to keep them in PostgreSQL. See docs/operations/hub-image.md.");
 }
 
 // Serialize all enums as their string names across every HTTP endpoint so the
@@ -354,7 +359,7 @@ builder.Services.ConfigureHttpJsonOptions(opts =>
 // 2. ConnectionStrings:Korat from config (appsettings + env var ConnectionStrings__Korat).
 //    Used by local dev (appsettings.Development.json supplies password).
 // 3. Hardcoded localhost fallback for ad-hoc dev runs.
-var connectionString = ConvertDatabaseUrlIfPresent(Environment.GetEnvironmentVariable("DATABASE_URL"))
+var connectionString = DatabaseUrl.ToConnectionString(Environment.GetEnvironmentVariable("DATABASE_URL"))
     ?? builder.Configuration.GetConnectionString("Korat")
     ?? "Host=localhost;Database=korat;Username=korat;Password=korat";
 
@@ -426,7 +431,10 @@ var spaceWebEntry = SpaceWebEntry.Register(builder, useInMemoryStore,
 
 builder.Services.AddScoped<IDeviceCodeStore, GrainDeviceCodeStore>();
 builder.Services.AddScoped<IMagicLinkService, MagicLinkService>();
-builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>();
+if (builder.Environment.IsDevelopment() && string.IsNullOrEmpty(builder.Configuration["Resend:ApiKey"]))
+    builder.Services.AddSingleton<IEmailSender>(new LocalSignInLinkSender());
+else
+    builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>();
 builder.Services.AddHttpClient<IEmailChangeEmailSender, ResendEmailChangeEmailSender>();
 builder.Services.AddScoped<IEmailChangeService, EmailChangeService>();
 builder.Services.Configure<ResendOptions>(
@@ -454,6 +462,8 @@ builder.Services.AddSingleton<Korat.Cloud.Gateways.SessionRoutingTable>();
 // Step-A: shared teardown service (revoke/delete → close live sessions). Singleton so it is
 // resolvable from both the gRPC gateway and the minimal-API endpoints over the same routing state.
 builder.Services.AddSingleton<Korat.Cloud.Gateways.SessionTerminator>();
+builder.Services.AddSingleton<Korat.Cloud.Gateways.NodeStreamCredentials>();
+builder.Services.AddScoped<Korat.Cloud.Gateways.AppStreamSignIn>();
 // 030 (push-to-wake): wake coordinator — singleton next to SessionRoutingTable.
 // Holds per-silo dedup state. Sends APNs silent pushes and polls NodeGrain.Status.
 // Degrades gracefully when APNs is unconfigured (NullPushWakeSender → no added latency).
@@ -473,6 +483,7 @@ builder.Services.AddSingleton<Korat.Cloud.Gateways.Admission.ISessionAdmission, 
 // ClusterNodeGrainLocator — production adapter over IClusterClient; tests substitute a fake.
 builder.Services.Configure<Korat.Cloud.Push.AccessRequestNotifyOptions>(
     builder.Configuration.GetSection(Korat.Cloud.Push.AccessRequestNotifyOptions.SectionName));
+builder.Services.AddSingleton<Korat.Cloud.Mcp.Space.ConnectedClientNames>();
 builder.Services.AddSingleton<Korat.Cloud.Push.IAccessRequestGrainLocator, Korat.Cloud.Push.ClusterAccessRequestGrainLocator>();
 builder.Services.AddSingleton<Korat.Cloud.Push.AccessRequestNotifier>();
 
@@ -696,6 +707,11 @@ if (!builder.Environment.IsDevelopment() && !isTesting
 }
 
 var app = builder.Build();
+
+if (firstKeysIn is not null && !builder.Environment.IsDevelopment() && !isTesting)
+    app.Logger.LogWarning(
+        "There are no Data Protection keys in {Folder} yet, so the Hub creates them. If it has run before, its volume is not mounted there.",
+        firstKeysIn);
 
 // Половина настройки SSO должна ронять ВЫКЛАДКУ, а не каждый запрос. Проверка живёт в
 // конструкторе валидатора, но он singleton и на старте никем не резолвится: приложение
@@ -987,34 +1003,5 @@ app.MapOAuthConsentEndpoints();
 app.MapGrpcService<NodeGatewayService>();
 
 app.Run();
-
-// Fly's `flyctl postgres attach` (and many managed-PG providers) expose the
-// connection as a URI: postgres://user:pass@host:5432/db. Npgsql expects key/value
-// form. We convert lazily and only when the standard ConnectionStrings:Korat key
-// isn't set — production wiring on Fly should use this fall-through.
-static string? ConvertDatabaseUrlIfPresent(string? databaseUrl)
-{
-    if (string.IsNullOrWhiteSpace(databaseUrl))
-        return null;
-    if (!Uri.TryCreate(databaseUrl, UriKind.Absolute, out var uri))
-        return null;
-    if (uri.Scheme != "postgres" && uri.Scheme != "postgresql")
-        return null;
-    var userInfo = uri.UserInfo.Split(':', 2);
-    var user = Uri.UnescapeDataString(userInfo[0]);
-    var password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : string.Empty;
-    var database = uri.AbsolutePath.TrimStart('/');
-    var builder = new System.Text.StringBuilder();
-    builder.Append("Host=").Append(uri.Host).Append(';');
-    if (uri.Port > 0) builder.Append("Port=").Append(uri.Port).Append(';');
-    builder.Append("Database=").Append(database).Append(';');
-    builder.Append("Username=").Append(user).Append(';');
-    builder.Append("Password=").Append(password).Append(';');
-    // Fly MPG / Fly Postgres both require SSL on the public proxy hostname.
-    // SSL Mode=Require + Trust Server Certificate=true keeps things working when the
-    // managed cert chain isn't in the container's default trust store.
-    builder.Append("SSL Mode=Require;Trust Server Certificate=true;");
-    return builder.ToString();
-}
 
 public partial class Program;

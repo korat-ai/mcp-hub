@@ -28,6 +28,17 @@ public static class RequireFullScopeExtensions
     /// </para>
     /// </summary>
     public static RouteHandlerBuilder RequireFullScope(this RouteHandlerBuilder builder) =>
+        Require(builder, browserOnly: false);
+
+    /// <summary>
+    /// Like <see cref="RequireFullScope"/>, but only for the signed-in browser. Used where the
+    /// result would outlive a stolen CLI token after its owner revokes it, such as a new account
+    /// address. A bearer credential of any scope gets 403.
+    /// </summary>
+    public static RouteHandlerBuilder RequireBrowserSession(this RouteHandlerBuilder builder) =>
+        Require(builder, browserOnly: true);
+
+    private static RouteHandlerBuilder Require(RouteHandlerBuilder builder, bool browserOnly) =>
         builder.AddEndpointFilter(async (ctx, next) =>
         {
             var resolver = ctx.HttpContext.RequestServices.GetRequiredService<IAuthResolver>();
@@ -35,7 +46,7 @@ public static class RequireFullScopeExtensions
             if (identity is null) return Results.Unauthorized();
 
             // Reject bridge-only tokens before any grain or DB call, matching RequireSpaceOwner.
-            if (identity.Scope != "full")
+            if (identity.Scope != "full" || (browserOnly && !identity.BrowserSession))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
 
             ctx.HttpContext.Items[KoratHttpContextItems.UserIdKey] = identity.UserId;

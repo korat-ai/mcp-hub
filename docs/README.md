@@ -42,6 +42,8 @@ consent prompts and email, see [Languages in Hub](localization.md).
 
 ## Operations
 
+- [The Hub image](operations/hub-image.md) — the user it runs as, its keys, a
+  read-only file system and the move from an image that ran as root.
 - [Team sharing pilot](operations/organization-sharing.md) — prerequisites,
   assignment and withdrawal, audit and safe rollback for the opt-in workflow.
 - [Publication source revisions](operations/publication-revisions.md) — source
@@ -54,11 +56,10 @@ consent prompts and email, see [Languages in Hub](localization.md).
 ## Source-of-truth references
 
 - **[decision-log.md](decision-log.md)** — every architectural and security decision with rationale. If you are wondering *why* something is the way it is, this file is the answer before the code is. **Do not duplicate its contents into other docs — link to specific sections instead.**
-- **../.specify/memory/constitution.md** — the non-negotiable principles (trust before transport, payload privacy, user-visible control, etc.). Any new spec must pass the Constitution Check.
 
 ## Feature specs
 
-Per-feature specs live under `../specs/<id>-<slug>/`. Each contains `spec.md`, `plan.md`, `tasks.md`, and usually `quickstart.md`. Notable entries:
+The per-feature specs that code comments and older documents refer to by number are not part of this repository. What the numbers stand for:
 
 ### Relay / bridge
 
@@ -68,14 +69,14 @@ Per-feature specs live under `../specs/<id>-<slug>/`. Each contains `spec.md`, `
 - `007-cli-bridge-mode` — historical stdio bridge design; consumers now use the Space HTTPS endpoint with OAuth.
 - `009-nats-relay-backplane` — NATS Core pub/sub relay backplane (replaces in-process fan-out).
 - `022-per-connection-relay-routing` — per-connection routing table for multi-silo relay.
-- `031-relay-confidentiality` — payload E2E encryption between publisher and agent (`--e2e prefer|require|off`).
+- `031-relay-confidentiality` — payload E2E encryption between publisher and agent. The first client had `--e2e prefer|require|off`; `korat connect` now always encrypts.
 - `032-leg3-hardening` — cloud-side hardening for the confidentiality leg (session isolation, metadata clearing).
 
 ### Persistence / control plane
 
 - `002-control-plane-persistence` — Postgres + EF Core schema for durable metadata.
 - `003-local-dev-access` — the grant-before-use loop on one developer's machine.
-- `004-developer-api` — `/api/developer/**` HTTP surface for self-driving the product without a UI. See its `quickstart.md` for the canonical curl walkthrough.
+- `004-developer-api` — `/api/developer/**` HTTP surface for self-driving the product without a UI.
 - `010-drop-redis-to-postgres` — replaced Redis with Postgres-backed distributed locks (removed Redis dependency entirely).
 - `015-sessions-in-orleans` — session lifecycle management moved into Orleans grains.
 - `016-cli-node-service` — always-on CLI node daemon (`korat service install/run`), multi-server routing.

@@ -43,8 +43,10 @@ Cloud serves the REST API and console at <http://localhost:5191> and the local
 plaintext gRPC gateway at <http://localhost:5192>.
 
 Open <http://localhost:5191/app/signin> and sign in with the configured email.
-OAuth works when its provider credentials are configured. In Development, a
-magic-link URL is written to the Cloud log when no Resend API key is present.
+OAuth works when its provider credentials are configured. In Development and
+without a Resend API key, Cloud prints the sign-in link in the terminal it runs in,
+for `localhost` only. Use a Chromium-based browser or Firefox: Safari may
+reject the console's secure cookies over plain HTTP.
 The matching bootstrap email creates the first administrator without an invite.
 
 Leave Cloud running.
@@ -59,9 +61,15 @@ dotnet run --project apps/Korat.Cli -- login \
   --grpc http://localhost:5192
 ```
 
-The CLI opens an approval page in the signed-in browser. After approval it
-stores the CLI token separately from the browser session and points the local
-runtime at this Cloud.
+The CLI opens an approval page of your Cloud in the browser. Compare the code
+with the one in the terminal and approve it. The CLI then stores its own token,
+separate from the browser session, and points the local runtime at this Cloud.
+
+The sign-in ends after 90 days without use and after one year in any case. You
+can revoke it earlier under **Account → CLI tokens** or with `korat logout`.
+
+To sign in through an OpenID Connect provider instead, see
+[Use a sign-in provider](#use-a-sign-in-provider).
 
 ## 3. Publish a real MCP server
 
@@ -94,6 +102,40 @@ in the console; then list and invoke tools from that client.
 Use a separate client registration when you need a separately revocable
 identity. A publisher CLI token is not an OAuth credential for the MCP endpoint.
 
+## Use a sign-in provider
+
+This step is optional. With an OpenID Connect provider, people sign in to the CLI
+with their provider account, and the tokens come from the provider. The Cloud
+then tells `korat login` to use a provider instead of its own approval page.
+
+Stop Cloud and start it again with the provider settings:
+
+```bash
+Bootstrap__AdminEmail=you@example.com \
+Sso__Issuer=https://id.example.com/ \
+Sso__AllowedClients__0=korat-cli \
+Sso__ClientId=your-hub-client \
+Sso__ClientSecret=your-hub-client-secret \
+  dotnet run --project apps/Korat.Cloud
+```
+
+| Setting | Meaning |
+|---|---|
+| `Sso__Issuer` | The provider that issues the tokens. |
+| `Sso__AllowedClients__0` | The public client the CLI signs in with. It must support the device flow. |
+| `Sso__ClientId`, `Sso__ClientSecret` | A confidential client of your Cloud, used for the browser sign-in. Its redirect URL is `http://localhost:5191/signin/korat/callback`. |
+
+Then open <http://localhost:5191/signin/korat> once and sign in with the same
+person you will use in the CLI. This links the provider account to your Korat
+account. The CLI cannot create that link.
+
+The CLI signs in at `https://id.korat.dev/` by default. For another provider, set
+`KORAT_SSO_ISSUER`, and `KORAT_SSO_CLIENT_ID` when its client is not called
+`korat-cli`, before you run `korat login`.
+
+If the CLI is refused with `401` right after `korat login`, the Cloud does not
+trust the provider, or the provider account is not linked.
+
 ## Inspect and troubleshoot
 
 ```bash
@@ -107,6 +149,9 @@ korat mcp list --json
   `5432` is free.
 - If the CLI reports `HTTP_1_1_REQUIRED`, its gateway URL points to the REST
   port. Local gRPC must use `http://localhost:5192`.
+- If `korat login` opens the page of a sign-in provider although your Cloud has
+  none, check that `KORAT_SSO_ISSUER` is not set and that the Cloud is reachable
+  and up to date.
 - If access stays pending, open the printed approval URL or use **Access** in the
   console.
 - If a server is unavailable, keep its publisher `korat up` process running and

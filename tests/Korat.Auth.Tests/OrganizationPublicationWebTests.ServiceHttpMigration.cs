@@ -23,6 +23,11 @@ public sealed partial class OrganizationPublicationWebTests
             var migrator = db.GetService<IMigrator>();
             await migrator.MigrateAsync(MemberPublisherStopsMigration);
             Assert.DoesNotContain(MemberHttpExecutionsMigration, await db.Database.GetAppliedMigrationsAsync());
+            // Today's code uses these columns, which a later migration adds.
+            await db.Database.ExecuteSqlRawAsync("""
+                ALTER TABLE "Sessions" ADD "Encrypted" boolean NOT NULL DEFAULT FALSE;
+                ALTER TABLE "McpServers" ADD "EncryptedOnly" boolean NOT NULL DEFAULT FALSE;
+                """);
 
             var handle = await InsertPreResponseHandleAsync(opening);
             var id = SessionId.New();
