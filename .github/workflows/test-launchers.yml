@@ -16,13 +16,14 @@ permissions:
 
 jobs:
   launchers:
-    name: npx and uvx (${{ matrix.os }})
+    name: Experiment (${{ matrix.how }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [windows-2025]
+        how: [as it is, taskkill]
     defaults:
       run:
         shell: bash
@@ -69,6 +70,7 @@ jobs:
         env:
           KORAT_TEST_LAUNCHERS: ${{ runner.temp }}/korat launchers
           UV_PYTHON: 3.13.18
+          EXPERIMENT: ${{ matrix.how }}
         run: |
           dotnet test tests/Korat.Cli.Tests --no-build --filter FullyQualifiedName~LauncherTests \
             --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true | tee "$RUNNER_TEMP/launchers.log"

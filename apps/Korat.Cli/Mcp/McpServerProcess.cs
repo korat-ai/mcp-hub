@@ -296,7 +296,13 @@ internal sealed class McpServerProcess : IMcpServerProcess
 
     // On Windows a script runs in cmd.exe. Its end alone does not mean that the server has ended.
     private Task ForceExitAsync() => ForceExitAsync(
-        _process, () => _process.Kill(entireProcessTree: true), wholeTree: OperatingSystem.IsWindows());
+        _process, () =>
+        {
+            if (Environment.GetEnvironmentVariable("EXPERIMENT") != "taskkill") { _process.Kill(entireProcessTree: true); return; }
+            // Looks the whole tree up first and only then ends it.
+            using var taskkill = Process.Start("taskkill", $"/T /F /PID {_process.Id}")!;
+            taskkill.WaitForExit();
+        }, wholeTree: OperatingSystem.IsWindows());
 
     /// <param name="wholeTree">Whether a failure to end a descendant counts although <paramref name="process"/> has exited.</param>
     internal static async Task ForceExitAsync(Process process, Action killTree, bool wholeTree)
