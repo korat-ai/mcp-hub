@@ -76,7 +76,6 @@ internal sealed class MadeUpRelease : IAsyncDisposable
     public static async Task<MadeUpRelease> StartAsync(string program, IEnumerable<KeyValuePair<string, string?>> variables)
     {
         Skip.If(Old is null || New is null, "needs two released programs, see tests/update/check_update.sh");
-        File.Copy(Old, program, overwrite: true);
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=github.com", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var names = new SubjectAlternativeNameBuilder();
@@ -95,7 +94,20 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         release._githubAddress = new(IPAddress.Loopback, new Uri(address).Port);
         release._proxy.Start();
         _ = release.ForwardAsync();
+        await release.InstallOldAsync();
         return release;
+    }
+
+    public async Task InstallOldAsync()
+    {
+        for (var waited = Stopwatch.StartNew(); ; await Task.Delay(50))
+            try
+            {
+                File.Copy(Old!, _program, overwrite: true);
+                return;
+            }
+            // Windows: the installer that was stopped had started korat, and that is just ending.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && waited.Elapsed < TimeSpan.FromSeconds(10)) { }
     }
 
     public async Task<KoratRun> UpdateAsync(string way)

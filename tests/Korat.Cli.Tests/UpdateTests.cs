@@ -95,13 +95,14 @@ public sealed class UpdateTests : IAsyncLifetime
         var versions = new List<string>();
         for (var wait = 0; wait <= 3000; wait += 200)
         {
-            File.Copy(Environment.GetEnvironmentVariable("KORAT_TEST_OLD_PROGRAM")!, _home.Program, overwrite: true);
+            await release.InstallOldAsync();
             using (var process = release.Begin(way))
             {
                 await release.Sent.Task.WaitAsync(FakeHub.Deadline);
                 await Task.Delay(wait);
                 process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+                // WaitForExitAsync would return while Windows still finishes the last step of the process.
+                Assert.True(process.WaitForExit(FakeHub.Deadline));
             }
             var version = await _home.RunAsync("version");
             Assert.True(version.ExitCode == 0, $"After {wait} ms: {version}");

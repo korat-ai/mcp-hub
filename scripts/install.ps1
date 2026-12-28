@@ -188,6 +188,10 @@ try {
     $exeDst = Join-Path (Convert-Path -LiteralPath $installDir) 'korat.exe'
     $exeNew = "$exeDst.new"
     Move-Item -LiteralPath $exeSrc -Destination $exeNew -Force
+    # On the disk before it takes the place: File.Replace waits for that, and nobody can start korat meanwhile.
+    $written = [System.IO.File]::Open($exeNew, 'Open', 'ReadWrite')
+    $written.Flush($true)
+    $written.Dispose()
     $isUpdate = Test-Path -LiteralPath $exeDst
     if ($isUpdate) {
         # Windows does not let a running program be overwritten or deleted, but it can get another name.
