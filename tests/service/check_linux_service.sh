@@ -3,7 +3,7 @@
 # installation, a crash, a new session of the user, reinstallation, removal, and the refusal to be
 # removed by one of its own MCP servers. The steps are in tests/Korat.Cli.Tests/LinuxServiceTests.cs.
 #
-# It creates a user with passwordless sudo for one command and removes the user again. That is only
+# It creates a user with passwordless sudo for two commands and removes the user again. That is only
 # for a machine that is thrown away. It needs systemd as the first process, sudo, and a .NET SDK in a
 # directory that every user can read.
 set -euo pipefail
@@ -45,8 +45,11 @@ sudo install -D "$build/korat/Korat.Cli" "$home/.local/bin/korat"
 printf 'KORAT_TELEMETRY=0\nNO_PROXY=127.0.0.1,localhost\n' |
   sudo install -D /dev/stdin "$home/.config/environment.d/korat-check.conf"
 sudo chown -R "$user:" "$home"
-new_session="/usr/bin/systemctl restart user@$uid.service"
-echo "$user ALL=(root) NOPASSWD: $new_session" | sudo install -m 0440 /dev/stdin "/etc/sudoers.d/$user"
+# Ends everything of the user and only then starts again, like the computer. A restart of the one
+# unit would remove the user's runtime directory while the new systemd already uses it.
+end_session="/usr/bin/systemctl stop user@$uid.service user-runtime-dir@$uid.service"
+start_session="/usr/bin/systemctl start user@$uid.service"
+echo "$user ALL=(root) NOPASSWD: $end_session, $start_session" | sudo install -m 0440 /dev/stdin "/etc/sudoers.d/$user"
 sudo loginctl enable-linger "$user" # starts the user's own systemd, as a login does
 as_user=(sudo -u "$user" env -i HOME="$home" USER="$user" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$uid")
 for _ in $(seq 50); do "${as_user[@]}" systemctl --user is-active --quiet default.target && break; sleep 0.2; done
@@ -59,6 +62,6 @@ fi
 
 "${as_user[@]}" \
   DOTNET_ROOT="$(dirname "$dotnet")" DOTNET_CLI_TELEMETRY_OPTOUT=1 KORAT_TELEMETRY=0 NO_PROXY=127.0.0.1,localhost \
-  KORAT_TEST_SERVICE_PROGRAM="$home/.local/bin/korat" KORAT_TEST_NEW_SESSION="sudo -n $new_session" \
+  KORAT_TEST_SERVICE_PROGRAM="$home/.local/bin/korat" KORAT_TEST_NEW_SESSION="sudo -n $end_session && sudo -n $start_session" \
   sh -c 'cd && exec "$0" test tests/Korat.Cli.Tests.dll --filter FullyQualifiedName~LinuxServiceTests \
     --logger "console;verbosity=normal" -- RunConfiguration.TreatNoTestsAsError=true' "$dotnet"
