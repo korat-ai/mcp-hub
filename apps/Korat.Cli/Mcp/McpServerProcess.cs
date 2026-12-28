@@ -294,22 +294,29 @@ internal sealed class McpServerProcess : IMcpServerProcess
         }
     }
 
-    private async Task ForceExitAsync()
+    // On Windows a script runs in cmd.exe. Its end alone does not mean that the server has ended.
+    private Task ForceExitAsync() => ForceExitAsync(
+        _process, () => _process.Kill(entireProcessTree: true), wholeTree: OperatingSystem.IsWindows());
+
+    /// <param name="wholeTree">Whether a failure to end a descendant counts although <paramref name="process"/> has exited.</param>
+    internal static async Task ForceExitAsync(Process process, Action killTree, bool wholeTree)
     {
-        if (_process.HasExited)
+        if (process.HasExited)
             return;
 
         Exception? killError = null;
         try
         {
-            _process.Kill(entireProcessTree: true);
+            killTree();
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException or AggregateException)
         {
             // A tree kill may fail while inspecting descendants. Still try the direct child.
-            if (_process.HasExited)
-                return;
-            try { _process.Kill(); }
+            killError = ex;
+            try
+            {
+                if (!process.HasExited) process.Kill();
+            }
             catch (Exception directError) when (directError is Win32Exception or InvalidOperationException or NotSupportedException)
             {
                 killError = new AggregateException(ex, directError);
@@ -319,12 +326,15 @@ internal sealed class McpServerProcess : IMcpServerProcess
         using var exitTimeout = new CancellationTokenSource(ForcedExitTimeout);
         try
         {
-            await _process.WaitForExitAsync(exitTimeout.Token);
+            await process.WaitForExitAsync(exitTimeout.Token);
         }
         catch (OperationCanceledException) when (exitTimeout.IsCancellationRequested)
         {
-            if (!_process.HasExited)
+            if (!process.HasExited)
                 throw new TimeoutException("Could not confirm that the MCP server subprocess exited.", killError);
         }
+
+        if (wholeTree && killError is not null)
+            throw new InvalidOperationException("Could not confirm that everything the MCP server had started exited.", killError);
     }
 }
