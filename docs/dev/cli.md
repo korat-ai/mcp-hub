@@ -471,7 +471,9 @@ the usual tool directories (`~/.local/bin`, Homebrew, `/usr/local/bin`;
 `%APPDATA%\npm` on Windows) for the server and also looks its command up there.
 
 When korat stops, it closes the stdin of each server and ends those that are still running after
-three seconds. The Windows task scheduler, the task manager and `korat service uninstall` end korat
+three seconds. On Windows it first looks up everything that the server has started
+(`Util/WindowsProcessTree.cs`): `npx` and `uvx` take only their own child with them, and the server
+behind it would not be found any more. The Windows task scheduler, the task manager and `korat service uninstall` end korat
 without a warning. So that no server is left, `korat up` and the service put themselves into a
 Windows job (`Util/WindowsJob.cs`), and Windows then ends everything in it. After an orderly stop they
 release what is left, for example a browser that a server has opened. They do not if the end of a
