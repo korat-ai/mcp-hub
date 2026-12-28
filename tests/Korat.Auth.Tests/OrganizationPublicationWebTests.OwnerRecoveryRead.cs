@@ -128,7 +128,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<(Guid Organization, McpServer Source, RegisteredRunbookApproval Employee, RegisteredRunbookApproval Peer)>
         ApproveRegisteredRunbooksAsync(WebApplication writer, WebApplication reader, HttpClient client,
-            Account owner, Account reviewer, Account employee, Account peer, ReviewClock clock)
+            Account owner, Account reviewer, Account employee, Account peer, ReviewClock clock, bool restrictedEmployee = false)
     {
         var space = await EnableAsync(owner);
         var review = await InviteAsync(owner, space, reviewer);
@@ -138,7 +138,7 @@ public sealed partial class OrganizationPublicationWebTests
         var publication = await PublishForRenewalAsync(owner, reviewer, review, assignment, source.Id.Value);
         var peerPublication = await PublishForRenewalAsync(owner, reviewer, review, peerAssignment, source.Id.Value);
         var primary = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, employee, publication, clock,
-            () => CloseRegisteredAssignmentAsync(owner, assignment));
+            () => CloseRegisteredAssignmentAsync(owner, assignment), restrictedEmployee);
         var independent = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, peer, peerPublication, clock,
             () => CloseRegisteredAssignmentAsync(owner, peerAssignment));
         return (space.OrganizationId!.Value, source, primary, independent);
@@ -157,10 +157,11 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<RegisteredRunbookApproval> ApproveRegisteredRunbookAsync(
         WebApplication writer, WebApplication reader, HttpClient client, Account owner, Account member,
-        Guid publicationId, ReviewClock clock, Func<Task> close)
+        Guid publicationId, ReviewClock clock, Func<Task> close, bool restricted = false)
     {
         using var browser = ConsentBrowser(writer, member);
-        var request = await RequestRenewalApprovalAsync(browser, owner, member, publicationId, offline: true);
+        var request = await RequestRenewalApprovalAsync(browser, owner, member, publicationId, offline: true,
+            approve: restricted ? request => ApproveEnrolledActionRequestAsync(writer.Services, owner, request) : null);
         var tokens = await ExchangeRenewalCodeAsync(client, await ConfirmRenewalAsync(browser, request));
         AssertRenewalSuccess(tokens, offline: true);
         var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, request, accessOffline: true);

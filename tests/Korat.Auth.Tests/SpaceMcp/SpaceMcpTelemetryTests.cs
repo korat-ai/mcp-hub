@@ -1477,6 +1477,8 @@ public sealed class SpaceMcpTelemetryTests
         public Action? OnBinding { get; set; }
         public Task<MemberToolWorkerStamp?> ReadMemberToolWitnessAsync(MemberToolWitnessKey key,
             CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<MemberToolWorkerStamp?> ReadMemberActionWorkerAsync(MemberToolWitnessKey key,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<SpaceMcpBinding?> GetBindingAsync()
         {
@@ -1490,6 +1492,9 @@ public sealed class SpaceMcpTelemetryTests
             if (BeforeDispatch is not null) await BeforeDispatch();
             return Result.Response;
         }
+
+        public async Task<MemberToolDispatch> DispatchMemberToolCallAsync(string jsonRpc, CancellationToken ct) =>
+            MemberToolDispatch.FromOrdinary(await DispatchToolCallAsync(jsonRpc));
 
         public async Task<SpaceMcpToolCallResult> DispatchToolCallAsync(string jsonRpc)
         {

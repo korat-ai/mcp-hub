@@ -5,6 +5,22 @@ namespace Korat.Cloud.Mcp.Space;
 
 public sealed partial class SpaceMcpAggregatorGrain
 {
+    // A notification can still be in transit after the source advanced its generation.
+    // Bind to this activation's existing session and check both sides of the worker wait.
+    public async Task<MemberToolWorkerStamp?> ReadMemberActionWorkerAsync(MemberToolWitnessKey key,
+        CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested || key is null ||
+            _consumerIdentity.Value != key.ConsumerId) return null;
+        var admission = new MemberActionAdmission(key.Pin, _consumerIdentity, key.Handle, key.ReceiverId,
+            key.SessionId, key.ConnectionId, MemberActionEnrollment.Restricted);
+        var live = BindMemberActionLive(admission);
+        if (live.ReadLocal(key) is not { } installed) return null;
+        var worker = await live.ReadWorker(cancellationToken);
+        return !cancellationToken.IsCancellationRequested && worker == installed.Stamp &&
+            live.ReadLocal(key) == installed ? worker : null;
+    }
+
     // Internal to an authorized request on this activation. Bind only after
     // registration. An incomplete open must never turn into a valid binding
     // because its database read happened to finish after registration.

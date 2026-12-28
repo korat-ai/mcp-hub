@@ -59,7 +59,7 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task WithRegisteredDeploymentAsync(Func<StartRegisteredHost, ReviewClock, Task> run,
         bool dcr = true, bool memberHttpCoverage = false, bool useHttps = false,
         Action<IConfiguration>? configureStartup = null, bool maintenance = false, bool budget = false,
-        bool capacity = false) =>
+        bool capacity = false, Action<IServiceCollection>? configureServices = null) =>
         WithFreshDatabaseAsync(async connection =>
         {
             // Both registered hosts belong to this disposable installation only.
@@ -124,6 +124,7 @@ public sealed partial class OrganizationPublicationWebTests
                 }
                 OrganizationSsoHost.UseSyntheticProvider(builder);
                 services.Configure<OpenIddictServerOptions>(o => o.TimeProvider = clock);
+                configureServices?.Invoke(services);
 
                 var app = builder.Build();
                 try

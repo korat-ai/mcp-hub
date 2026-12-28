@@ -33,6 +33,10 @@ namespace Korat.Cloud.Web.Mcp.Space;
 public sealed record SpaceMcpOptions
 {
     public string[] AllowedOrigins { get; init; } = [];
+
+    // Internal composition only. No configuration, header or public route
+    // enables delivery while recovery and mixed-version operation are pending.
+    internal bool MemberActionResponses { get; init; }
 }
 
 /// <summary>
@@ -345,9 +349,35 @@ public sealed class SpaceMcpDispatcher(
 
         string? result;
         SpaceMcpToolCallResult? observedCall = null;
+        MemberActionResult? action = null;
         try
         {
-            if (trackCall)
+            if (options.MemberActionResponses && isToolCall && principal.Member is not null)
+            {
+                // Measurement must never choose a different RPC or repeat a
+                // selection. A withheld request is not a notification.
+                var dispatch = await existingGrain.DispatchMemberToolCallAsync(bodyText, ct);
+                if (dispatch.Ordinary is { Response: { } response } ordinary)
+                {
+                    result = response;
+                    if (trackCall) observedCall = ordinary;
+                }
+                else if (dispatch.ReadSelected(bodyText) is { } selected)
+                {
+                    action = selected;
+                    // Only a verified, locally generated refusal can take
+                    // the ordinary service path. Identical source errors cannot.
+                    result = selected.Source.IsRefusal ? selected.Bytes.ToStringUtf8() : null;
+                    if (trackCall) observedCall = new(result, selected.Reason, selected.ServerId, selected.ToolId);
+                }
+                else
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                    if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);
+                    return;
+                }
+            }
+            else if (trackCall)
             {
                 var call = await existingGrain.DispatchToolCallAsync(bodyText);
                 observedCall = call;
@@ -357,6 +387,13 @@ public sealed class SpaceMcpDispatcher(
             {
                 result = await existingGrain.DispatchAsync(bodyText);
             }
+        }
+        catch (OperationCanceledException) when (options.MemberActionResponses && isToolCall &&
+            principal.Member is not null && ct.IsCancellationRequested)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);
+            return;
         }
         catch (Exception ex)
         {
@@ -368,6 +405,15 @@ public sealed class SpaceMcpDispatcher(
             else
                 logger.LogError(ex, "Space-MCP: DispatchAsync failed unexpectedly sessionId={SessionId}", sessionHeader);
             ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            return;
+        }
+
+        // Keep response I/O outside the dispatch catch. An interrupted
+        // write must propagate without a replacement status or body.
+        if (action is { Source.IsRefusal: false })
+        {
+            await WriteActionResponseAsync(ctx.Response, existingGrain, principal, sessionHeader,
+                action, trackCall, started, ct);
             return;
         }
 
@@ -390,6 +436,60 @@ public sealed class SpaceMcpDispatcher(
             ? await AdmitMemberResponseAsync(existingGrain, principal, sessionHeader, ct)
             : null;
         await WriteBufferedResponseAsync(ctx.Response, principal, result, admission, observedCall, started, telemetry, ct);
+    }
+
+    private async Task WriteActionResponseAsync(HttpResponse response, ISpaceMcpAggregatorGrain grain,
+        SpaceMcpPrincipal principal, string handle, MemberActionResult result, bool track, long started,
+        CancellationToken ct)
+    {
+        var admission = principal.AdmitAction is { } admit && await MemberSessionIsCurrentAsync(grain, principal, ct)
+            ? await admit(handle, result, ct) : null;
+        if (admission is null)
+        {
+            Withhold();
+            return;
+        }
+
+        // Scope disposal and a delayed commit can outlive a session.
+        MemberResponseAdmission? receipt;
+        try
+        {
+            var write = await admission.WriteAsync(grain, token => MemberSessionIsCurrentAsync(grain, principal, token),
+                () => principal.WithinDeadline?.Invoke() == true, Begin, ct);
+            if (!write.Started)
+            {
+                Withhold();
+                return;
+            }
+            receipt = write.Receipt;
+        }
+        catch
+        {
+            if (track) telemetry.RecordMemberResponse(MemberToolResponseOutcome.WriteInterrupted, result.Reason);
+            throw;
+        }
+
+        if (track)
+            telemetry.Record(principal, result.Reason, started, result.ServerId, result.ToolId);
+        var confirmed = receipt is not null && await ConfirmMemberResponseAsync(receipt);
+        if (track)
+            telemetry.RecordMemberResponse(confirmed ? MemberToolResponseOutcome.WriteReturnedConfirmed
+                : MemberToolResponseOutcome.WriteReturnedConfirmationUnknown, result.Reason);
+
+        ValueTask Begin(ReadOnlyMemory<byte> body)
+        {
+            response.StatusCode = StatusCodes.Status200OK;
+            response.ContentType = "application/json";
+            return response.Body.WriteAsync(body, ct);
+        }
+
+        void Withhold()
+        {
+            response.StatusCode = StatusCodes.Status404NotFound;
+            if (!track) return;
+            telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);
+            telemetry.RecordMemberResponse(MemberToolResponseOutcome.Withheld, result.Reason);
+        }
     }
 
     internal static async Task WriteBufferedResponseAsync(HttpResponse response, SpaceMcpPrincipal principal,

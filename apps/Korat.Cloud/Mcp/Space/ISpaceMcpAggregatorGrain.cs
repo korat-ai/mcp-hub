@@ -105,6 +105,10 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
     [global::Orleans.ResponseTimeout("00:06:00")]
     Task<SpaceMcpToolCallResult> DispatchToolCallAsync(string jsonRpc);
 
+    /// <summary>Server-only member call. Only the typed outcome may carry a selected reply.</summary>
+    [global::Orleans.ResponseTimeout("00:06:00")]
+    Task<MemberToolDispatch> DispatchMemberToolCallAsync(string jsonRpc, CancellationToken ct);
+
     /// <summary>
     /// Task 8 (GET-SSE <c>list_changed</c> watch, SF-6): long-polls for the next
     /// <c>notifications/tools/list_changed</c>-worthy change. Returns immediately if this
@@ -150,6 +154,12 @@ public interface ISpaceMcpAggregatorGrain : IGrainWithStringKey
     /// session-id alone.
     /// </summary>
     Task<SpaceMcpBinding?> GetBindingAsync();
+
+    /// <summary>Check the current worker of this exact installed employee listing.
+    /// Never opens a session or refreshes the listing.</summary>
+    [global::Orleans.Concurrency.AlwaysInterleave]
+    Task<MemberToolWorkerStamp?> ReadMemberActionWorkerAsync(MemberToolWitnessKey key,
+        CancellationToken cancellationToken);
 
     /// <summary>Read only the witness retained for the exact published employee listing.</summary>
     [global::Orleans.Concurrency.AlwaysInterleave]

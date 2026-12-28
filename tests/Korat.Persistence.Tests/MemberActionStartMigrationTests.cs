@@ -188,6 +188,7 @@ public sealed partial class MemberActivationStorageTests
         if (receiver is { } id)
         {
             await db.Database.ExecuteSqlAsync($"""
+                INSERT INTO "MemberResponseCoverages" ("Handle", "AttemptCount") VALUES ({handle.Handle}, 0);
                 INSERT INTO "MemberReceiverStops" ("Handle", "ReceiverId") VALUES ({handle.Handle}, {id});
                 INSERT INTO "MemberConsumerRegistrations" ("Handle", "ReceiverId", "ConsumerId", "Closed")
                     VALUES ({handle.Handle}, {id}, {handle.ConsumerId}, false);
