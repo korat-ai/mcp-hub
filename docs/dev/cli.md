@@ -705,6 +705,8 @@ Key implementation details:
 - **Version resolution**: a `HEAD` request to `https://github.com/korat-ai/mcp-hub/releases/latest/download/SHA256SUMS` with `AllowAutoRedirect = false` follows a 302 redirect whose `Location` header contains the concrete version tag. This avoids the GitHub API and its 60 req/hr anonymous rate limit.
 - **Homebrew guard**: if `Environment.ProcessPath` contains `/Cellar/`, starts with `/opt/homebrew/`, or starts with `/usr/local/`, the binary was installed via Homebrew. Self-replacing it would corrupt Homebrew's package manifest. The user is directed to `brew upgrade korat` instead.
 - **Atomic replace**: the binary is extracted to `<dir>/korat.new` in the same directory as the running binary, then renamed over the final path with `File.Move(..., overwrite: true)`. On POSIX, rename is atomic at the filesystem level.
+- **While korat runs**: a released korat is one file, and .NET reads each part of the program from it when the part is first needed. After the replacement it would look for the rest in the new file and not find it. `service run`, `up` and `connect` therefore load the whole program when they start (`Util/ProgramFile.cs`, some 40 ms). They go on with the old version, also when an installer or a package manager replaces the file.
+- **Background service**: if it is installed, `korat upgrade` and the installers say that it is still the version before, if it runs, and that `korat service reinstall` starts the new one. They do not restart it, because that ends the sessions that are open.
 - **macOS quarantine**: after extraction, `xattr -d com.apple.quarantine` removes the Gatekeeper quarantine attribute set by `curl`. Non-zero exit is silently ignored (attribute may not exist on a re-downloaded file).
 - **Confirmation**: without `--yes`, the CLI opens `/dev/tty` directly (not stdin) on macOS/Linux so the prompt works even when stdin is redirected. On Windows, `Console.ReadLine()` is used (interactive terminal); stdin-redirected invocations must pass `--yes`.
 - **Windows**: `korat upgrade` is not yet implemented on Windows — `DetectPlatform()` exits 1 and directs the user to `irm https://get.korat.ai/install.ps1 | iex` for re-installing the latest version.
@@ -782,7 +784,8 @@ The script:
 4. Verifies SHA-256 (mandatory, no skip path; uses `sha256sum` or `shasum`).
 5. Extracts to `$KORAT_INSTALL_DIR` (default `~/.korat/bin`), renames `Korat.Cli` → `korat`, sets `chmod +x`.
 6. On macOS: removes `com.apple.quarantine` xattr.
-7. Prints a PATH hint.
+7. After an update: names `korat service reinstall` if the background service is installed.
+8. Prints a PATH hint.
 
 Environment overrides: `KORAT_VERSION` (default `latest`), `KORAT_INSTALL_DIR` (default `~/.korat/bin`).
 
@@ -799,9 +802,10 @@ The script:
 2. Resolves the latest stable version via a GitHub redirect.
 3. Downloads `korat-cli-<version>-win-x64.zip` and `SHA256SUMS`.
 4. Verifies SHA-256 using `Get-FileHash` (mandatory, no skip path).
-5. Extracts `Korat.Cli.exe` to `%LOCALAPPDATA%\Programs\korat`, renames to `korat.exe`.
-6. Adds the install directory to the user-scope `Path` registry entry (persisted; no admin required).
-7. Prints next steps.
+5. Extracts `Korat.Cli.exe` to `%LOCALAPPDATA%\Programs\korat`, renames to `korat.exe`. Windows does not let a running program be overwritten. An update gives it a second name, `korat.exe.<random>.old`, and then lets `korat.exe` lead to the new file, in a single step of Windows. So `korat.exe` is the old or the new program at every moment, also when the script is stopped. When Windows refuses the step, the script fails and the old program stays. The next installation removes the files with exactly these names that nothing uses any more.
+6. After an update: names `korat service reinstall` if the background service is installed.
+7. Adds the install directory to the user-scope `Path` registry entry (persisted; no admin required).
+8. Prints next steps.
 
 To use the `-Dev` pre-release channel:
 
@@ -836,6 +840,7 @@ Tests live in `tests/Korat.Cli.Tests/` and use xUnit 2.9. The project references
 | `LocalConfigTests`, `ResolvedSpaceIdTests` | `config.json`: unreadable files, the Space id |
 | `ExitCodeTests`, `LaunchdInstallTests`, `ScheduledTaskControllerTests`, `ServiceProcessFileTests` | Exit codes and the OS services |
 | `LinuxServiceTests` | The installed service with the real systemd, see below |
+| `UpdateTests` | An update while korat runs, see below |
 | `GatewayConnectionTests` | Message size, hello, heartbeat and ping limits of the gateway stream |
 | `PublisherLoopTests` | The reconnect loops of `service run` and `up` |
 | `NodeServiceHost*Tests` | Sync, publish and live reconcile |
@@ -868,6 +873,8 @@ dotnet test tests/Korat.Cli.Tests/ \
 ```
 
 `LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does.
+
+`UpdateTests` is skipped there too. [`tests/update/check_update.sh`](../../tests/update/check_update.sh) builds two versions as they are released and runs it, together with the update of an app in `ConnectorSetupTests`. The installers and `korat upgrade` keep their addresses. A proxy that only these tests know leads them to a made-up release on the same machine (`MadeUpRelease`). On Windows `install.ps1` changes the `PATH` of the user, so run it there only on a machine that is thrown away. The update of the installed service is in the service checks.
 
 `LauncherTests` needs `npx`, `uvx` and the two small servers from `tests/launchers`, and is skipped without them. The [workflow](../../.github/workflows/test-launchers.yml) pins the versions. To run it yourself:
 

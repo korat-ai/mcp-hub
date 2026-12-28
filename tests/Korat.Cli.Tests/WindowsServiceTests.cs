@@ -112,6 +112,51 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
     /// <summary>Windows opens a window for every start, so a runtime that nobody signed in must not end and start again.</summary>
     [SkippableFact]
+    public async Task Its_update_ends_no_session_and_names_the_reinstallation()
+    {
+        SkipWithoutThrowAwayMachine();
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        await SignInAsync($"@\"{Child}\" echo\r\n");
+        await KoratAsync(0, "installed successfully", "service", "install");
+        var first = await ServeAsync();
+        Assert.Equal(MadeUpRelease.OldVersion, _connection.Hello.CliVersion);
+
+        var update = await release.UpdateAsync("powershell.exe");
+
+        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
+        await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", ordinary: true, "version"); // everybody could start it before
+        await _connection.SendFrameAsync("a", "practice", "after the update\n");
+        await _connection.ReadUntilAsync("a", "heard after the update");
+        using var another = await StartServerAsync("b");
+        Assert.False(first.Server.HasExited || another.HasExited);
+        Assert.Equal([first.Service.Id], await RuntimesAsync());
+
+        await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
+        await AssertGoneAsync(first);
+        await ServeAsync();
+        Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
+    }
+
+    [SkippableFact]
+    public async Task Its_update_names_the_reinstallation_when_it_does_not_run()
+    {
+        SkipWithoutThrowAwayMachine();
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        await SignInAsync();
+        await KoratAsync(0, "installed successfully", "service", "install");
+        await RuntimeAsync();
+        await SchedulerAsync("/Change", "/DISABLE");
+        foreach (var runtime in await RuntimesAsync()) Process.GetProcessById(runtime).Kill();
+
+        var update = await release.UpdateAsync("powershell.exe");
+
+        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
+        Assert.Empty(await RuntimesAsync());
+    }
+
+    [SkippableFact]
     public async Task It_stays_until_somebody_signs_in()
     {
         SkipWithoutThrowAwayMachine();
@@ -469,7 +514,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     {
         await _connection.SendFrameAsync(session, "practice", "hello\n");
         var ready = await _connection.ReadUntilAsync(session, "\n");
-        return Process.GetProcessById(int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture));
+        return Process.GetProcessById(int.Parse(ready.Split(' ', '\r', '\n')[1], CultureInfo.InvariantCulture));
     }
 
     private static async Task AssertGoneAsync((Process Service, Process Server) processes)

@@ -45,6 +45,7 @@ public static class ConnectorCommand
             var publisherKey = arguments.GetValueForOption(key);
             using var stop = new CancellationTokenSource();
             using var signals = new ShutdownSignals(stop);
+            ProgramFile.LoadAll();
             try
             {
                 if (!AppProfileStore.IsValidName(app))

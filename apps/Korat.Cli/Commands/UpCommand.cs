@@ -38,6 +38,7 @@ public static class UpCommand
 
     private static async Task RunAsync(string? displayName, string? serveName)
     {
+        ProgramFile.LoadAll();
         // SP4: load CliCredentials (Bearer) — used for gRPC authentication.
         var credStore = new CredentialStore();
         var cliCreds = await credStore.LoadAsync();

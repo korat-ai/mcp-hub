@@ -21,6 +21,7 @@ public sealed class LinuxServiceTests : IAsyncLifetime
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(15);
 
     private FakeHub _hub = null!;
+    private HubConnection _connection = null!;
 
     public async Task InitializeAsync()
     {
@@ -78,6 +79,51 @@ public sealed class LinuxServiceTests : IAsyncLifetime
     }
 
     [SkippableTheory]
+    [InlineData("install.sh")]
+    [InlineData("korat upgrade")]
+    public async Task Its_update_ends_no_session_and_names_the_reinstallation(string way)
+    {
+        SkipWithoutPracticeUser();
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        await SignInAsync("""echo "READY $$"; while read -r line; do echo "heard $line"; done""");
+        await KoratAsync(0, "installed successfully", "service", "install");
+        var first = await ServeAsync();
+        Assert.Equal(MadeUpRelease.OldVersion, _connection.Hello.CliVersion);
+
+        var update = await release.UpdateAsync(way);
+
+        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
+        await _connection.SendFrameAsync("a", "practice", "after the update\n");
+        await _connection.ReadUntilAsync("a", "heard after the update");
+        var another = await StartServerAsync("b");
+        Assert.True(IsRunning(first.Server) && IsRunning(another));
+        Assert.Equal(first.Service, await MainProcessAsync());
+
+        await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
+        await AssertGoneAsync(first);
+        await ServeAsync();
+        Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
+    }
+
+    [SkippableTheory]
+    [InlineData("install.sh")]
+    [InlineData("korat upgrade")]
+    public async Task Its_update_names_the_reinstallation_when_it_does_not_run(string way)
+    {
+        SkipWithoutPracticeUser();
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        await SignInAsync("exec sleep 300");
+        await KoratAsync(0, "installed successfully", "service", "install");
+        await RunAsync("systemctl", "--user", "stop", SystemdController.UnitName);
+
+        var update = await release.UpdateAsync(way);
+
+        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
+    }
+
+    [SkippableTheory]
     [InlineData("reinstall")]
     [InlineData("uninstall")]
     public async Task One_of_its_MCP_servers_cannot_remove_it(string command)
@@ -119,13 +165,19 @@ public sealed class LinuxServiceTests : IAsyncLifetime
     /// <summary>Waits until the service has connected, and starts its MCP server.</summary>
     private async Task<(int Service, int Server)> ServeAsync()
     {
-        var connection = await _hub.NextConnectionAsync();
-        await connection.NextAsync(SyncMcpServers);
-        await connection.SendFrameAsync("a", "practice", "hello\n");
-        var ready = await connection.ReadUntilAsync("a", "\n");
-        var processes = (await MainProcessAsync(), int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture));
-        Assert.True(IsRunning(processes.Item1) && IsRunning(processes.Item2));
-        return processes;
+        _connection = await _hub.NextConnectionAsync();
+        await _connection.NextAsync(SyncMcpServers);
+        var server = await StartServerAsync("a");
+        var service = await MainProcessAsync();
+        Assert.True(IsRunning(service) && IsRunning(server));
+        return (service, server);
+    }
+
+    private async Task<int> StartServerAsync(string session)
+    {
+        await _connection.SendFrameAsync(session, "practice", "hello\n");
+        var ready = await _connection.ReadUntilAsync(session, "\n");
+        return int.Parse(ready.Split(' ', '\r', '\n')[1], CultureInfo.InvariantCulture);
     }
 
     private static async Task<int> MainProcessAsync() => int.Parse((await RunAsync("systemctl", "--user", "show",

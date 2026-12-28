@@ -1,5 +1,5 @@
 # Takes the released form of korat through the life of its Windows service with the real Task
-# Scheduler: installation, a crash, reinstallation, removal, a missing sign-in, a user without
+# Scheduler: installation, a crash, reinstallation, an update, removal, a missing sign-in, a user without
 # administrator rights, and the registry fallback. The steps are in
 # tests/Korat.Cli.Tests/WindowsServiceTests.cs.
 #
@@ -20,6 +20,8 @@ $place = Join-Path $env:SystemDrive 'korat check' # every user can read it, unli
 # Every one of them has to pass. A test that was skipped or is gone has checked nothing.
 $scenarios = @(
   'It_runs_from_the_installation_to_the_removal'
+  'Its_update_ends_no_session_and_names_the_reinstallation'
+  'Its_update_names_the_reinstallation_when_it_does_not_run'
   'It_stays_until_somebody_signs_in'
   'One_of_its_MCP_servers_cannot_remove_it(command: "install")'
   'One_of_its_MCP_servers_cannot_remove_it(command: "reinstall")'
@@ -42,7 +44,10 @@ if ((Get-LocalUser $user -ErrorAction SilentlyContinue) -or (Test-Path $place)) 
 }
 
 try {
-  dotnet publish apps/Korat.Cli -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -o "$place\build"
+  $publish = 'publish', 'apps/Korat.Cli', '-c', 'Release', '-r', 'win-x64', '--self-contained', '-p:PublishSingleFile=true', '-p:PublishTrimmed=true'
+  dotnet @publish '-p:Version=0.0.1' '-p:InformationalVersion=0.0.1' -o "$place\build"
+  # The next version, for the update. It is never as long as the one before: here for its symbols.
+  dotnet @publish '-p:Version=0.0.2' '-p:InformationalVersion=0.0.2' '-p:DebugType=embedded' -o "$place\next"
   Copy-Item "$place\build\Korat.Cli.exe" "$place\korat.exe"
   dotnet build tests/Korat.Cli.Tests -o "$place\tests"
 
@@ -50,6 +55,8 @@ try {
   [Environment]::SetEnvironmentVariable('KORAT_TELEMETRY', '0', 'Machine')
   $env:KORAT_TELEMETRY = '0'
   $env:KORAT_TEST_WINDOWS_SERVICE_PROGRAM = "$place\korat.exe"
+  $env:KORAT_TEST_OLD_PROGRAM = "$place\build\Korat.Cli.exe"
+  $env:KORAT_TEST_NEW_PROGRAM = "$place\next\Korat.Cli.exe"
   $env:KORAT_TEST_ORDINARY_USER = $user
   $env:KORAT_TEST_ORDINARY_PASSWORD = "Aa1-$([guid]::NewGuid())"
   New-LocalUser $user -Password (ConvertTo-SecureString $env:KORAT_TEST_ORDINARY_PASSWORD -AsPlainText -Force) | Out-Null

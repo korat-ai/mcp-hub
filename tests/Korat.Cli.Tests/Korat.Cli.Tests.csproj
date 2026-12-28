@@ -29,6 +29,7 @@
     <ProjectReference Include="..\..\apps\Korat.Demo.EchoMcp\Korat.Demo.EchoMcp.csproj"
                       ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Fixtures\PublisherTestChild\PublisherTestChild.csproj" />
+    <None Include="..\..\scripts\install.sh;..\..\scripts\install.ps1" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
