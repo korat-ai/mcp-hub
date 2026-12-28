@@ -41,15 +41,14 @@ public sealed class LauncherTests(LauncherTests.Launchers launchers) : IClassFix
         var processes = await BetweenKoratAndAsync((await AskAsync(server, "hello")).Process);
         Assert.True(processes.Count > 1, "The launcher has no process of its own.");
         Assert.All(processes, process => Assert.False(process.HasExited));
+        var names = processes.ToDictionary(process => process, process => process.ProcessName);
 
         await server.ShutdownAsync();
 
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        foreach (var process in processes)
-        {
-            try { await process.WaitForExitAsync(deadline.Token); }
-            catch (OperationCanceledException) { Assert.Fail($"Process {process.Id} is still running."); }
-        }
+        for (var waited = Stopwatch.StartNew(); waited.Elapsed < TimeSpan.FromSeconds(10); await Task.Delay(100))
+            if (processes.All(process => process.HasExited)) return;
+        Assert.Fail("From korat to the server: " + string.Join(", ", processes.AsEnumerable().Reverse()
+            .Select(process => $"{names[process]} {(process.HasExited ? "has ended" : "is still running")}")));
     }
 
     private sealed record Answer(int Process, string[] Arguments, string Received);
