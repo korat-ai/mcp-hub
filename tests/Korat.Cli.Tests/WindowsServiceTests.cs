@@ -1,0 +1,301 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.Versioning;
+using System.Security.Principal;
+using System.Text;
+using System.Xml.Linq;
+using Korat.Cli.Auth;
+using Korat.Cli.Commands;
+using Korat.Cli.Config;
+using Korat.Cli.Service;
+using Microsoft.Win32;
+using static Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase;
+
+namespace Korat.Cli.Tests;
+
+/// <summary>
+/// The whole life of the installed service with the real Task Scheduler and the program as it is
+/// released. It installs a service for the user who runs it, so it needs a machine that is thrown
+/// away. <c>tests/service/check_windows_service.ps1</c> prepares one and sets the variables.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed class WindowsServiceTests : IAsyncLifetime
+{
+    private static readonly string? Korat = Environment.GetEnvironmentVariable("KORAT_TEST_WINDOWS_SERVICE_PROGRAM");
+    private static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private static readonly string Credentials = Path.Combine(Home, ".korat", "credentials");
+    private static readonly string Child = Path.Combine(AppContext.BaseDirectory, "PublisherTestChild.exe");
+
+    // The task starts a runtime that has ended with the next full minute.
+    private static readonly TimeSpan NextMinute = TimeSpan.FromSeconds(65);
+
+    private FakeHub _hub = null!;
+    private HubConnection _connection = null!;
+
+    public async Task InitializeAsync()
+    {
+        if (Korat is null) return;
+        Assert.False(await TaskExistsAsync() || ScheduledTaskController.ReadRunKeyValue() is not null,
+            "This user has a korat service. The test would replace it.");
+        Assert.False(File.Exists(KoratConfigPaths.GetWritePath()) || File.Exists(Credentials),
+            "This user has a korat configuration.");
+        _hub = await FakeHub.StartAsync();
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (Korat is null || _hub is null) return;
+        // With the means of Windows: the test may have failed because korat's do not work.
+        if (await TaskExistsAsync()) await SchedulerAsync("/Delete", "/F");
+        using (var run = Registry.CurrentUser.OpenSubKey(RunKeyCommand.KeyPath, writable: true))
+            run?.DeleteValue(RunKeyCommand.ValueName, throwOnMissingValue: false);
+        foreach (var runtime in await RuntimesAsync())
+            try { Process.GetProcessById(runtime).Kill(); } catch (ArgumentException) { /* gone */ }
+        File.Delete(KoratConfigPaths.GetWritePath());
+        File.Delete(Credentials);
+        await _hub.DisposeAsync();
+    }
+
+    [SkippableFact]
+    public async Task It_runs_from_the_installation_to_the_removal()
+    {
+        SkipWithoutThrowAwayMachine();
+        await SignInAsync();
+
+        await KoratAsync(0, "Scheduled task 'KoratNode' registered.", "service", "install");
+        var first = await ServeAsync();
+        Assert.Contains("Running   : True", await KoratAsync(0, "Installed : True", "service", "status"));
+        await AssertSettingsAsync();
+
+        // The minutes that follow, and one more installation, do not start a second runtime.
+        await Task.Delay(NextMinute);
+        Assert.Equal([first.Service.Id], await RuntimesAsync());
+        await KoratAsync(0, "installed successfully", "service", "install");
+        await Task.Delay(NextMinute);
+        Assert.Equal([first.Service.Id], await RuntimesAsync());
+
+        // A crash: it comes back by itself, and the MCP server of the dead process does not stay behind.
+        first = (first.Service, await StartServerAsync("b"));
+        first.Service.Kill();
+        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
+        var second = await ServeAsync();
+        await AssertGoneAsync(first);
+
+        await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
+        var third = await ServeAsync();
+        await AssertGoneAsync(second);
+
+        await KoratAsync(0, "Scheduled task 'KoratNode' removed.", "service", "uninstall");
+        await AssertGoneAsync(third);
+        Assert.False(await TaskExistsAsync());
+        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : False", "service", "status"));
+        await Task.Delay(NextMinute);
+        Assert.Empty(await RuntimesAsync());
+    }
+
+    /// <summary>Windows opens a window for every start, so a runtime that nobody signed in must not end and start again.</summary>
+    [SkippableFact]
+    public async Task It_stays_until_somebody_signs_in()
+    {
+        SkipWithoutThrowAwayMachine();
+        await KoratAsync(0, "installed successfully", "service", "install");
+        var waiting = await RuntimeAsync();
+
+        await Task.Delay(NextMinute);
+        Assert.Equal([waiting], await RuntimesAsync());
+        await SignInAsync();
+
+        Assert.Equal(waiting, (await ServeAsync()).Service.Id);
+    }
+
+    [SkippableTheory]
+    [InlineData("reinstall")]
+    [InlineData("uninstall")]
+    public async Task One_of_its_MCP_servers_cannot_remove_it(string command)
+    {
+        SkipWithoutThrowAwayMachine();
+        await SignInAsync($"@\"{Korat}\" service {command} 2>&1\r\n@echo ended with %errorlevel%.\r\n@\"{Child}\" ignore-stdin\r\n");
+        await KoratAsync(0, "installed successfully", "service", "install");
+        var runtime = await RuntimeAsync();
+        var connection = await _hub.NextConnectionAsync();
+        await connection.NextAsync(SyncMcpServers);
+
+        await connection.SendFrameAsync("a", "practice", "hello\n");
+        var answer = await connection.ReadUntilAsync("a", "ended with ");
+        if (!answer.EndsWith('.')) answer += await connection.ReadUntilAsync("a", ".");
+
+        Assert.Contains("Nothing was changed. Run the command in a terminal of its own.", answer);
+        Assert.Contains("ended with 1.", answer);
+        Assert.True(connection.IsOpen);
+        Assert.Equal([runtime], await RuntimesAsync());
+        Assert.True(await TaskExistsAsync());
+    }
+
+    [SkippableFact]
+    public async Task Without_the_Task_Scheduler_it_starts_from_the_registry()
+    {
+        SkipWithoutThrowAwayMachine();
+        await SignInAsync();
+        // Windows looks for schtasks.exe next to korat first. This one refuses everything.
+        var elsewhere = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Korat)!, "no scheduler")).FullName;
+        var program = Path.Combine(elsewhere, "korat.exe");
+        File.Copy(Korat!, program, overwrite: true);
+        File.Copy(Path.Combine(Environment.SystemDirectory, "where.exe"), Path.Combine(elsewhere, "schtasks.exe"), overwrite: true);
+        async Task<string> WithoutSchedulerAsync(string says, string command) =>
+            Checked(await RunAsync(program, "service", command), 0, says);
+
+        await WithoutSchedulerAsync("falling back to per-user registry autostart", "install");
+        var first = await ServeAsync();
+        Assert.Equal($"\"{program}\" service run", ScheduledTaskController.ReadRunKeyValue());
+        Assert.False(await TaskExistsAsync());
+        Assert.Contains("Running   : True", await WithoutSchedulerAsync("Installed : True", "status"));
+
+        await WithoutSchedulerAsync("Publisher runtime stopped.", "uninstall");
+        await AssertGoneAsync(first);
+        Assert.Null(ScheduledTaskController.ReadRunKeyValue());
+        Assert.Contains("Running   : False", await WithoutSchedulerAsync("Installed : False", "status"));
+
+        // The scheduler is available again: the task takes over, and only one runtime is left.
+        await WithoutSchedulerAsync("falling back to per-user registry autostart", "install");
+        var second = await ServeAsync();
+        await KoratAsync(0, "Scheduled task 'KoratNode' registered.", "service", "install");
+        await AssertGoneAsync(second);
+        Assert.Null(ScheduledTaskController.ReadRunKeyValue());
+        var third = await ServeAsync();
+        Assert.Equal([third.Service.Id], await RuntimesAsync());
+    }
+
+    /// <summary>The ordinary user is not signed in to a desktop here, so Windows does not start the runtime.</summary>
+    [SkippableFact]
+    public async Task An_ordinary_user_can_install_it_and_is_told_when_an_administrator_did()
+    {
+        SkipWithoutThrowAwayMachine();
+        Assert.DoesNotContain("falling back", await KoratAsync(0, "Scheduled task 'KoratNode' registered.", true, "service", "install"));
+        await KoratAsync(0, "Installed : True", true, "service", "status");
+        await KoratAsync(0, "Scheduled task 'KoratNode' removed.", true, "service", "uninstall");
+        Assert.False(await TaskExistsAsync());
+
+        var user = new NTAccount(Environment.MachineName, OrdinaryUser).Translate(typeof(SecurityIdentifier)).Value;
+        var definition = Path.Combine(Path.GetTempPath(), "korat-check.xml");
+        await File.WriteAllTextAsync(definition, SchTasksCommand.BuildDefinition(user, Korat!), Encoding.Unicode);
+        await SchedulerAsync("/Create", "/XML", definition);
+        foreach (var command in new[] { "uninstall", "reinstall" })
+        {
+            var run = await RunAsync(Korat!, true, "service", command);
+            Checked(run, 1, "", "terminal opened as administrator");
+            Assert.DoesNotContain("falling back", run.Output);
+            Assert.True(await TaskExistsAsync());
+        }
+        Assert.DoesNotContain("false", (await StoredTaskAsync()).Descendants(Definition + "Enabled").Select(e => e.Value));
+    }
+
+    private static readonly XNamespace Definition = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+    private static string OrdinaryUser => Environment.GetEnvironmentVariable("KORAT_TEST_ORDINARY_USER")!;
+
+    private static void SkipWithoutThrowAwayMachine() =>
+        Skip.If(Korat is null, "needs a machine that is thrown away, see tests/service/check_windows_service.ps1");
+
+    /// <summary>What Windows has stored. A real battery and three days are not available to a test.</summary>
+    private static async Task AssertSettingsAsync()
+    {
+        var settings = (await StoredTaskAsync()).Descendants(Definition + "Settings").Single();
+        string? Setting(string name) => settings.Element(Definition + name)?.Value;
+        Assert.Equal("false", Setting("DisallowStartIfOnBatteries"));
+        Assert.Equal("false", Setting("StopIfGoingOnBatteries"));
+        Assert.Equal("PT0S", Setting("ExecutionTimeLimit"));
+        Assert.Equal("IgnoreNew", Setting("MultipleInstancesPolicy"));
+    }
+
+    private static async Task<XDocument> StoredTaskAsync() => XDocument.Parse(await SchedulerAsync("/Query", "/XML"));
+
+    private async Task SignInAsync(string script = "")
+    {
+        var tools = Directory.CreateDirectory(Path.Combine(Home, "my tools")).FullName;
+        var server = Path.Combine(tools, "practice-mcp.cmd");
+        await File.WriteAllTextAsync(server, script.Length > 0 ? script : $"@\"{Child}\" ignore-stdin\r\n");
+        await _hub.SignInAsync(Path.Combine(Home, ".korat"), new LocalIdentityStore(),
+            new LocalMcpServer { DisplayName = "practice", LaunchCommand = server });
+    }
+
+    /// <summary>Waits until the service runs and has connected, and starts its MCP server.</summary>
+    private async Task<(Process Service, Process Server)> ServeAsync()
+    {
+        var runtime = await RuntimeAsync();
+        _connection = await _hub.NextConnectionAsync();
+        await _connection.NextAsync(SyncMcpServers);
+        return (Process.GetProcessById(runtime), await StartServerAsync("a"));
+    }
+
+    private async Task<Process> StartServerAsync(string session)
+    {
+        await _connection.SendFrameAsync(session, "practice", "hello\n");
+        var ready = await _connection.ReadUntilAsync(session, "\n");
+        return Process.GetProcessById(int.Parse(ready.Split(' ')[1], CultureInfo.InvariantCulture));
+    }
+
+    private static async Task AssertGoneAsync((Process Service, Process Server) processes)
+    {
+        // By itself the server would end 30 seconds after its start.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        foreach (var process in new[] { processes.Service, processes.Server })
+        {
+            try { await process.WaitForExitAsync(deadline.Token); }
+            catch (OperationCanceledException) { Assert.Fail($"{process.ProcessName} is still running."); }
+        }
+    }
+
+    private static async Task<int> RuntimeAsync()
+    {
+        for (var waited = Stopwatch.StartNew(); waited.Elapsed < NextMinute + TimeSpan.FromSeconds(10); await Task.Delay(500))
+            if (await RuntimesAsync() is [var runtime]) return runtime;
+        throw new TimeoutException("The service did not start.");
+    }
+
+    /// <summary>Every publisher runtime of this machine, from Windows and not from korat's own record.</summary>
+    private static async Task<int[]> RuntimesAsync() => [.. Checked(await RunAsync("powershell.exe", "-NoProfile", "-Command",
+            "Get-CimInstance Win32_Process -Filter \"Name='korat.exe'\" | Where-Object CommandLine -Like '*service run*' | ForEach-Object ProcessId"), 0)
+        .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+        .Select(id => int.Parse(id, CultureInfo.InvariantCulture))];
+
+    private static async Task<bool> TaskExistsAsync() =>
+        (await RunAsync("schtasks.exe", "/Query", "/TN", SchTasksCommand.TaskName)).ExitCode == 0;
+
+    private static async Task<string> SchedulerAsync(string command, params string[] arguments) =>
+        Checked(await RunAsync("schtasks.exe", [command, "/TN", SchTasksCommand.TaskName, .. arguments]), 0);
+
+    private static Task<string> KoratAsync(int exitCode, string says, params string[] arguments) =>
+        KoratAsync(exitCode, says, false, arguments);
+
+    private static async Task<string> KoratAsync(int exitCode, string says, bool ordinary, params string[] arguments) =>
+        Checked(await RunAsync(Korat!, ordinary, arguments), exitCode, says);
+
+    private static string Checked(KoratRun run, int exitCode, string says = "", string complains = "")
+    {
+        Assert.True(run.ExitCode == exitCode && run.Output.Contains(says, StringComparison.Ordinal) &&
+            run.Error.Contains(complains, StringComparison.Ordinal), run.ToString());
+        return run.Output;
+    }
+
+    private static Task<KoratRun> RunAsync(string program, params string[] arguments) => RunAsync(program, false, arguments);
+
+    private static async Task<KoratRun> RunAsync(string program, bool ordinary, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(program, arguments)
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+        };
+        if (ordinary)
+        {
+            start.UserName = OrdinaryUser;
+            start.Domain = Environment.MachineName;
+            start.PasswordInClearText = Environment.GetEnvironmentVariable("KORAT_TEST_ORDINARY_PASSWORD");
+            start.LoadUserProfile = true;
+            start.WorkingDirectory = Path.GetDirectoryName(program);
+        }
+        using var process = Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        return new KoratRun(process.ExitCode, await output, await error);
+    }
+}

@@ -1,0 +1,43 @@
+name: Test the Windows service
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-windows-service.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'apps/Korat.Cli/**'
+      - 'protocol/node-gateway.proto'
+      - 'src/Korat.Domain/**'
+      - 'src/Korat.Mcp/**'
+      - 'src/Korat.Protocol/**'
+      - 'tests/Korat.Cli.Tests/FakeHub.cs'
+      - 'tests/Korat.Cli.Tests/WindowsServiceTests.cs'
+      - 'tests/Fixtures/PublisherTestChild/**'
+      - 'tests/service/check_windows_service.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  service:
+    name: Installed service (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Install, crash, reinstall and remove the service
+        shell: pwsh
+        run: ./tests/service/check_windows_service.ps1

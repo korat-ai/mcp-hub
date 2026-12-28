@@ -208,10 +208,50 @@ public sealed class PublisherLoopTests
         hub.Answer = Refuse;
         connection.Drop(StatusCode.Unauthenticated);
 
-        await korat.Process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
-        Assert.Equal(1, korat.Process.ExitCode);
         await korat.SaysAsync("Run `korat login` to sign in again.");
-        Assert.Equal(2, hub.Authorizations.Count);
+        if (command is ["service", ..] && OperatingSystem.IsWindows())
+        {
+            hub.Answer = _ => null;
+            await WaitsForASignInAsync(korat, hub, home);
+        }
+        else
+        {
+            await korat.Process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+            Assert.Equal(1, korat.Process.ExitCode);
+            Assert.Equal(2, hub.Authorizations.Count);
+        }
+    }
+
+    [Fact]
+    public async Task A_service_without_a_sign_in_asks_for_one()
+    {
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        var korat = home.Start("service", "run");
+
+        await korat.SaysAsync("Not authenticated. Run `korat login` first.");
+        if (OperatingSystem.IsWindows())
+        {
+            await WaitsForASignInAsync(korat, hub, home);
+        }
+        else
+        {
+            await korat.Process.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+            Assert.Equal(1, korat.Process.ExitCode);
+        }
+    }
+
+    /// <summary>Windows opens a window for every start of the service, so there it does not end and start again.</summary>
+    private static async Task WaitsForASignInAsync(RunningKorat korat, FakeHub hub, KoratHome home)
+    {
+        var asked = hub.Authorizations.Count;
+        await Task.Delay(TimeSpan.FromSeconds(6)); // it has looked for a new sign-in by then
+        Assert.False(korat.Process.HasExited);
+        Assert.Equal(asked, hub.Authorizations.Count);
+
+        home.Config.Save(hub.Identity());
+        await new CredentialStore(home.KoratDirectory).SaveAsync(hub.Credentials() with { AccessToken = "new" });
+        Assert.Equal("Bearer new", (await hub.NextConnectionAsync()).Authorization);
     }
 
     [Fact]

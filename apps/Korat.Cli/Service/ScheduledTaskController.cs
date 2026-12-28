@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using System.Security;
+using System.Security.Principal;
+using System.Text;
 using Korat.Cli.Config;
 using Korat.Cli.Util;
 
@@ -8,9 +11,9 @@ namespace Korat.Cli.Service;
 /// <summary>
 /// Windows per-user service controller.
 ///
-/// Primary mechanism: a per-user ONLOGON Scheduled Task (<c>schtasks.exe</c>), which
+/// Primary mechanism: a per-user Scheduled Task (<c>schtasks.exe</c>), which
 /// runs in the interactive session with the user's full PATH — the true analog of a
-/// macOS LaunchAgent or <c>systemctl --user</c> unit.
+/// macOS LaunchAgent or <c>systemctl --user</c> unit. It needs no administrator rights.
 ///
 /// Fallback mechanism: when <c>schtasks /Create</c> fails (e.g. on locked-down or
 /// GPO-restricted machines), the controller writes a per-user autostart entry to
@@ -18,6 +21,8 @@ namespace Korat.Cli.Service;
 /// launches <c>korat service run</c> at every interactive logon — no admin rights
 /// required. Unlike the scheduled task it does NOT restart on crash, and the start
 /// is deferred to the next sign-in (unless explicitly triggered in the same session).
+///
+/// <c>schtasks.exe</c> writes in the language of Windows. Only its exit codes are read here.
 ///
 /// WHY a Scheduled Task over a Windows Service (SCM):
 ///   SCM services run in session 0 under a service account and get the system PATH,
@@ -52,23 +57,26 @@ internal sealed class ScheduledTaskController : IServiceController
             ?? throw new InvalidOperationException("Cannot determine current executable path.");
 
         // ── Primary: schtasks /Create ──────────────────────────────────────────
-        var createArgs = SchTasksCommand.BuildCreateArguments(TaskName, exePath);
-        var (rc, _, err) = await ShellHelper.RunAsync("schtasks.exe", createArgs, ct);
+        var rc = await CreateTaskAsync(exePath, ct);
 
         if (rc == 0)
         {
             Console.WriteLine($"Scheduled task '{TaskName}' registered.");
 
+            // An earlier fallback would start a second runtime next to the task.
+            if (TryDeleteRunKeyValue()) StopRecordedProcess();
+
             // Start immediately so the daemon is live without needing to log out.
-            var (rcRun, _, errRun) = await ShellHelper.RunAsync(
-                "schtasks.exe", $"/Run /TN \"{TaskName}\"", ct);
-            if (rcRun != 0)
-                Console.WriteLine($"Note: task is registered but could not start immediately: {errRun.Trim()}");
+            if (await RunTaskCommandAsync("/Run", "", ct) != 0)
+                Console.WriteLine("Note: task is registered but could not start immediately. Windows tries again within a minute.");
             else
                 Console.WriteLine("Publisher runtime started.");
 
             return;
         }
+
+        // The fallback next to a task that stays would start a second runtime.
+        if (await TaskExistsAsync(ct)) throw TaskNeedsAdministrator();
 
         // ── Fallback: HKCU Run key ─────────────────────────────────────────────
         // schtasks failed (rc != 0). Do NOT inspect the localized error string —
@@ -97,41 +105,35 @@ internal sealed class ScheduledTaskController : IServiceController
 
     public async Task UninstallAsync(CancellationToken ct = default)
     {
-        // 1. Stop any running instance (best-effort — errors are swallowed).
-        await ShellHelper.RunAsync("schtasks.exe", $"/End /TN \"{TaskName}\"", ct);
-
-        // 2. Delete the scheduled task (/F = no confirmation, ignore "not found").
-        var (rc, _, err) = await ShellHelper.RunAsync(
-            "schtasks.exe", $"/Delete /TN \"{TaskName}\" /F", ct);
-
-        bool taskRemoved = rc == 0;
-        if (!taskRemoved)
+        // 1. The scheduled task.
+        bool taskRemoved = await TaskExistsAsync(ct);
+        if (taskRemoved)
         {
-            var msg = err.Trim();
-            bool notFound =
-                msg.Contains("cannot find", StringComparison.OrdinalIgnoreCase) ||
-                msg.Contains("does not exist", StringComparison.OrdinalIgnoreCase) ||
-                rc == 1;
-            if (!notFound)
-                Console.WriteLine($"Note: schtasks /Delete returned rc={rc}: {msg}");
-        }
-        else
-        {
+            // Switched off first. It starts the runtime every minute, also between the next two
+            // commands, and a runtime started there would outlive its task.
+            if (await RunTaskCommandAsync("/Change", "/DISABLE", ct) != 0) throw TaskNeedsAdministrator();
+            await RunTaskCommandAsync("/End", "", ct);
+            if (await RunTaskCommandAsync("/Delete", "/F", ct) != 0) throw TaskNeedsAdministrator();
             Console.WriteLine($"Scheduled task '{TaskName}' removed.");
         }
 
-        // 3. Remove the HKCU Run-key entry (best-effort).
+        // 2. The HKCU Run-key entry.
         bool runKeyRemoved = TryDeleteRunKeyValue();
         if (runKeyRemoved)
             Console.WriteLine($"Logon autostart registry entry removed.");
 
-        // 4. If the Run-key was present, stop the publisher it started. No service manager does.
+        // 3. The publisher that the Run-key started: no service manager stops it.
         if (runKeyRemoved)
-            BestEffortStopServiceProcess();
+            StopRecordedProcess();
 
         if (!taskRemoved && !runKeyRemoved)
             Console.WriteLine("Service was not installed (neither scheduled task nor registry entry found).");
     }
+
+    /// <summary>Windows lets an ordinary terminal see such a task and end its runtime, but not change or remove it.</summary>
+    private static InvalidOperationException TaskNeedsAdministrator() => new(
+        $"Windows does not let this terminal change the scheduled task '{TaskName}'. It was probably created in a " +
+        "terminal opened as administrator. Open one like that and run the command there.");
 
     public bool StoppingEndsThisCommand()
     {
@@ -152,129 +154,49 @@ internal sealed class ScheduledTaskController : IServiceController
 
     public async Task<ServiceStatus> GetStatusAsync(CancellationToken ct = default)
     {
-        // Check scheduled task.
-        var (rc, stdout, stderr) = await ShellHelper.RunAsync(
-            "schtasks.exe",
-            $"/Query /TN \"{TaskName}\" /FO LIST /V",
-            ct);
-
-        bool taskExists = rc == 0;
-        bool taskRunning = false;
-
-        if (taskExists)
-        {
-            foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var trimmed = line.TrimStart();
-                if (trimmed.StartsWith("Status:", StringComparison.OrdinalIgnoreCase))
-                {
-                    var value = trimmed["Status:".Length..].Trim();
-                    taskRunning = value.Equals("Running", StringComparison.OrdinalIgnoreCase);
-                    break;
-                }
-            }
-        }
-
-        // Check HKCU Run key.
-        bool runKeyExists = ReadRunKeyValue() is not null;
-
-        // Build status.
-        bool installed = taskExists || runKeyExists;
-        if (!installed)
-        {
-            // Distinguish "error querying" vs "genuinely not installed".
-            if (!taskExists)
-            {
-                var errMsg = stderr.Trim();
-                bool notFound =
-                    errMsg.Contains("cannot find", StringComparison.OrdinalIgnoreCase) ||
-                    errMsg.Contains("does not exist", StringComparison.OrdinalIgnoreCase) ||
-                    rc == 1;
-                if (!notFound)
-                    return new ServiceStatus(false, false, $"Status query failed (rc={rc}): {errMsg}");
-            }
-
+        bool taskExists = await TaskExistsAsync(ct);
+        if (!taskExists && ReadRunKeyValue() is null)
             return new ServiceStatus(false, false, "Service not installed. Run `korat service install`.");
-        }
 
-        string mechanism;
-        bool running;
-        string detail;
-
-        if (taskExists && runKeyExists)
+        using var runtime = ProcessFile.Find();
+        bool running = runtime is not null;
+        var detail = (taskExists, running) switch
         {
-            mechanism = "scheduled task + registry Run-key";
-            running = taskRunning;
-            detail = taskRunning
-                ? "Scheduled task is registered and currently running (registry Run-key also present)."
-                : "Scheduled task is registered but not currently running (registry Run-key also present). Run `korat service reinstall` to restart.";
-        }
-        else if (taskExists)
-        {
-            mechanism = "scheduled task";
-            running = taskRunning;
-            detail = taskRunning
-                ? "Scheduled task is registered and currently running."
-                : "Scheduled task is registered but not currently running. It will start at next logon, or run `korat service reinstall` to restart now.";
-        }
-        else
-        {
-            // Run-key only.
-            mechanism = "registry Run-key (Task Scheduler fallback)";
-            running = false; // We can't query process state reliably cross-version; don't claim running.
-            detail = "Logon autostart registered via HKCU Run-key (Task Scheduler was unavailable). " +
-                     "The publisher runtime will start at next sign-in. No crash-restart.";
-        }
-
-        _ = mechanism; // consumed in detail strings above; suppress unused warning
-        return new ServiceStatus(installed, running, detail);
+            (true, true) => "Scheduled task is registered and the publisher runtime is running.",
+            (true, false) => "Scheduled task is registered, but the publisher runtime is not running. Windows starts it " +
+                             "within a minute. If it does not, run `korat service reinstall`.",
+            (false, true) => "The publisher runtime is running. Logon autostart registered via HKCU Run-key " +
+                             "(Task Scheduler was unavailable). No crash-restart.",
+            (false, false) => "Logon autostart registered via HKCU Run-key (Task Scheduler was unavailable), but the " +
+                              "publisher runtime is not running. It will start at next sign-in, or run " +
+                              "`korat service reinstall` to start it now. No crash-restart.",
+        };
+        return new ServiceStatus(true, running, detail);
     }
 
-    // ── StartAsync / StopAsync (not part of IServiceController but useful internally) ──
+    // ── Task Scheduler ────────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Starts the node service for the current session using whichever mechanism is installed.
-    /// If the scheduled task exists, triggers it via <c>schtasks /Run</c>.
-    /// Otherwise spawns a detached <c>service run</c> process.
-    /// </summary>
-    internal async Task StartAsync(CancellationToken ct = default)
+    private static async Task<int> CreateTaskAsync(string exePath, CancellationToken ct)
     {
-        var exePath = Environment.ProcessPath
-            ?? throw new InvalidOperationException("Cannot determine current executable path.");
-
-        // Check for scheduled task first.
-        var (rc, _, _) = await ShellHelper.RunAsync(
-            "schtasks.exe", $"/Query /TN \"{TaskName}\" /FO LIST", ct);
-
-        if (rc == 0)
+        using var user = WindowsIdentity.GetCurrent();
+        var file = Path.Combine(Path.GetTempPath(), $"korat-task-{Guid.NewGuid():N}.xml");
+        try
         {
-            var (rcRun, _, errRun) = await ShellHelper.RunAsync(
-                "schtasks.exe", $"/Run /TN \"{TaskName}\"", ct);
-            if (rcRun != 0)
-                Console.WriteLine($"Note: schtasks /Run failed: {errRun.Trim()}");
-            else
-                Console.WriteLine("Publisher runtime started via scheduled task.");
-            return;
+            await File.WriteAllTextAsync(file, SchTasksCommand.BuildDefinition(user.User!.Value, exePath), Encoding.Unicode, ct);
+            return await RunTaskCommandAsync("/Create", $"/XML \"{file}\" /F", ct);
         }
-
-        // Run-key mode: spawn detached.
-        SpawnDetachedServiceRun(exePath);
-        Console.WriteLine("Publisher runtime started for this session.");
+        finally
+        {
+            File.Delete(file);
+        }
     }
 
-    /// <summary>
-    /// Stops the node service for the current session (best-effort).
-    /// If the scheduled task exists, uses <c>schtasks /End</c>.
-    /// Otherwise ends the process that <c>korat service run</c> recorded for itself.
-    /// </summary>
-    internal async Task StopAsync(CancellationToken ct = default)
-    {
-        // Try schtasks /End first (covers the task-based case).
-        await ShellHelper.RunAsync("schtasks.exe", $"/End /TN \"{TaskName}\"", ct);
+    /// <summary>False as well for the task of another user, which Windows does not show to an ordinary one.</summary>
+    private static async Task<bool> TaskExistsAsync(CancellationToken ct) =>
+        await RunTaskCommandAsync("/Query", "", ct) == 0;
 
-        // Best-effort: also kill any detached service process in Run-key mode.
-        BestEffortStopServiceProcess();
-    }
+    private static async Task<int> RunTaskCommandAsync(string command, string arguments, CancellationToken ct) =>
+        (await ShellHelper.RunAsync("schtasks.exe", $"{command} /TN \"{TaskName}\" {arguments}", ct)).ExitCode;
 
     // ── Internal platform helpers (called from unit-testable pure helpers) ─────
 
@@ -339,7 +261,7 @@ internal sealed class ScheduledTaskController : IServiceController
         }
     }
 
-    private static void BestEffortStopServiceProcess()
+    private static void StopRecordedProcess()
     {
         try
         {
@@ -358,9 +280,8 @@ internal sealed class ScheduledTaskController : IServiceController
 }
 
 /// <summary>
-/// Pure string helpers for building <c>schtasks.exe</c> argument strings.
-/// Not attributed with <c>[SupportedOSPlatform]</c> so these can be unit-tested
-/// cross-platform without analyzer warnings.
+/// The definition of the scheduled task. Not attributed with <c>[SupportedOSPlatform]</c> so it
+/// can be unit-tested cross-platform without analyzer warnings.
 /// </summary>
 internal static class SchTasksCommand
 {
@@ -368,21 +289,50 @@ internal static class SchTasksCommand
     internal const string TaskName = "KoratNode";
 
     /// <summary>
-    /// Builds the full <c>schtasks /Create</c> argument string for registering the
-    /// Korat node as a per-user ONLOGON Scheduled Task. Handles nested quote escaping
-    /// so that exe paths containing spaces (e.g. <c>C:\Program Files\korat\korat.exe</c>)
-    /// are correctly quoted inside the <c>/TR</c> value.
-    ///
-    /// Example output:
-    /// <c>/Create /TN "KoratNode" /TR "\"C:\Program Files\korat\korat.exe\" service run" /SC ONLOGON /RL LIMITED /IT /F</c>
+    /// The XML for <c>schtasks /Create /XML</c>. The parameters of <c>/Create</c> cannot express it: such a
+    /// task needs an administrator, stays off on battery power and is ended after three days.
     /// </summary>
-    internal static string BuildCreateArguments(string taskName, string exePath)
-    {
-        // /TR value must be: "\"<exePath>\" service run"
-        // The outer quotes delimit the /TR value for schtasks; the inner \" escape
-        // quotes the exe path itself so cmd.exe handles spaces in the path correctly.
-        return $"/Create /TN \"{taskName}\" /TR \"\\\"{exePath}\\\" service run\" /SC ONLOGON /RL LIMITED /IT /F";
-    }
+    /// <remarks>
+    /// The second trigger brings a runtime back that has ended, within a minute. While one runs, it does
+    /// nothing. <c>RestartOnFailure</c> does not help: Windows ignores it for a program that was ended by
+    /// force. The repetition of the logon trigger starts only with the next sign-in.
+    /// </remarks>
+    /// <param name="userId">The SID of the user. A sign-in trigger for every user needs an administrator.</param>
+    internal static string BuildDefinition(string userId, string exePath) => $"""
+        <?xml version="1.0" encoding="UTF-16"?>
+        <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+          <Triggers>
+            <LogonTrigger>
+              <UserId>{userId}</UserId>
+            </LogonTrigger>
+            <TimeTrigger>
+              <Repetition>
+                <Interval>PT1M</Interval>
+              </Repetition>
+              <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+            </TimeTrigger>
+          </Triggers>
+          <Principals>
+            <Principal id="Author">
+              <UserId>{userId}</UserId>
+              <LogonType>InteractiveToken</LogonType>
+              <RunLevel>LeastPrivilege</RunLevel>
+            </Principal>
+          </Principals>
+          <Settings>
+            <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+            <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+            <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+            <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+          </Settings>
+          <Actions Context="Author">
+            <Exec>
+              <Command>{SecurityElement.Escape(exePath)}</Command>
+              <Arguments>service run</Arguments>
+            </Exec>
+          </Actions>
+        </Task>
+        """;
 }
 
 /// <summary>
