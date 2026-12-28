@@ -45,7 +45,8 @@ public sealed class UpdateTests : IAsyncLifetime
         connection = await hub.NextConnectionAsync();
         await connection.SendFrameAsync("b", "practice", "hello\n");
         await connection.ReadUntilAsync("b", "READY");
-        Assert.Equal(0, await publisher.InterruptAsync());
+        // A program that was started from Git Bash does not notice Ctrl+C.
+        Assert.Equal(0, await (OperatingSystem.IsWindows() ? publisher.PressAsync("Ctrl+Break") : publisher.InterruptAsync()));
 
         if (!OperatingSystem.IsWindows()) return;
         // Windows keeps the old file as long as it runs. The next installation removes it.

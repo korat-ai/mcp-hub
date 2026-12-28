@@ -136,6 +136,7 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         start.Environment["KORAT_INSTALL_DIR"] = Path.GetDirectoryName(_program);
         start.Environment["CURL_CA_BUNDLE"] = start.Environment["SSL_CERT_FILE"] = _certificate;
         start.Environment.Remove("https_proxy");
+        start.Environment.Remove("PSModulePath"); // PowerShell 7 leaves one that Windows PowerShell cannot use
         start.Environment["HTTPS_PROXY"] = proxy;
         return Process.Start(start)!;
     }
