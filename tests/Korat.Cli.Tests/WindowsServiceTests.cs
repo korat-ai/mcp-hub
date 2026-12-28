@@ -249,7 +249,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
             await says("Папка: \\\r\nИмя задачи:    \\KoratNode\r\nСостояние:     Выполняется\r\n", 0);
             using var runtime = Process.GetCurrentProcess();
-            record.TakeOver(runtime);
+            record.Write(runtime);
             Assert.True(await service.GetStatusAsync() is { IsInstalled: true, IsRunning: true });
 
             await says("Папка: \\\r\nИмя задачи:    \\KoratNode\r\nСостояние:     Готово\r\n", 0);
@@ -283,7 +283,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
             var record = new ServiceProcessFile(Path.Combine(directory, "service.pid"));
             var service = new ScheduledTaskController(scheduler, record);
             using var runtime = Process.Start(new ProcessStartInfo(Child, "ignore-stdin") { CreateNoWindow = true })!;
-            record.TakeOver(runtime);
+            record.Write(runtime);
             if (fallback)
                 using (var run = Registry.CurrentUser.CreateSubKey(RunKeyCommand.KeyPath))
                     run.SetValue(RunKeyCommand.ValueName, "made up");
