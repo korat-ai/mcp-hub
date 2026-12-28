@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using Microsoft.Win32.SafeHandles;
 
 namespace Korat.Cli.Util;
 
@@ -10,29 +9,39 @@ namespace Korat.Cli.Util;
 [SupportedOSPlatform("windows")]
 internal static class WindowsProcessTree
 {
-    private const uint Processes = 0x0002;
-    private const int NoMoreFiles = 18;
+    private const int SystemProcessInformation = 5;
+    private const int LengthMismatch = unchecked((int)0xC0000004);
+
+    /// <summary>One process. Windows uses an id again, but not together with the same time.</summary>
+    internal sealed record Entry(int Id, int Starter, long Created);
 
     /// <summary>
     /// npx and uvx take their own child with them when they are ended. After that nothing leads to
     /// the server behind it any more, so everything is looked up before the first process is ended.
     /// </summary>
     /// <exception cref="AggregateException">Not everything is known to have ended.</exception>
-    public static void End(Process root, TimeSpan timeout)
+    public static void End(Process root, TimeSpan timeout) => End(root, timeout, Running);
+
+    /// <param name="look">Returns all processes of the computer. A test changes them right after it.</param>
+    internal static void End(Process root, TimeSpan timeout, Func<List<Entry>> look)
     {
         var time = Stopwatch.StartNew();
+        var tree = new List<Entry> { new(root.Id, 0, root.StartTime.ToFileTime()) };
         // Windows gives the id of a process to no other one while it is held here, even after its end.
-        var tree = new List<Process> { root };
+        var held = new Dictionary<Entry, Process> { [tree[0]] = root };
         var failures = new List<Exception>();
         try
         {
             // The last look finds nothing new. Until then something may have been started meanwhile.
             for (var ended = 0; failures.Count == 0; ended = tree.Count)
             {
-                HoldStarted(tree, failures);
+                AddStarted(tree, held, look(), failures);
                 if (ended == tree.Count) break;
 
-                var errors = tree[ended..].ConvertAll(process => (process, TryKill(process)));
+                foreach (var entry in tree.Skip(Math.Max(ended, 1)))
+                    if (Hold(entry, failures) is { } process) held.Add(entry, process);
+                var errors = tree[ended..].Where(held.ContainsKey).Select(entry => held[entry])
+                    .Select(process => (process, TryKill(process))).ToList();
                 foreach (var (process, error) in errors)
                 {
                     var left = timeout - time.Elapsed;
@@ -43,9 +52,49 @@ internal static class WindowsProcessTree
         }
         finally
         {
-            foreach (var process in tree.Skip(1)) process.Dispose();
+            foreach (var process in held.Values.Where(process => process != root)) process.Dispose();
         }
         if (failures.Count > 0) throw new AggregateException(failures);
+    }
+
+    /// <summary>
+    /// Adds what the processes of the tree have started, and what those have started. It does not
+    /// matter whether one in between has ended since the look.
+    /// </summary>
+    private static void AddStarted(
+        List<Entry> tree, Dictionary<Entry, Process> held, List<Entry> running, List<Exception> failures)
+    {
+        for (var i = 0; i < tree.Count; i++)
+        {
+            var starter = tree[i];
+            foreach (var process in running)
+            {
+                // An older process comes from an earlier owner of the id.
+                if (process.Starter != starter.Id || process.Created < starter.Created || tree.Contains(process)) continue;
+                if (held.ContainsKey(starter) || running.Contains(starter)) tree.Add(process);
+                // The starter ended before it could be held, so its id may have had another owner since.
+                else failures.Add(new InvalidOperationException($"Process {process.Id} may belong to the server."));
+            }
+        }
+    }
+
+    /// <summary>Returns null if the process has ended, and also, with a failure, if korat may not touch it.</summary>
+    private static Process? Hold(Entry entry, List<Exception> failures)
+    {
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(entry.Id);
+            _ = process.SafeHandle;
+            if (process.StartTime.ToFileTime() == entry.Created) return process;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { } // has ended
+        catch (Win32Exception ex)
+        {
+            failures.Add(ex); // for example because it runs as an administrator
+        }
+        process?.Dispose();
+        return null;
     }
 
     /// <summary>An error alone means little: the process may be ending already.</summary>
@@ -62,87 +111,48 @@ internal static class WindowsProcessTree
         }
     }
 
-    /// <summary>Adds what the processes of the tree have started, and what those have started.</summary>
-    private static void HoldStarted(List<Process> tree, List<Exception> failures)
+    /// <summary>All processes of the computer at one moment.</summary>
+    internal static List<Entry> Running()
     {
-        var running = Running();
-        for (var i = 0; i < tree.Count; i++)
+        var buffer = new byte[1 << 20];
+        int status;
+        while ((status = NtQuerySystemInformation(SystemProcessInformation, buffer, buffer.Length, out _)) == LengthMismatch)
+            buffer = new byte[buffer.Length * 2];
+        if (status < 0) throw new Win32Exception(RtlNtStatusToDosError(status));
+
+        var running = new List<Entry>();
+        for (var offset = 0; ;)
         {
-            var starter = tree[i];
-            foreach (var (id, _) in running.Where(process => process.Starter == starter.Id))
-            {
-                if (tree.Exists(process => process.Id == id)) continue;
-                Process? process = null;
-                try
-                {
-                    process = Process.GetProcessById(id);
-                    _ = process.SafeHandle;
-                    // Meanwhile the id can belong to a new process, and the starter can have the id
-                    // of an old one that this process really came from.
-                    if (StarterOf(process) == starter.Id && process.StartTime >= starter.StartTime)
-                    {
-                        tree.Add(process);
-                        continue;
-                    }
-                }
-                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { } // has ended
-                catch (Win32Exception ex)
-                {
-                    failures.Add(ex); // for example because it runs as an administrator
-                }
-                process?.Dispose();
-            }
+            var process = MemoryMarshal.Read<Information>(buffer.AsSpan(offset));
+            running.Add(new((int)process.Id, (int)process.Starter, process.Created));
+            if (process.Next == 0) return running;
+            offset += process.Next;
         }
     }
 
-    private static List<(int Id, int Starter)> Running()
+    /// <summary>The first part of SYSTEM_PROCESS_INFORMATION</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Information
     {
-        using var snapshot = CreateToolhelp32Snapshot(Processes, 0);
-        if (snapshot.IsInvalid) throw new Win32Exception();
-        var running = new List<(int, int)>();
-        var entry = new Entry { Size = Marshal.SizeOf<Entry>() };
-        for (var more = Process32FirstW(snapshot, ref entry); more; more = Process32NextW(snapshot, ref entry))
-            running.Add((entry.Id, entry.Starter));
-        return Marshal.GetLastPInvokeError() == NoMoreFiles ? running : throw new Win32Exception();
-    }
-
-    private static int StarterOf(Process process)
-    {
-        // PROCESS_BASIC_INFORMATION, which ends with the id of the process that started it
-        var information = new nint[6];
-        var status = NtQueryInformationProcess(process.SafeHandle, 0, information, information.Length * nint.Size, 0);
-        return status >= 0 ? (int)information[5] : throw new Win32Exception(RtlNtStatusToDosError(status));
-    }
-
-    /// <summary>PROCESSENTRY32W</summary>
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct Entry
-    {
-        public int Size;
-        public uint Usage;
-        public int Id;
-        public nuint DefaultHeapId;
-        public uint ModuleId;
+        public int Next;
         public uint Threads;
-        public int Starter;
+        public long PrivateWorkingSet;
+        public uint HardFaults;
+        public uint MostThreads;
+        public ulong Cycles;
+        public long Created;
+        public long UserTime;
+        public long KernelTime;
+        public ushort NameLength;
+        public ushort NameSize;
+        public nint Name;
         public int BasePriority;
-        public uint Flags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
-        public string File;
+        public nint Id;
+        public nint Starter;
     }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern SafeFileHandle CreateToolhelp32Snapshot(uint what, uint process);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool Process32FirstW(SafeFileHandle snapshot, ref Entry entry);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool Process32NextW(SafeFileHandle snapshot, ref Entry entry);
 
     [DllImport("ntdll.dll")]
-    private static extern int NtQueryInformationProcess(
-        SafeProcessHandle process, int kind, [Out] nint[] information, int size, nint returned);
+    private static extern int NtQuerySystemInformation(int kind, [Out] byte[] information, int size, out int needed);
 
     [DllImport("ntdll.dll")]
     private static extern int RtlNtStatusToDosError(int status);
