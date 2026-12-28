@@ -137,6 +137,30 @@ public class ServiceUnitGenerationTests
     // SystemdController — unit file generation
     // ─────────────────────────────────────────────────────────────────────────
 
+    /// <summary>Lines in the form of /proc/self/cgroup, for cgroup v2 and v1.</summary>
+    [Theory]
+    [InlineData("0::/user.slice/user-1000.slice/user@1000.service/app.slice/korat-node.service\n", true)]
+    [InlineData("0::/user.slice/user-1000.slice/user@1000.service/app.slice/korat-node.service/of-the-server\n", true)]
+    [InlineData("9:name=systemd:/user.slice/user@1000.service/app.slice/korat-node.service\n8:pids:/\n0::/\n", true)] // cgroup v1
+    [InlineData("0::/user.slice/user-1000.slice/session-3.scope\n", false)] // a terminal
+    [InlineData("0::/user.slice/user-1000.slice/user@1000.service/app.slice/another-korat-node.service\n", false)]
+    [InlineData("0::/user.slice/user-1000.slice/user@1000.service/app.slice/korat-node.service.d:x\n", false)]
+    [InlineData("0::/\n", false)] // a container
+    [InlineData("", false)]
+    public void SystemdController_knows_a_command_that_ends_together_with_the_service(string controlGroups, bool expected) =>
+        Assert.Equal(expected, SystemdController.BelongsToService(controlGroups));
+
+    [Fact]
+    public void SystemdController_goes_on_when_it_cannot_read_the_control_groups() =>
+        Assert.False(SystemdController.RunsInService(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
+
+    [SkippableFact]
+    public void SystemdController_does_not_take_a_command_from_outside_for_one_of_the_service()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "only Linux has systemd");
+        Assert.False(new SystemdController().StoppingEndsThisCommand());
+    }
+
     [Fact]
     public void SystemdController_GenerateUnit_contains_ExecStart()
     {

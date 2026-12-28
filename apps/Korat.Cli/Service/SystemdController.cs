@@ -112,6 +112,30 @@ WantedBy=default.target
         await ShellHelper.RunAsync("systemctl", "--user daemon-reload", ct);
     }
 
+    public bool StoppingEndsThisCommand() => RunsInService("/proc/self/cgroup");
+
+    /// <summary>False with a note when the file cannot be read: a command from outside must still work.</summary>
+    internal static bool RunsInService(string controlGroupFile)
+    {
+        try
+        {
+            return BelongsToService(File.ReadAllText(controlGroupFile));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"Note: could not check whether the publisher runtime runs this command: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// systemd puts every process of a service into a control group that is named after the unit, and
+    /// ends them all when it stops the service.
+    /// </summary>
+    /// <param name="controlGroups">Lines like <c>0::/user.slice/…/app.slice/korat-node.service</c>.</param>
+    internal static bool BelongsToService(string controlGroups) => controlGroups.Split('\n')
+        .Any(line => line.Split(':', 3) is [_, _, var path] && path.Split('/').Contains(UnitName));
+
     public async Task<ServiceStatus> GetStatusAsync(CancellationToken ct = default)
     {
         var installed = File.Exists(UnitPath);
