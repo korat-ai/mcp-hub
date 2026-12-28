@@ -245,6 +245,18 @@ public sealed class EncryptedSessionTests : IAsyncLifetime
         Assert.Equal(["Bearer access-0", "Bearer access-1"], _hub.Authorizations);
     }
 
+    [Fact]
+    public async Task A_hub_from_before_encrypted_apps_is_named_as_too_old()
+    {
+        _hub.Answer = _ => [FakeHub.Deny("Missing NodeId")]; // what such a hub says to every app
+
+        var refused = await Assert.ThrowsAsync<ConnectorException>(() => OpenAsync());
+
+        Assert.True(refused.Final);
+        Assert.Contains("Upgrade the hub", refused.Message);
+        Assert.Single(_hub.Authorizations); // the sign-in is fine and is not renewed
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.BadRequest, true)]
     [InlineData(HttpStatusCode.InternalServerError, false)]
