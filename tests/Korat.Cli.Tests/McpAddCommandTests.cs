@@ -152,7 +152,7 @@ public class McpAddCommandTests
     }
 
     /// <summary>The owner approves the list from TokenizeArgs, so it must be what really starts.</summary>
-    [Theory]
+    [SkippableTheory]
     [InlineData("run --project foo")]
     [InlineData("  a  b  ")]
     [InlineData("--name \"my server\"")]
@@ -169,7 +169,7 @@ public class McpAddCommandTests
     [InlineData("a \"")]
     public async Task TokenizeArgs_gives_the_arguments_the_process_receives(string arguments)
     {
-        if (OperatingSystem.IsWindows()) return; // needs printf from a POSIX shell
+        Skip.If(OperatingSystem.IsWindows(), "needs printf from a POSIX shell");
 
         var start = new System.Diagnostics.ProcessStartInfo
         {

@@ -74,11 +74,10 @@ public class CredentialStoreTests : IDisposable
         Assert.False(store.Exists);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task SaveAsync_creates_file_with_mode_0600_on_unix()
     {
-        if (OperatingSystem.IsWindows())
-            return; // Windows uses ACLs, not Unix file mode — skip.
+        Skip.If(OperatingSystem.IsWindows(), "Windows has no Unix file mode");
 
         var store = BuildStore();
         await store.SaveAsync(Fresh());
@@ -104,15 +103,13 @@ public class CredentialStoreTests : IDisposable
     [Fact]
     public async Task SaveAsync_overwrites_existing_file_and_preserves_0600_mode()
     {
-        if (OperatingSystem.IsWindows())
-            return;
-
         var store = BuildStore();
         await store.SaveAsync(Fresh(accessToken: "eyJhbG.v1.sig"));
         await store.SaveAsync(Fresh(accessToken: "eyJhbG.v2.sig"));
 
-        var mode = File.GetUnixFileMode(Path.Combine(_tempDir, "credentials"));
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                File.GetUnixFileMode(Path.Combine(_tempDir, "credentials")));
 
         var loaded = await store.LoadAsync();
         Assert.Equal("eyJhbG.v2.sig", loaded!.AccessToken);
@@ -121,9 +118,6 @@ public class CredentialStoreTests : IDisposable
     [Fact]
     public async Task SaveAsync_leaves_no_temp_files_on_success()
     {
-        if (OperatingSystem.IsWindows())
-            return;
-
         var store = BuildStore();
         await store.SaveAsync(Fresh());
 
