@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Korat.Cli.Commands;
 
 namespace Korat.Cli.Tests;
@@ -32,10 +33,16 @@ public sealed class UpdateTests : IAsyncLifetime
         });
         var publisher = _home.Start(runtime.Split(' '));
         var connection = await hub.NextConnectionAsync();
+        var ownCopy = _home.Program + ".manual.old";
+        await File.WriteAllTextAsync(ownCopy, "The person has put this here.");
 
+        using var updated = new CancellationTokenSource();
+        var missing = CountMissingAsync(updated.Token);
         var update = await release.UpdateAsync(way);
+        await updated.CancelAsync();
 
         Assert.True(update.ExitCode == 0, update.ToString());
+        Assert.Equal(0, await missing);
         Assert.DoesNotContain("korat service reinstall", update.Output); // none is installed
         await AssertVersionAsync(MadeUpRelease.NewVersion);
         // It has not started a server before, and has to load what that needs.
@@ -48,12 +55,29 @@ public sealed class UpdateTests : IAsyncLifetime
         // A program that was started from Git Bash does not notice Ctrl+C.
         Assert.Equal(0, await (OperatingSystem.IsWindows() ? publisher.PressAsync("Ctrl+Break") : publisher.InterruptAsync()));
 
-        if (!OperatingSystem.IsWindows()) return;
-        // Windows keeps the old file as long as it runs. The next installation removes it.
-        Assert.Single(Contents().Keys, name => name.EndsWith(".old", StringComparison.Ordinal));
-        update = await release.UpdateAsync(way);
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows keeps the old file as long as it runs. The next installation removes it.
+            Assert.Single(Contents().Keys, IsOldProgram);
+            update = await release.UpdateAsync(way);
+            Assert.True(update.ExitCode == 0, update.ToString());
+        }
+        Assert.Equal([Path.GetFileName(_home.Program), Path.GetFileName(ownCopy)], Contents().Keys.Order());
+        Assert.Equal("The person has put this here.", await File.ReadAllTextAsync(ownCopy));
+    }
+
+    /// <summary>An app that only uses servers has no configuration of a publisher, and needs none.</summary>
+    [SkippableTheory]
+    [MemberData(nameof(Ways))]
+    public async Task Without_a_service_it_creates_no_configuration(string way)
+    {
+        await using var release = await MadeUpRelease.StartAsync(_home);
+
+        var update = await release.UpdateAsync(way);
+
         Assert.True(update.ExitCode == 0, update.ToString());
-        Assert.Equal(["korat.exe"], Contents().Keys);
+        Assert.False(File.Exists(_home.ConfigPath) || Directory.Exists(_home.KoratDirectory));
+        await AssertVersionAsync(MadeUpRelease.NewVersion);
     }
 
     [SkippableTheory]
@@ -115,6 +139,76 @@ public sealed class UpdateTests : IAsyncLifetime
         Assert.True(update.ExitCode == 0 || way == "korat upgrade", update.ToString());
         await AssertVersionAsync(MadeUpRelease.NewVersion);
     }
+
+    /// <summary>Between any two steps, and not only where a clock happens to stop it.</summary>
+    [SkippableTheory]
+    [MemberData(nameof(Ways))]
+    public async Task Stopped_before_any_of_its_steps_it_leaves_a_program_that_works(string way)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "mv replaces a program in one step");
+        await using var release = await MadeUpRelease.StartAsync(_home);
+        var stops = new List<(string Version, string[] Files)>();
+        foreach (var line in MadeUpRelease.InstallingLines())
+        {
+            await release.InstallOldAsync();
+            var running = _home.Start("service", "run"); // waits for a sign-in, and its file is in use
+            using var process = release.Begin(way, stopBefore: line);
+            Assert.True(process.WaitForExit(FakeHub.Deadline));
+            Assert.True(process.ExitCode is 0 or -1, await process.StandardError.ReadToEndAsync());
+
+            var version = await _home.RunAsync("version");
+            Assert.True(version.ExitCode == 0, $"Stopped before line {line}: {version}");
+            if (process.ExitCode == -1) stops.Add((version.Output.Split('+')[0], [.. Contents().Keys]));
+            Assert.False(running.Process.HasExited);
+            running.Process.Kill();
+            Assert.True(running.Process.WaitForExit(FakeHub.Deadline));
+        }
+        Assert.Equal([$"korat {MadeUpRelease.OldVersion}", $"korat {MadeUpRelease.NewVersion}"], stops.Select(stop => stop.Version).Distinct());
+        // One stop was where the old program has its second name and the new one has not got its place.
+        Assert.Contains(stops, stop => stop.Files.Any(IsOldProgram) && stop.Files.Any(IsNewProgram));
+
+        var update = await release.UpdateAsync(way);
+        Assert.True(update.ExitCode == 0, update.ToString());
+        Assert.Equal(["korat.exe"], Contents().Keys);
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(Ways))]
+    public async Task When_Windows_refuses_the_replacement_the_old_program_stays(string way)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "nothing holds up mv");
+        await using var release = await MadeUpRelease.StartAsync(_home);
+        var running = _home.Start("service", "run");
+        await running.SaysAsync("Not authenticated");
+
+        // Another program, such as a virus scanner, does not let the file go.
+        using (new FileStream(_home.Program, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var refused = await release.UpdateAsync(way);
+            Assert.True(refused.ExitCode != 0 && refused.Error.Contains("korat was not updated"), refused.ToString());
+            await AssertVersionAsync(MadeUpRelease.OldVersion);
+            Assert.DoesNotContain(Contents().Keys, IsNewProgram);
+        }
+
+        var update = await release.UpdateAsync(way);
+        Assert.True(update.ExitCode == 0, update.ToString());
+        await AssertVersionAsync(MadeUpRelease.NewVersion);
+        Assert.False(running.Process.HasExited);
+        Assert.Single(Contents().Keys, IsOldProgram);
+    }
+
+    private static bool IsOldProgram(string name) => Regex.IsMatch(name, @"^korat\.exe\.[0-9a-f]{32}\.old$");
+    private static bool IsNewProgram(string name) => Regex.IsMatch(name, @"^korat\.exe\.[0-9a-f]{32}\.new$");
+
+    /// <summary>Opens the program all the time, as somebody who starts it at any moment would.</summary>
+    private Task<int> CountMissingAsync(CancellationToken stop) => Task.Factory.StartNew(() =>
+    {
+        var missing = 0;
+        while (!stop.IsCancellationRequested)
+            try { File.OpenHandle(_home.Program, share: FileShare.ReadWrite | FileShare.Delete).Dispose(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { missing++; }
+        return missing;
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     private static TheoryData<string, string> Each(string[] ways, params string[] cases)
     {

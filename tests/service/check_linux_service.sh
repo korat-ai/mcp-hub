@@ -20,7 +20,9 @@ rights=/etc/sudoers.d/$user
 scenarios=(
   'It_runs_from_the_installation_to_the_removal'
   'Its_update_ends_no_session_and_names_the_reinstallation(way: "install.sh")'
+  'Its_update_names_the_reinstallation_when_it_does_not_run(way: "install.sh")'
   'Its_update_ends_no_session_and_names_the_reinstallation(way: "korat upgrade")'
+  'Its_update_names_the_reinstallation_when_it_does_not_run(way: "korat upgrade")'
   'One_of_its_MCP_servers_cannot_remove_it(command: "reinstall")'
   'One_of_its_MCP_servers_cannot_remove_it(command: "uninstall")'
 )

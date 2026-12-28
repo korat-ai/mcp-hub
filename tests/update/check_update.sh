@@ -8,9 +8,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 case "$(uname -s)/$(uname -m)" in
-  Linux/x86_64) platform=linux-x64 program=Korat.Cli ;;
-  Linux/aarch64) platform=linux-arm64 program=Korat.Cli ;;
-  MINGW64*/x86_64) platform=win-x64 program=Korat.Cli.exe ;;
+  Linux/x86_64) platform=linux-x64 program=Korat.Cli steps=18 ;;
+  Linux/aarch64) platform=linux-arm64 program=Korat.Cli steps=18 ;;
+  MINGW64*/x86_64) platform=win-x64 program=Korat.Cli.exe steps=22 ;;
   *) echo "Not for this system." >&2; exit 2 ;;
 esac
 if [ "$platform" = win-x64 ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${1:-}" != --throw-away-machine ]; then
@@ -34,7 +34,7 @@ dotnet test tests/Korat.Cli.Tests --filter "FullyQualifiedName~UpdateTests|Fully
   --logger 'console;verbosity=normal' | tee "$build/results"
 
 # Every one of them has to pass. A step that was skipped or is gone has checked nothing.
-if ! tr -d '\r' < "$build/results" | grep -qE '^ *Passed: 16$'; then
-  echo "Not all of the 16 steps were checked." >&2
+if ! tr -d '\r' < "$build/results" | grep -qE "^ *Passed: $steps\$"; then
+  echo "Not all of the $steps steps were checked." >&2
   exit 1
 fi

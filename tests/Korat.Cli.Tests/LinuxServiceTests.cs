@@ -85,15 +85,17 @@ public sealed class LinuxServiceTests : IAsyncLifetime
     {
         SkipWithoutPracticeUser();
         await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await SignInAsync("""echo "READY $$"; exec sleep 300""");
+        await SignInAsync("""echo "READY $$"; while read -r line; do echo "heard $line"; done""");
         await KoratAsync(0, "installed successfully", "service", "install");
         var first = await ServeAsync();
         Assert.Equal(MadeUpRelease.OldVersion, _connection.Hello.CliVersion);
 
         var update = await release.UpdateAsync(way);
 
-        Assert.True(update.ExitCode == 0 && update.Output.Contains("korat service reinstall"), update.ToString());
+        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
         await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
+        await _connection.SendFrameAsync("a", "practice", "after the update\n");
+        await _connection.ReadUntilAsync("a", "heard after the update");
         var another = await StartServerAsync("b");
         Assert.True(IsRunning(first.Server) && IsRunning(another));
         Assert.Equal(first.Service, await MainProcessAsync());
@@ -102,6 +104,23 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         await AssertGoneAsync(first);
         await ServeAsync();
         Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
+    }
+
+    [SkippableTheory]
+    [InlineData("install.sh")]
+    [InlineData("korat upgrade")]
+    public async Task Its_update_names_the_reinstallation_when_it_does_not_run(string way)
+    {
+        SkipWithoutPracticeUser();
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        await SignInAsync("exec sleep 300");
+        await KoratAsync(0, "installed successfully", "service", "install");
+        await RunAsync("systemctl", "--user", "stop", SystemdController.UnitName);
+
+        var update = await release.UpdateAsync(way);
+
+        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
     }
 
     [SkippableTheory]

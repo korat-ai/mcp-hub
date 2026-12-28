@@ -116,15 +116,17 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     {
         SkipWithoutThrowAwayMachine();
         await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await SignInAsync();
+        await SignInAsync($"@\"{Child}\" echo\r\n");
         await KoratAsync(0, "installed successfully", "service", "install");
         var first = await ServeAsync();
         Assert.Equal(MadeUpRelease.OldVersion, _connection.Hello.CliVersion);
 
         var update = await release.UpdateAsync("powershell.exe");
 
-        Assert.True(update.ExitCode == 0 && update.Output.Contains("korat service reinstall"), update.ToString());
+        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
         await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
+        await _connection.SendFrameAsync("a", "practice", "after the update\n");
+        await _connection.ReadUntilAsync("a", "heard after the update");
         using var another = await StartServerAsync("b");
         Assert.False(first.Server.HasExited || another.HasExited);
         Assert.Equal([first.Service.Id], await RuntimesAsync());
@@ -133,6 +135,24 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         await AssertGoneAsync(first);
         await ServeAsync();
         Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
+    }
+
+    [SkippableFact]
+    public async Task Its_update_names_the_reinstallation_when_it_does_not_run()
+    {
+        SkipWithoutThrowAwayMachine();
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        await SignInAsync();
+        await KoratAsync(0, "installed successfully", "service", "install");
+        await RuntimeAsync();
+        await SchedulerAsync("/Change", "/DISABLE");
+        foreach (var runtime in await RuntimesAsync()) Process.GetProcessById(runtime).Kill();
+
+        var update = await release.UpdateAsync("powershell.exe");
+
+        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
+        Assert.Empty(await RuntimesAsync());
     }
 
     [SkippableFact]

@@ -29,6 +29,10 @@ internal sealed class MadeUpRelease : IAsyncDisposable
     private const string Releases = "/korat-ai/homebrew-tap/releases";
     private const string Download = $"{Releases}/download/v{NewVersion}";
 
+    /// <summary>What an update says when the background service is installed, and it may not run.</summary>
+    public const string Hint = "The background service is installed. If it runs, it is still the version before. Start the new one with:";
+
+    private static readonly string Script = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "install.ps1" : "install.sh");
     private static readonly string? Old = Environment.GetEnvironmentVariable("KORAT_TEST_OLD_PROGRAM");
     private static readonly string? New = Environment.GetEnvironmentVariable("KORAT_TEST_NEW_PROGRAM");
     private static readonly Lazy<byte[]> Packed = new(Pack);
@@ -54,6 +58,16 @@ internal sealed class MadeUpRelease : IAsyncDisposable
 
     /// <summary>The ways to update on this system.</summary>
     public static string[] Ways => OperatingSystem.IsWindows() ? ["powershell.exe", "pwsh.exe"] : ["install.sh", "korat upgrade"];
+
+    /// <summary>The lines of the installer from the unpacked program to the installed one.</summary>
+    public static IEnumerable<int> InstallingLines()
+    {
+        var lines = File.ReadAllLines(Script);
+        for (var i = Array.FindIndex(lines, line => line.Contains("Extract + install", StringComparison.Ordinal));
+             !lines[i].Contains("Installed korat to", StringComparison.Ordinal); i++)
+            if (lines[i].Trim() is { Length: > 0 } line && line[0] is not ('#' or '}'))
+                yield return i + 1;
+    }
 
     /// <summary>What <c>SHA256SUMS</c> says. <see langword="null"/>: there is no such file.</summary>
     public string? Checksums { get; set; } = $"{new string('0', 64)}  korat-cli-v{NewVersion}-other.zip\n" +
@@ -119,16 +133,25 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         return new(process.ExitCode, await output, await error);
     }
 
-    public Process Begin(string way)
+    /// <param name="stopBefore">The line of <c>install.ps1</c> before which its process is ended. Its exit code is -1 then.</param>
+    public Process Begin(string way, int? stopBefore = null)
     {
         Sent = new();
-        var script = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "install.ps1" : "install.sh");
+        var run = $"Get-Content -Raw -Encoding UTF8 '{Script}' | Invoke-Expression";
+        if (stopBefore is not null)
+        {
+            // Only a file has lines, and Windows PowerShell reads one without a mark in another encoding.
+            var file = Path.ChangeExtension(_certificate, ".ps1");
+            File.WriteAllText(file, File.ReadAllText(Script), new UTF8Encoding(true));
+            run = $"Set-PSBreakpoint -Script '{file}' -Line {stopBefore} " +
+                $"-Action {{ [Diagnostics.Process]::GetCurrentProcess().Kill() }} | Out-Null; & '{file}'";
+        }
         var proxy = $"http://{_proxy.LocalEndpoint}";
         var start = way switch
         {
-            "install.sh" => new ProcessStartInfo("sh", ["-c", "cat \"$0\" | sh", script]),
+            "install.sh" => new ProcessStartInfo("sh", ["-c", "cat \"$0\" | sh", Script]),
             "korat upgrade" => new ProcessStartInfo(_program, ["upgrade", "--yes"]),
-            _ => new ProcessStartInfo(way, ["-NoProfile", "-Command", $"""
+            _ => new ProcessStartInfo(way, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", $"""
                 $ProgressPreference = 'SilentlyContinue'
                 {(way == "powershell.exe"
                     ? $"[Net.WebRequest]::DefaultWebProxy = New-Object Net.WebProxy '{proxy}'; " +
@@ -136,7 +159,7 @@ internal sealed class MadeUpRelease : IAsyncDisposable
                       "Add-Type 'public class Trust { public static void All() { " +
                       "System.Net.ServicePointManager.ServerCertificateValidationCallback = (a, b, c, d) => true; } }'; [Trust]::All()"
                     : "$PSDefaultParameterValues['*:SkipCertificateCheck'] = $true")}
-                Get-Content -Raw -Encoding UTF8 '{script}' | Invoke-Expression
+                {run}
                 """]),
         };
         (start.RedirectStandardOutput, start.RedirectStandardError) = (true, true);
@@ -161,6 +184,7 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         try { await _github.StopAsync(now.Token); } catch (OperationCanceledException) { }
         await _github.DisposeAsync();
         File.Delete(_certificate);
+        File.Delete(Path.ChangeExtension(_certificate, ".ps1"));
     }
 
     private static byte[] Pack()

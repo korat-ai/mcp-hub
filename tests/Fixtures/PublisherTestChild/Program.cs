@@ -31,7 +31,7 @@ if (args is ["print-arguments", .. var arguments])
     return 0;
 }
 
-if (args is not (["eof", _] or ["ignore-stdin"]))
+if (args is not (["eof", _] or ["ignore-stdin"] or ["echo"]))
     return 2;
 
 // A watchdog bounds the lifetime even if the test runner dies before closing stdin.
@@ -43,6 +43,15 @@ if (args[0] == "ignore-stdin")
 {
     await watchdog;
     return 24;
+}
+
+if (args[0] == "echo")
+{
+    var echo = Task.Run(() =>
+    {
+        while (Console.ReadLine() is { } line) Console.WriteLine($"heard {line}");
+    });
+    return await Task.WhenAny(echo, watchdog) == echo ? 0 : 24;
 }
 
 var drain = Task.Run(() =>

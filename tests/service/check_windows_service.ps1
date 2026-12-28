@@ -21,6 +21,7 @@ $place = Join-Path $env:SystemDrive 'korat check' # every user can read it, unli
 $scenarios = @(
   'It_runs_from_the_installation_to_the_removal'
   'Its_update_ends_no_session_and_names_the_reinstallation'
+  'Its_update_names_the_reinstallation_when_it_does_not_run'
   'It_stays_until_somebody_signs_in'
   'One_of_its_MCP_servers_cannot_remove_it(command: "install")'
   'One_of_its_MCP_servers_cannot_remove_it(command: "reinstall")'
