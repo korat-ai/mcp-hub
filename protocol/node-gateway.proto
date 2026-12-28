@@ -35,6 +35,7 @@ message NodeToGatewayMessage {
     MemberOutput member_output = 20;
     // Sent only when requested in the first allowed decision on this stream.
     MemberPublisherStopped member_publisher_stopped = 21;
+    RenewSignIn renew_sign_in = 22;
   }
 
   // Номера 9, 10, 11, 16, 17 занимала агент-платформа (publish/unpublish/sync inference
@@ -66,6 +67,7 @@ message GatewayToNodeMessage {
     MemberDispatchOffer member_dispatch_offer = 18;
     MemberDispatchDecision member_dispatch_decision = 19;
     MemberLeaseDecision member_lease_decision = 20;
+    SignInRenewed sign_in_renewed = 21;
   }
 
   // Номера 10, 11, 12 занимала агент-платформа (publish_inference_point_ack,
@@ -173,6 +175,26 @@ message GatewayHello {
   // Set for an app that signed in with its own OAuth token: the identity that the hub derived for
   // it. The app never sends one. It needs the value for the key exchange transcript (CRYPTO.md §2.3).
   string consumer_id = 6;
+  // The hub takes RenewSignIn on this stream. False from an older hub, and for a stream that was not
+  // opened with a token of the sign-in provider.
+  bool accepts_sign_in_renewal = 7;
+}
+
+// A new token of the sign-in provider for a stream that is already open, sent before the old one
+// expires, because the hub then ends the stream. The hub checks it like the one that opened the
+// stream. It has to belong to the same person: a token of somebody else ends the stream. Never log
+// this message.
+message RenewSignIn {
+  string access_token = 1;
+  // Comes back with the answer, so that a late one does not count for the next token.
+  string request_id = 2;
+}
+
+// Not accepted means that the hub could not verify the token. Nothing changes, and the runtime may
+// try again.
+message SignInRenewed {
+  bool accepted = 1;
+  string request_id = 2;
 }
 
 message Heartbeat {

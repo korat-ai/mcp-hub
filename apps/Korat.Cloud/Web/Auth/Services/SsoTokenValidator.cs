@@ -17,7 +17,10 @@ namespace Korat.Cloud.Web.Auth.Services;
 /// consumer identity is derived from. Absent for browser sign-ins that do not go through the
 /// device flow.
 /// </param>
-public sealed record SsoPrincipal(string Subject, string? Email, string? DeviceId, IReadOnlyList<string> Scopes);
+/// <param name="AcceptedUntil">From then on the validator turns the token down: its expiry and the
+/// allowance for clocks that differ.</param>
+public sealed record SsoPrincipal(
+    string Subject, string? Email, string? DeviceId, IReadOnlyList<string> Scopes, DateTimeOffset AcceptedUntil);
 
 public interface ISsoTokenValidator
 {
@@ -43,6 +46,9 @@ public interface ISsoTokenValidator
 /// </summary>
 public sealed class SsoTokenValidator : ISsoTokenValidator
 {
+    /// <summary>The clock of the provider may differ from ours. This is no time to go on without a sign-in.</summary>
+    private static readonly TimeSpan ClockSkew = TimeSpan.FromSeconds(30);
+
     private readonly ConfigurationManager<OpenIdConnectConfiguration>? _configuration;
     private readonly string? _issuer;
     private readonly HashSet<string> _allowedClients = new(StringComparer.Ordinal);
@@ -113,7 +119,7 @@ public sealed class SsoTokenValidator : ISsoTokenValidator
         // of that decision, and the two would drift.
         ValidateAudience = false,
         ValidateLifetime = true,
-        ClockSkew = TimeSpan.FromSeconds(30),
+        ClockSkew = ClockSkew,
     };
 
     public async Task<SsoPrincipal?> ValidateAsync(string token, CancellationToken ct)
@@ -189,6 +195,8 @@ public sealed class SsoTokenValidator : ISsoTokenValidator
             Subject: subject,
             Email: claims.FindFirst("email")?.Value,
             DeviceId: claims.FindFirst("oi_au_id")?.Value,
-            Scopes: scopes);
+            Scopes: scopes,
+            // The handler accepts no token without an expiry.
+            AcceptedUntil: new DateTimeOffset(result.SecurityToken.ValidTo, TimeSpan.Zero) + ClockSkew);
     }
 }

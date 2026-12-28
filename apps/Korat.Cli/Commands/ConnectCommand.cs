@@ -453,7 +453,8 @@ public static class ConnectCommand
         // SP4: require CliCredentials (Bearer) — the legacy owner-token path is retired
         // from the CLI. Run `korat login` to obtain credentials before connecting.
         var credStore = new CredentialStore();
-        var cliCreds = await credStore.LoadAsync();
+        // The hub ends the stream when the token expires, and an approval takes a while.
+        var cliCreds = await credStore.LoadAsync(GetApprovalTimeout());
 
         if (cliCreds is null)
         {

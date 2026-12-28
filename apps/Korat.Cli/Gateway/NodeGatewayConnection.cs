@@ -52,8 +52,9 @@ internal sealed record GatewayTimeouts(TimeSpan Hello, TimeSpan Heartbeat, TimeS
 /// Long-lived gRPC stream to the cloud gateway with multiplexed read demux.
 ///
 /// Owns a single background reader task that pulls messages off the response stream
-/// and routes them to one of two channels:
+/// and routes them to one of three channels:
 ///   - HeartbeatAcks → consumed by the heartbeat liveness check.
+///   - SignInRenewed → consumed by <see cref="RenewSignInAsync"/>.
 ///   - Everything else (Frame, SessionOpened, AccessPending/Denied, …) → exposed
 ///     via <see cref="IncomingMessages"/> for the consumer (UpCommand / ConnectCommand).
 ///
@@ -73,6 +74,8 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
     private const int MaxMessageBytes = (int)Korat.Domain.Entities.PayloadLimitPolicy.DefaultPerMessageBytes + 64 * 1024;
 
     private readonly Channel<GatewayToNodeMessage> _heartbeatAcks =
+        Channel.CreateUnbounded<GatewayToNodeMessage>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Channel<GatewayToNodeMessage> _renewals =
         Channel.CreateUnbounded<GatewayToNodeMessage>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Channel<GatewayToNodeMessage> _incoming =
         Channel.CreateUnbounded<GatewayToNodeMessage>(new UnboundedChannelOptions { SingleReader = true });
@@ -263,31 +266,64 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
     /// <see cref="GatewayDisconnectedException"/> when the stream dies first, or when no ack
     /// arrives within <see cref="GatewayTimeouts.Heartbeat"/>.
     /// </summary>
-    public async Task SendHeartbeatAsync(CancellationToken cancellationToken = default)
+    public Task SendHeartbeatAsync(CancellationToken cancellationToken = default) =>
+        AskAsync(new NodeToGatewayMessage
+        {
+            Heartbeat = new Heartbeat
+            {
+                NodeId = _identity.NodeId,
+                SentAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            }
+        }, _heartbeatAcks, "heartbeat", cancellationToken);
+
+    /// <summary>
+    /// Hands the gateway a new token of the sign-in provider for this stream. False when the gateway
+    /// could not verify it. Fails like <see cref="SendHeartbeatAsync"/>. When only the answer is
+    /// missing, <see cref="Disconnected"/> is not cancelled, and the caller may ask again.
+    /// </summary>
+    public async Task<bool> RenewSignInAsync(string accessToken, CancellationToken cancellationToken = default)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var answer = await AskAsync(
+            new NodeToGatewayMessage { RenewSignIn = new RenewSignIn { AccessToken = accessToken, RequestId = id } },
+            _renewals, "sign-in renewal", cancellationToken, message => message.SignInRenewed.RequestId == id,
+            RenewalLimit);
+        return answer.SignInRenewed.Accepted;
+    }
+
+    /// <summary>
+    /// The hub answers within 10 seconds. Asking again costs little, and waiting longer would leave too
+    /// little time for it before the sign-in expires.
+    /// </summary>
+    private static readonly TimeSpan RenewalLimit = TimeSpan.FromSeconds(20);
+
+    /// <param name="answersThis">Skips what came too late for an earlier question.</param>
+    /// <param name="limit">When it is shorter than the usual one.</param>
+    private async Task<GatewayToNodeMessage> AskAsync(NodeToGatewayMessage question,
+        Channel<GatewayToNodeMessage> answers, string name, CancellationToken cancellationToken,
+        Func<GatewayToNodeMessage, bool>? answersThis = null, TimeSpan? limit = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(_timeouts.Heartbeat);
+        var wait = limit < _timeouts.Heartbeat ? limit.Value : _timeouts.Heartbeat;
+        deadline.CancelAfter(wait);
         try
         {
-            await WriteAsync(new NodeToGatewayMessage
+            await WriteAsync(question, deadline.Token);
+            while (true)
             {
-                Heartbeat = new Heartbeat
-                {
-                    NodeId = _identity.NodeId,
-                    SentAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-                }
-            }, deadline.Token);
-            await _heartbeatAcks.Reader.ReadAsync(deadline.Token);
+                var answer = await answers.Reader.ReadAsync(deadline.Token);
+                if (answersThis?.Invoke(answer) ?? true) return answer;
+            }
         }
         catch (ChannelClosedException ex)
         {
-            throw new GatewayDisconnectedException("Gateway closed the stream during heartbeat.", ex);
+            throw new GatewayDisconnectedException($"Gateway closed the stream during {name}.", ex);
         }
         catch (Exception ex) when (ex is OperationCanceledException or RpcException &&
             deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new GatewayDisconnectedException(
-                $"The gateway did not answer a heartbeat within {_timeouts.Heartbeat.TotalSeconds:F0}s.", ex);
+                $"The gateway did not answer a {name} within {wait.TotalSeconds:F0}s.", ex);
         }
     }
 
@@ -565,14 +601,13 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
             while (await _call.ResponseStream.MoveNext(_readLoopCts.Token))
             {
                 var msg = _call.ResponseStream.Current;
-                if (msg.PayloadCase == GatewayToNodeMessage.PayloadOneofCase.HeartbeatAck)
+                var channel = msg.PayloadCase switch
                 {
-                    await _heartbeatAcks.Writer.WriteAsync(msg, _readLoopCts.Token);
-                }
-                else
-                {
-                    await _incoming.Writer.WriteAsync(msg, _readLoopCts.Token);
-                }
+                    GatewayToNodeMessage.PayloadOneofCase.HeartbeatAck => _heartbeatAcks,
+                    GatewayToNodeMessage.PayloadOneofCase.SignInRenewed => _renewals,
+                    _ => _incoming,
+                };
+                await channel.Writer.WriteAsync(msg, _readLoopCts.Token);
             }
         }
         catch (OperationCanceledException)
@@ -586,12 +621,14 @@ internal sealed class NodeGatewayConnection : IAsyncDisposable, Korat.Cli.Mcp.Ag
             CredentialRejected = ex is RpcException { StatusCode: StatusCode.Unauthenticated };
             _readLoopCts.Cancel();
             _heartbeatAcks.Writer.TryComplete(ex);
+            _renewals.Writer.TryComplete(ex);
             _incoming.Writer.TryComplete(ex);
             return;
         }
 
         _readLoopCts.Cancel();
         _heartbeatAcks.Writer.TryComplete();
+        _renewals.Writer.TryComplete();
         _incoming.Writer.TryComplete();
     }
 

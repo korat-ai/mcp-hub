@@ -472,6 +472,36 @@ def with_current_hub(stage: Stage, older: Path, current: Path, report: Report) -
         expect_call(another_app.call_encrypted("diary"))
     report.check(WORKS, "an app that requires encryption calls the tool", encrypted_call)
 
+    def renewed() -> None:
+        renewing = Computer("renewing-publisher", current, stage)
+        stage.provider.cli_token_seconds = 30
+        renewing.sign_in()
+        renewing.add("recipes")
+        program = renewing.publish("recipes")
+        # The first check comes with the connection, the next ones every 30 seconds.
+        before = stage.provider.renewals
+        wait_for("a renewal while the publisher is connected", lambda: stage.provider.renewals > before or None)
+        stage.provider.cli_token_seconds = 3600
+        expect_call(use_without_encryption(stage.owner, "recipes"))
+        expect("Could not renew" not in program.text, f"The hub did not take the new sign-in:\n{program.text}")
+        expect(program.text.count(" online -> ") == 1, f"The publisher connected again:\n{program.text}")
+    report.check(WORKS, "a publisher renews its sign-in and stays connected", renewed)
+
+    def ended() -> None:
+        late = Computer("late-publisher", current, stage)
+        stage.provider.cli_token_seconds = stage.provider.cli_token_expires = 5
+        late.sign_in()
+        late.add("letters")
+        program = late.publish("letters")
+        stage.provider.is_down = True
+        # The hub allows 30 seconds for clocks that differ.
+        wait_for("the hub to end the connection", lambda: "Disconnected" in program.text or None, 60)
+        wait_for("another attempt", lambda: "The gateway refused this runtime" in program.text or None)
+        stage.provider.cli_token_seconds = stage.provider.cli_token_expires = 3600
+        stage.provider.is_down = False
+        wait_for("a new connection", lambda: program.text.count(" online -> ") == 2 or None, 60)
+    report.check(WORKS, "a publisher whose sign-in expired is disconnected, and returns with a new one", ended)
+
     def expired() -> None:
         # The hub turns down this token with the words of an older hub. They must not stop the app.
         another_app.app_token = "expired"
@@ -488,11 +518,15 @@ def with_older_hub(stage: Stage, current: Path, report: Report) -> None:
     running: list[Program] = []
 
     def ordinary() -> None:
+        # The older hub cannot take a new sign-in over an open connection. That must not disturb it.
+        stage.provider.cli_token_seconds = 30
         publisher.sign_in()
         publisher.add("notes")
         publisher.add("diary", "--encrypted-only")
         running.append(publisher.publish("notes", "diary"))
+        stage.provider.cli_token_seconds = 3600
         expect_call(use_without_encryption(stage.owner, "notes"))
+        expect("Could not renew" not in running[0].text, running[0].text)
     report.check(WORKS, "sign in, publish a server, approve it and call its tool", ordinary)
 
     def encrypted() -> None:

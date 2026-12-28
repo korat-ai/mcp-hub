@@ -329,10 +329,11 @@ public static class ServiceCommand
             {
                 break;
             }
-            catch (GatewayRefusedException ex) when (credentialRejected)
+            catch (GatewayRefusedException ex) when (credentialRejected && !CredentialStore.IsExpiring(cliCreds))
             {
                 // The hub ended the last stream because of its credential and turned down the one
-                // on disk now, renewed or not. Only a person can fix that.
+                // on disk now. Only a person can fix that. An expired one is different: the provider
+                // may have failed to renew it just now, so the runtime tries again below.
                 Console.Error.WriteLine(
                     $"[service] The hub at {identity.CloudUrl} no longer accepts this sign-in: {ex.Reason}. " +
                     "Run `korat login` to sign in again.");
@@ -516,6 +517,9 @@ public static class ServiceCommand
                                 latest => SignedInElsewhereAsync(credStore, identity, latest, iterCts.Token), iterCts.Token));
 
                         var heartbeatTask = Task.Run(() => HeartbeatLoopAsync(connection, iterCts.Token));
+                        var signedInWith = cliCreds;
+                        var renewalTask = Task.Run(() => SignInRenewal.RunAsync(connection, credStore, signedInWith,
+                            message => Console.Error.WriteLine($"[service] {message}"), iterCts.Token));
 
                         try
                         {
@@ -529,6 +533,7 @@ public static class ServiceCommand
                             reconcileChannel.Writer.TryComplete();
                             try { await frameTask; } catch { /* swallow on shutdown */ }
                             try { await heartbeatTask; } catch { /* swallow on shutdown */ }
+                            try { await renewalTask; } catch { /* swallow on shutdown */ }
                         }
 
                         // If cancelled cleanly, exit the outer loop.

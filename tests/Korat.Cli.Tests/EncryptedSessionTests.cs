@@ -48,13 +48,12 @@ public sealed class EncryptedSessionTests : IAsyncLifetime
     [Fact]
     public async Task The_hub_sees_neither_arguments_nor_results()
     {
-        _publisher.Server = _ => ["the result is ", "a second secret"];
+        // The input arrives in several pieces, and only the last one gets an answer.
+        _publisher.Server = piece => piece == "." ? ["the result is ", "a second secret"] : [];
         await using var session = await OpenAsync();
         // Larger than one message of the relay.
         var input = "my first secret " + new string('x', 5 * 1024 * 1024);
-        _publisher.Server = _ => [];
         await session.SendAsync(Encoding.UTF8.GetBytes(input), default);
-        _publisher.Server = _ => ["the result is ", "a second secret"];
         await session.SendAsync("."u8.ToArray(), default);
 
         Assert.Equal("the result is a second secret", await ReadAsync(session) + await ReadAsync(session));

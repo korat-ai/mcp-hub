@@ -223,7 +223,8 @@ dotnet test tests/Korat.Persistence.Tests        # starts Docker Postgres via Te
 
 People update the hub and the CLI at different times. [`tests/versions`](../../tests/versions/check_versions.py)
 runs an older CLI with the current hub and the current CLI with an older hub, as real programs with
-PostgreSQL in Docker. The [workflow](../../.github/workflows/test-versions.yml) pins the older version:
+PostgreSQL in Docker. It also checks that a current publisher renews its sign-in without reconnecting,
+and that the hub ends a connection whose sign-in has expired. It needs Python 3.12 or newer. The [workflow](../../.github/workflows/test-versions.yml) pins the older version:
 
 | CLI | Hub | Works | Refused |
 |---|---|---|---|
