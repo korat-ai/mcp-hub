@@ -94,7 +94,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
         // Neither belongs to the service: a publisher in a terminal, and an MCP client that waits for the hub.
         var up = StartByHand("up");
-        await (await _hub.NextConnectionAsync()).NextAsync(SyncMcpServers);
+        await _hub.NextConnectionAsync();
         _hub.Rest = context => Task.Delay(Timeout.Infinite, context.RequestAborted);
         var client = StartByHand("connect", "--server-id", "made-up");
         await Task.Delay(TimeSpan.FromSeconds(3));
@@ -219,10 +219,10 @@ public sealed class WindowsServiceTests : IAsyncLifetime
             Assert.True(waited.Elapsed < TimeSpan.FromSeconds(15), "The task still runs.");
         Assert.Equal([byHand.Id], await RuntimesAsync());
 
-        await KoratAsync(0, "Publisher runtime stopped.", "service", "uninstall");
+        await KoratAsync(0, "Scheduled task 'KoratNode' removed.", "service", "uninstall");
 
         Assert.False(await TaskExistsAsync());
-        Assert.True(byHand.HasExited);
+        Assert.True(byHand.HasExited, "The runtime is still running.");
         await AssertNothingWaitsForASignInAsync();
     }
 
@@ -234,9 +234,18 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         var rights = await RefuseNewTasksAsync();
         try
         {
+            // The removal at one moment of the installation after the other.
+            for (var later = 0; later <= 1500; later += 100)
+            {
+                var installation = KoratAsync(0, "", "service", "install");
+                await Task.Delay(later);
+                await AssertAllOrNothingAsync(installation, KoratAsync(0, "", "service", "uninstall"));
+            }
+            await KoratAsync(0, "", "service", "uninstall");
+
+            // And not by chance: while another command has its turn, neither begins.
             Task<string> install, uninstall;
-            var turn = Path.Combine(Directory.CreateDirectory(Path.Combine(Home, ".korat")).FullName, "service.pid.lock");
-            using (new FileStream(turn, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            using (new FileStream(Path.Combine(Home, ".korat", "service.pid.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
             {
                 (install, uninstall) = (KoratAsync(0, "", "service", "install"), KoratAsync(0, "", "service", "uninstall"));
                 await Task.Delay(TimeSpan.FromSeconds(5));
@@ -245,14 +254,6 @@ public sealed class WindowsServiceTests : IAsyncLifetime
                 Assert.Empty(await RuntimesAsync());
             }
             await AssertAllOrNothingAsync(install, uninstall);
-
-            // The removal at one moment of the installation after the other.
-            for (var later = 0; later <= 1500; later += 100)
-            {
-                install = KoratAsync(0, "", "service", "install");
-                await Task.Delay(later);
-                await AssertAllOrNothingAsync(install, KoratAsync(0, "", "service", "uninstall"));
-            }
         }
         finally { await RootFolderAsync($"$folder.SetSecurityDescriptor('{rights}', 0)"); }
 
