@@ -25,6 +25,8 @@ $scenarios = @(
   'One_of_its_MCP_servers_cannot_remove_it(command: "uninstall")'
   'Without_the_right_to_create_a_task_it_starts_from_the_registry'
   'An_ordinary_user_can_install_it_and_is_told_when_an_administrator_did'
+  'Its_status_does_not_depend_on_the_language_of_Windows'
+  'Its_task_is_switched_off_before_its_runtime_is_ended'
 )
 if ((Get-LocalUser $user -ErrorAction SilentlyContinue) -or (Test-Path $place)) {
   Write-Error "This machine already has $user or $place. Nothing was changed."

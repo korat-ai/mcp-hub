@@ -206,6 +206,64 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         Assert.DoesNotContain("false", (await StoredTaskAsync()).Descendants(Definition + "Enabled").Select(e => e.Value));
     }
 
+    /// <summary>
+    /// Recorded output, not a Russian Windows: the words come from Microsoft's language pack
+    /// (ru-RU\schtasks.exe.mui), and a script says them in place of schtasks.
+    /// </summary>
+    [SkippableFact]
+    public async Task Its_status_does_not_depend_on_the_language_of_Windows()
+    {
+        SkipWithoutThrowAwayMachine();
+        await WithStandInAsync(async (scheduler, says) =>
+        {
+            var record = new ServiceProcessFile(Path.Combine(Path.GetDirectoryName(scheduler)!, "service.pid"));
+            var service = new ScheduledTaskController(scheduler, record);
+
+            await says("Папка: \\\r\nИмя задачи:    \\KoratNode\r\nСостояние:     Выполняется\r\n", 0);
+            using var runtime = Process.GetCurrentProcess();
+            record.Write(runtime);
+            Assert.True(await service.GetStatusAsync() is { IsInstalled: true, IsRunning: true });
+
+            await says("Папка: \\\r\nИмя задачи:    \\KoratNode\r\nСостояние:     Готово\r\n", 0);
+            File.Delete(Path.Combine(Path.GetDirectoryName(scheduler)!, "service.pid"));
+            Assert.True(await service.GetStatusAsync() is { IsInstalled: true, IsRunning: false });
+
+            await says("ОШИБКА: указанное имя задачи \"KoratNode\" не существует в системе.\r\n", 1);
+            Assert.True(await service.GetStatusAsync() is { IsInstalled: false, IsRunning: false });
+        });
+    }
+
+    /// <summary>In any other order the task could start one more runtime, which nothing would stop.</summary>
+    [SkippableFact]
+    public async Task Its_task_is_switched_off_before_its_runtime_is_ended()
+    {
+        SkipWithoutThrowAwayMachine();
+        await WithStandInAsync(async (scheduler, says) =>
+        {
+            await says("", 0);
+            var directory = Path.GetDirectoryName(scheduler)!;
+            await new ScheduledTaskController(scheduler, new ServiceProcessFile(Path.Combine(directory, "service.pid"))).UninstallAsync();
+            Assert.Equal(["/Query", "/Change", "/End", "/Delete"], await File.ReadAllLinesAsync(Path.Combine(directory, "commands")));
+        });
+    }
+
+    /// <summary>A script in place of schtasks, which notes each command and gives the answer it was told.</summary>
+    private static async Task WithStandInAsync(Func<string, Func<string, int, Task>, Task> check)
+    {
+        var directory = Directory.CreateTempSubdirectory("korat-scheduler-");
+        try
+        {
+            var script = Path.Combine(directory.FullName, "schtasks.cmd");
+            await check(script, async (text, exitCode) =>
+            {
+                await File.WriteAllTextAsync(Path.Combine(directory.FullName, "answer"), text);
+                await File.WriteAllTextAsync(script,
+                    $"@>>\"%~dp0commands\" echo(%~1\r\n@type \"%~dp0answer\"\r\n@exit /b {exitCode}\r\n");
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private static readonly XNamespace Definition = "http://schemas.microsoft.com/windows/2004/02/mit/task";
     private static string OrdinaryUser => Environment.GetEnvironmentVariable("KORAT_TEST_ORDINARY_USER")!;
 
