@@ -62,18 +62,12 @@ internal sealed class McpServerProcess : IMcpServerProcess
             // per-user tool directories so npx/uvx/node resolve correctly even when
             // korat service run was started by a Scheduled Task whose PATH may not include
             // all per-user tool locations.
-            var currentPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
             var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            var extraDirs = new[]
-            {
+            var augmented = WindowsCommand.ExtendPath(Environment.GetEnvironmentVariable("PATH") ?? string.Empty,
+            [
                 Path.Combine(appData, "npm"),           // npm global bin on Windows
                 Path.Combine(home, ".local", "bin"),    // uv / uvx install location
-            };
-
-            var pathParts = currentPath.Split(';', StringSplitOptions.RemoveEmptyEntries)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            var augmented = string.Join(';', extraDirs.Where(d => !pathParts.Contains(d)).Concat(pathParts));
+            ]);
 
             // Like cmd.exe, which looks in the working directory first.
             var start = WindowsCommand.Create(launchCommand, launchArguments ?? string.Empty,

@@ -89,6 +89,45 @@ public sealed class WindowsCommandTests : IDisposable
     }
 
     [Fact]
+    public void An_entry_in_PATH_that_is_empty_or_relative_does_not_mean_the_directory_of_korat()
+    {
+        var program = Add(_first.CreateSubdirectory("tools"), $"{Guid.NewGuid():N}.exe");
+        var name = Path.GetFileName(program);
+        var unrelated = Path.Combine(Environment.CurrentDirectory, name);
+        File.WriteAllText(unrelated, "");
+        try
+        {
+            Assert.Equal(name, WindowsCommand.Create(name, "", _first.FullName, ";;", Extensions).FileName);
+            Assert.Equal(program, WindowsCommand.Create(name, "", _first.FullName, ";tools;", Extensions).FileName);
+        }
+        finally { File.Delete(unrelated); }
+    }
+
+    [Fact]
+    public void Extending_PATH_keeps_every_directory_that_was_in_it()
+    {
+        // Both quoted directories have the same text after the ";".
+        var first = Add(_second.CreateSubdirectory("Apps;tools"), "one.exe");
+        var second = Add(_second.CreateSubdirectory("Store;tools"), "two.exe");
+        var last = Add(_second.CreateSubdirectory("Other"), "three.exe");
+        var added = Add(_second.CreateSubdirectory("a;b"), "four.exe");
+        var path = WindowsCommand.ExtendPath(
+            $"\"{Path.GetDirectoryName(first)}\";\"{Path.GetDirectoryName(second)}\";{Path.GetDirectoryName(last)}",
+            [Path.GetDirectoryName(added)!]);
+
+        foreach (var program in new[] { first, second, last, added })
+            Assert.Equal(program, WindowsCommand.Create(
+                Path.GetFileName(program), "", _first.FullName, path, Extensions).FileName);
+    }
+
+    [Theory]
+    [InlineData(@"C:\one;D:\npm", @"C:\bin;C:\one;D:\npm")]
+    [InlineData(@"C:\one;""d:\NPM"";C:\one;", @"C:\bin;C:\one;""d:\NPM"";C:\one;")]
+    [InlineData(@"C:\bin;C:\one", @"D:\npm;C:\bin;C:\one")]
+    public void Extending_PATH_adds_only_what_is_missing(string path, string expected) =>
+        Assert.Equal(expected, WindowsCommand.ExtendPath(path, [@"C:\bin", @"D:\npm"]));
+
+    [Fact]
     public void A_percent_sign_in_the_path_of_a_script_stays() =>
         Assert.Equal("/d /e:on /v:off /c \"\"C:\\%%cd:~,%PATH%%cd:~,%\\s.cmd\"\"",
             WindowsCommand.ForScript(@"C:\%PATH%\s.cmd", []));
