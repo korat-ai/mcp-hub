@@ -77,13 +77,14 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         // A crash: it comes back by itself, and the MCP server of the dead process does not stay behind.
         first = (first.Service, await StartServerAsync("b"));
         first.Service.Kill();
-        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
-        var second = await ServeAsync();
         await AssertGoneAsync(first);
+        var second = await ServeAsync();
+        Assert.Equal([second.Service.Id], await RuntimesAsync());
 
         await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
-        var third = await ServeAsync();
         await AssertGoneAsync(second);
+        var third = await ServeAsync();
+        Assert.Equal([third.Service.Id], await RuntimesAsync());
 
         await KoratAsync(0, "Scheduled task 'KoratNode' removed.", "service", "uninstall");
         await AssertGoneAsync(third);
@@ -109,6 +110,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     }
 
     [SkippableTheory]
+    [InlineData("install")]
     [InlineData("reinstall")]
     [InlineData("uninstall")]
     public async Task One_of_its_MCP_servers_cannot_remove_it(string command)
@@ -163,6 +165,32 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         Assert.Null(ScheduledTaskController.ReadRunKeyValue());
         var third = await ServeAsync();
         Assert.Equal([third.Service.Id], await RuntimesAsync());
+    }
+
+    /// <summary>Nobody is signed in, so every runtime waits and none ends by itself.</summary>
+    [SkippableFact]
+    public async Task Installed_twice_from_the_registry_it_runs_once_until_it_is_removed()
+    {
+        SkipWithoutThrowAwayMachine();
+        var rights = await RefuseNewTasksAsync();
+        try
+        {
+            await KoratAsync(0, "Publisher runtime started for this session.", "service", "install");
+            var first = Assert.Single(await RuntimesAsync());
+            await KoratAsync(0, "Publisher runtime started for this session.", "service", "install");
+            Assert.NotEqual(first, Assert.Single(await RuntimesAsync()));
+
+            // Nothing waits between the two: the runtime has to be on record when its installation ends.
+            await KoratAsync(0, "Publisher runtime started for this session.", "service", "install");
+            await KoratAsync(0, "Publisher runtime stopped.", "service", "uninstall");
+        }
+        finally { await RootFolderAsync($"$folder.SetSecurityDescriptor('{rights}', 0)"); }
+
+        Assert.Empty(await RuntimesAsync());
+        await SignInAsync();
+        await Task.Delay(TimeSpan.FromSeconds(15)); // a runtime that waits looks for a sign-in every 5 seconds
+        Assert.Empty(_hub.Authorizations);
+        Assert.Empty(await RuntimesAsync());
     }
 
     /// <summary>As on a computer where an administrator does not allow it. Returns the earlier rights.</summary>
@@ -221,15 +249,59 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
             await says("Папка: \\\r\nИмя задачи:    \\KoratNode\r\nСостояние:     Выполняется\r\n", 0);
             using var runtime = Process.GetCurrentProcess();
-            record.Write(runtime);
+            record.TakeOver(runtime);
             Assert.True(await service.GetStatusAsync() is { IsInstalled: true, IsRunning: true });
 
             await says("Папка: \\\r\nИмя задачи:    \\KoratNode\r\nСостояние:     Готово\r\n", 0);
             File.Delete(Path.Combine(Path.GetDirectoryName(scheduler)!, "service.pid"));
             Assert.True(await service.GetStatusAsync() is { IsInstalled: true, IsRunning: false });
 
-            await says("ОШИБКА: указанное имя задачи \"KoratNode\" не существует в системе.\r\n", 1);
+            await says("ОШИБКА: указанное имя задачи \"KoratNode\" не существует в системе.\r\n", NoSuchFile);
             Assert.True(await service.GetStatusAsync() is { IsInstalled: false, IsRunning: false });
+        });
+    }
+
+    // What `schtasks /Query /HRESULT` answered on windows-2025 when there was no task: to an administrator and
+    // to an ordinary user. The third stands for every other answer. It says that the Task Scheduler does not run.
+    private const int NoSuchFile = unchecked((int)0x80070002);
+    private const int NoSuchPath = unchecked((int)0x80070003);
+    private const int NoAnswer = unchecked((int)0x800706BA);
+
+    /// <summary>Said by a script in place of schtasks: the Task Scheduler of Windows cannot be switched off.</summary>
+    [SkippableTheory]
+    [InlineData(NoSuchFile, true)]
+    [InlineData(NoSuchPath, true)]
+    [InlineData(NoAnswer, true)]
+    [InlineData(NoAnswer, false)]
+    public async Task Its_removal_succeeds_only_when_there_is_no_task(int answer, bool fallback)
+    {
+        SkipWithoutThrowAwayMachine();
+        await WithStandInAsync(async (scheduler, says) =>
+        {
+            await says("", answer);
+            var directory = Path.GetDirectoryName(scheduler)!;
+            var record = new ServiceProcessFile(Path.Combine(directory, "service.pid"));
+            var service = new ScheduledTaskController(scheduler, record);
+            using var runtime = Process.Start(new ProcessStartInfo(Child, "ignore-stdin") { CreateNoWindow = true })!;
+            record.TakeOver(runtime);
+            if (fallback)
+                using (var run = Registry.CurrentUser.CreateSubKey(RunKeyCommand.KeyPath))
+                    run.SetValue(RunKeyCommand.ValueName, "made up");
+
+            if (answer == NoAnswer)
+                Assert.Contains("0x800706BA", (await Assert.ThrowsAsync<InvalidOperationException>(() => service.UninstallAsync())).Message);
+            else
+                await service.UninstallAsync();
+
+            // The registry fallback is removed in any case, and nothing else is touched.
+            Assert.Null(ScheduledTaskController.ReadRunKeyValue());
+            Assert.Equal(fallback, runtime.HasExited);
+            Assert.Equal(["/Query"], await File.ReadAllLinesAsync(Path.Combine(directory, "commands")));
+            if (answer == NoAnswer)
+                await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetStatusAsync());
+            else
+                Assert.False((await service.GetStatusAsync()).IsInstalled);
+            if (!fallback) runtime.Kill();
         });
     }
 

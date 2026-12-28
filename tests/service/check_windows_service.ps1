@@ -21,12 +21,18 @@ $place = Join-Path $env:SystemDrive 'korat check' # every user can read it, unli
 $scenarios = @(
   'It_runs_from_the_installation_to_the_removal'
   'It_stays_until_somebody_signs_in'
+  'One_of_its_MCP_servers_cannot_remove_it(command: "install")'
   'One_of_its_MCP_servers_cannot_remove_it(command: "reinstall")'
   'One_of_its_MCP_servers_cannot_remove_it(command: "uninstall")'
   'Without_the_right_to_create_a_task_it_starts_from_the_registry'
+  'Installed_twice_from_the_registry_it_runs_once_until_it_is_removed'
   'An_ordinary_user_can_install_it_and_is_told_when_an_administrator_did'
   'Its_status_does_not_depend_on_the_language_of_Windows'
   'Its_task_is_switched_off_before_its_runtime_is_ended'
+  'Its_removal_succeeds_only_when_there_is_no_task(answer: -2147024894, fallback: True)'
+  'Its_removal_succeeds_only_when_there_is_no_task(answer: -2147024893, fallback: True)'
+  'Its_removal_succeeds_only_when_there_is_no_task(answer: -2147023174, fallback: True)'
+  'Its_removal_succeeds_only_when_there_is_no_task(answer: -2147023174, fallback: False)'
 )
 if ((Get-LocalUser $user -ErrorAction SilentlyContinue) -or (Test-Path $place)) {
   Write-Error "This machine already has $user or $place. Nothing was changed."

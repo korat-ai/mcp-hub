@@ -258,6 +258,23 @@ public sealed class PublisherLoopTests
         Assert.Equal(asked + 1, hub.Authorizations.Count);
     }
 
+    [SkippableFact]
+    public async Task A_service_that_starts_replaces_the_one_that_runs()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "a service manager keeps it single elsewhere");
+        await using var hub = await FakeHub.StartAsync();
+        await using var home = new KoratHome();
+        await hub.SignInAsync(home);
+        var first = home.Start("service", "run");
+        await (await hub.NextConnectionAsync()).NextAsync(Kind.SyncMcpServers);
+
+        var second = home.Start("service", "run");
+
+        await (await hub.NextConnectionAsync()).NextAsync(Kind.SyncMcpServers);
+        Assert.True(first.Process.HasExited);
+        Assert.False(second.Process.HasExited);
+    }
+
     [Fact]
     public async Task A_new_sign_in_outlives_the_revoked_one()
     {
