@@ -15,15 +15,16 @@ internal sealed record WindowsCommand(string FileName, string Arguments)
 
     /// <param name="command">A path, or a name to look up like <c>cmd.exe</c> does.</param>
     /// <param name="arguments">As in the config, see <see cref="Commands.McpAddCommand.TokenizeArgs"/>.</param>
-    /// <param name="directories">Where to look for a name, in order.</param>
+    /// <param name="workingDirectory">Where to look for a name first.</param>
+    /// <param name="path">The value of <c>PATH</c>.</param>
     /// <param name="extensions">The value of <c>PATHEXT</c>.</param>
     public static WindowsCommand Create(
-        string command, string arguments, IEnumerable<string> directories, string? extensions)
+        string command, string arguments, string workingDirectory, string path, string? extensions)
     {
         var known = (string.IsNullOrWhiteSpace(extensions) ? DefaultExtensions : extensions)
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         // What is not found is left to Windows, which says so.
-        var file = Find(command, directories, known) ?? command;
+        var file = Find(command, [workingDirectory, .. Directories(path)], known) ?? command;
         return HasExtension(file, known) && !HasExtension(file, [".exe", ".com"])
             ? new(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
                 ForScript(file, Commands.McpAddCommand.TokenizeArgs(arguments)))
@@ -35,8 +36,29 @@ internal sealed record WindowsCommand(string FileName, string Arguments)
         // npm puts a shell script without an extension next to npx.cmd. Windows cannot start it.
         string[] names = HasExtension(command, extensions) ? [command] : [.. extensions.Select(e => command + e)];
         return command.AsSpan().ContainsAny('\\', '/', ':')
-            ? names.FirstOrDefault(File.Exists)
+            // In full, because the server starts in another directory.
+            ? names.Where(File.Exists).Select(Path.GetFullPath).FirstOrDefault()
             : directories.SelectMany(_ => names, Path.Combine).FirstOrDefault(File.Exists);
+    }
+
+    /// <summary>Quotes around a directory do not belong to its name. They may protect a ";" in it.</summary>
+    private static IEnumerable<string> Directories(string path)
+    {
+        var directory = new StringBuilder();
+        var quoted = false;
+        foreach (var c in path)
+        {
+            if (c == '"')
+                quoted = !quoted;
+            else if (c != ';' || quoted)
+                directory.Append(c);
+            else
+            {
+                yield return directory.ToString();
+                directory.Clear();
+            }
+        }
+        yield return directory.ToString();
     }
 
     private static bool HasExtension(string file, string[] extensions) =>
@@ -49,15 +71,16 @@ internal sealed record WindowsCommand(string FileName, string Arguments)
     internal static string ForScript(string script, IEnumerable<string> arguments)
     {
         // /d skips the AutoRun commands of this computer: their output would end up in the MCP stream.
-        // /e:on is needed for the trick in AppendArgument, /v:off keeps "!" as it is.
+        // /e:on is needed for the trick in AppendQuoted, /v:off keeps "!" as it is.
         // cmd.exe removes the first and the last quote and runs what is between them.
-        var line = new StringBuilder("/d /e:on /v:off /c \"\"").Append(script).Append('"');
+        var line = new StringBuilder("/d /e:on /v:off /c \"");
+        AppendQuoted(line, script);
         foreach (var argument in arguments)
-            AppendArgument(line.Append(' '), argument);
+            AppendQuoted(line.Append(' '), argument);
         return line.Append('"').ToString();
     }
 
-    private static void AppendArgument(StringBuilder line, string argument)
+    private static void AppendQuoted(StringBuilder line, string argument)
     {
         // cmd.exe ends the command there, whatever the quotes are.
         if (argument.AsSpan().ContainsAny('\r', '\n', '\0'))

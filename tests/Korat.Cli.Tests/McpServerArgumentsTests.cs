@@ -37,7 +37,11 @@ public sealed class McpServerArgumentsTests(McpServerArgumentsTests.Programs pro
         get
         {
             var cases = new TheoryData<string, string>();
-            foreach (var program in new[] { "program by path", "program by name", "script by path", "script by name" })
+            foreach (var program in new[]
+                     {
+                         "program by path", "program by name", "script by path", "script by name",
+                         "script quoted in PATH", "script by path with %", "script by name with %",
+                     })
                 foreach (var line in Lines)
                     cases.Add(program, line);
             return cases;
@@ -68,30 +72,47 @@ public sealed class McpServerArgumentsTests(McpServerArgumentsTests.Programs pro
         private readonly string _child = Path.Combine(
             AppContext.BaseDirectory, OperatingSystem.IsWindows() ? $"{Child}.exe" : Child);
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("korat scripts-");
-        private readonly string _script = $"korat-script-{Guid.NewGuid():N}";
+        private readonly string _script;
+        private readonly string _quoted;
+        private readonly string _percent;
 
         public Programs()
         {
-            File.WriteAllText(ScriptPath, $"""
+            _script = AddScript("plain");
+            _quoted = AddScript("quoted;directory");
+            _percent = AddScript("%OS% 100% & ^ (x)");
+            // What the name of that directory becomes when cmd.exe replaces the variable in it.
+            var wrong = Directory.CreateDirectory(Environment.ExpandEnvironmentVariables(Path.GetDirectoryName(_percent)!));
+            if (OperatingSystem.IsWindows())
+                File.WriteAllText(Path.Combine(wrong.FullName, Path.GetFileName(_percent)), "@echo [\"wrong file\"]\r\n");
+            // Stays for the rest of the run: other tests read PATH at the same time.
+            Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator,
+                Environment.GetEnvironmentVariable("PATH"), AppContext.BaseDirectory, Path.GetDirectoryName(_script),
+                $"\"{Path.GetDirectoryName(_quoted)}\"", Path.GetDirectoryName(_percent)));
+        }
+
+        private string AddScript(string directory)
+        {
+            var script = Path.Combine(_directory.CreateSubdirectory(directory).FullName, $"korat-script-{Guid.NewGuid():N}.cmd");
+            File.WriteAllText(script, $"""
                 @ECHO off
                 SETLOCAL
                 SET "_prog={_child}"
                 endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "{_child}" %*
 
                 """.ReplaceLineEndings("\r\n"));
-            // Stays for the rest of the run: other tests read PATH at the same time.
-            Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator,
-                Environment.GetEnvironmentVariable("PATH"), AppContext.BaseDirectory, _directory.FullName));
+            return script;
         }
-
-        private string ScriptPath => Path.Combine(_directory.FullName, _script + ".cmd");
 
         public string Command(string program) => program switch
         {
             "program by path" => _child,
             "program by name" => Child,
-            "script by path" => ScriptPath,
-            "script by name" => _script,
+            "script by path" => _script,
+            "script by name" => Path.GetFileNameWithoutExtension(_script),
+            "script quoted in PATH" => Path.GetFileNameWithoutExtension(_quoted),
+            "script by path with %" => _percent,
+            "script by name with %" => Path.GetFileNameWithoutExtension(_percent),
             _ => throw new ArgumentOutOfRangeException(nameof(program)),
         };
 

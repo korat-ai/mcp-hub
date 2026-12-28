@@ -73,11 +73,11 @@ internal sealed class McpServerProcess : IMcpServerProcess
             var pathParts = currentPath.Split(';', StringSplitOptions.RemoveEmptyEntries)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-            string[] augmented = [.. extraDirs.Where(d => !pathParts.Contains(d)), .. pathParts];
+            var augmented = string.Join(';', extraDirs.Where(d => !pathParts.Contains(d)).Concat(pathParts));
 
             // Like cmd.exe, which looks in the working directory first.
             var start = WindowsCommand.Create(launchCommand, launchArguments ?? string.Empty,
-                [home, .. augmented], Environment.GetEnvironmentVariable("PATHEXT"));
+                home, augmented, Environment.GetEnvironmentVariable("PATHEXT"));
             psi = new ProcessStartInfo
             {
                 FileName = start.FileName,
@@ -90,7 +90,7 @@ internal sealed class McpServerProcess : IMcpServerProcess
                 WorkingDirectory = home,
             };
 
-            psi.Environment["PATH"] = string.Join(';', augmented);
+            psi.Environment["PATH"] = augmented;
         }
         else
         {

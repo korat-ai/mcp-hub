@@ -41,7 +41,7 @@ public sealed class WindowsCommandTests : IDisposable
     }
 
     [Fact]
-    public void The_first_directory_wins_and_in_it_the_first_extension()
+    public void The_working_directory_wins_and_in_it_the_first_extension()
     {
         Add(_second, "tool.exe");
         Add(_first, "tool.cmd");
@@ -67,6 +67,33 @@ public sealed class WindowsCommandTests : IDisposable
     }
 
     [Fact]
+    public void A_relative_path_becomes_a_full_one_because_the_server_starts_elsewhere()
+    {
+        var script = Add(_first, "server.cmd");
+
+        Assert.Contains($"\"{script}\"",
+            Create(Path.GetRelativePath(Environment.CurrentDirectory, script)).Arguments);
+    }
+
+    [Theory]
+    [InlineData("a;b", "\"{0}\"")]
+    [InlineData("a b", "\"{0}\"")]
+    [InlineData("a b", "{0}")]
+    [InlineData("a b", "\"{0}")]
+    public void A_directory_in_PATH_can_be_quoted(string name, string entry)
+    {
+        var program = Add(_second.CreateSubdirectory(name), "tool.exe");
+        var path = $"{_first.FullName};{string.Format(entry, Path.GetDirectoryName(program))}";
+
+        Assert.Equal(program, WindowsCommand.Create("tool", "", _first.FullName, path, Extensions).FileName);
+    }
+
+    [Fact]
+    public void A_percent_sign_in_the_path_of_a_script_stays() =>
+        Assert.Equal("/d /e:on /v:off /c \"\"C:\\%%cd:~,%PATH%%cd:~,%\\s.cmd\"\"",
+            WindowsCommand.ForScript(@"C:\%PATH%\s.cmd", []));
+
+    [Fact]
     public void What_is_not_found_is_left_to_Windows() =>
         Assert.Equal(new("missing", "a b"), Create("missing", "a b"));
 
@@ -88,7 +115,7 @@ public sealed class WindowsCommandTests : IDisposable
         Assert.Throws<ArgumentException>(() => WindowsCommand.ForScript("s.cmd", ["first", argument]));
 
     private WindowsCommand Create(string command, string arguments = "") =>
-        WindowsCommand.Create(command, arguments, [_first.FullName, _second.FullName], Extensions);
+        WindowsCommand.Create(command, arguments, _first.FullName, $"{_second.FullName};;", Extensions);
 
     private static string Add(DirectoryInfo directory, string name)
     {
