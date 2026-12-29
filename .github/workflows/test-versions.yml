@@ -3,6 +3,7 @@ name: Test mixed versions
 # A person updates the hub and the CLI at different times. This runs an older CLI with the current
 # hub and the current CLI with an older hub, as real programs.
 # The second job ends the current hub and starts it again while the current CLI is connected.
+# Then it cuts the network of the computer with the server.
 
 on:
   pull_request:
@@ -80,5 +81,9 @@ jobs:
           dotnet build apps/Korat.Cloud
           dotnet build apps/Korat.Cli
 
-      - name: Test
+      - name: Test a restart of the hub
         run: python3 tests/versions/check_restart.py .
+
+      - name: Test a silent network
+        if: ${{ !cancelled() }}
+        run: python3 tests/versions/check_network.py .

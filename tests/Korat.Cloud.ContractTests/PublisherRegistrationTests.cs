@@ -1,10 +1,12 @@
 using Korat.Domain;
+using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans;
+using Orleans.Runtime;
 using Orleans.Serialization;
 using Orleans.TestingHost;
 
@@ -36,8 +38,8 @@ public sealed class PublisherRegistrationTests : IAsyncLifetime
         Assert.NotEqual(node.GetGrainId(), otherPublisher.GetGrainId());
         Assert.False(await publisher.IsCurrentAsync(default));
 
-        await publisher.ConnectPublisherAsync(firstConnection, spaceId, "Publisher", firstGateway,
-            null, null, null, null, null);
+        var firstAsOf = (await publisher.ConnectPublisherAsync(firstConnection, spaceId, "Publisher", firstGateway,
+            null, null, null, null, null)).UpdatedAt;
         Assert.True(await publisher.IsCurrentAsync(firstConnection));
         Assert.False(await otherPublisher.IsCurrentAsync(firstConnection));
         Assert.Equal(firstGateway, (await node.GetAsync()).CurrentGatewayId);
@@ -50,23 +52,124 @@ public sealed class PublisherRegistrationTests : IAsyncLifetime
         Assert.Equal(secondGateway, afterTakeover.CurrentGatewayId);
         Assert.Equal(NodeStatus.Online, afterTakeover.Status);
 
-        Assert.False(await publisher.HeartbeatIfCurrentAsync(firstConnection, firstGateway));
-        Assert.False(await publisher.DisconnectIfCurrentAsync(firstConnection));
+        Assert.Null(await publisher.HeartbeatIfCurrentAsync(firstConnection, firstGateway));
+        Assert.False(await publisher.DisconnectIfCurrentAsync(firstConnection, firstAsOf));
         var afterStaleEvents = await node.GetAsync();
         Assert.Equal(secondGateway, afterStaleEvents.CurrentGatewayId);
         Assert.Equal(NodeStatus.Online, afterStaleEvents.Status);
         Assert.Equal(afterTakeover.LastSeenAt, afterStaleEvents.LastSeenAt);
         Assert.True(await publisher.IsCurrentAsync(secondConnection));
-        Assert.True(await publisher.HeartbeatIfCurrentAsync(secondConnection, secondGateway));
+        var secondAsOf = (await publisher.HeartbeatIfCurrentAsync(secondConnection, secondGateway))!.Value;
 
         await node.ConnectAsync(spaceId, "Legacy publisher", legacyGateway);
         Assert.False(await publisher.IsCurrentAsync(secondConnection));
-        Assert.False(await publisher.HeartbeatIfCurrentAsync(secondConnection, secondGateway));
-        Assert.False(await publisher.DisconnectIfCurrentAsync(secondConnection));
+        Assert.Null(await publisher.HeartbeatIfCurrentAsync(secondConnection, secondGateway));
+        Assert.False(await publisher.DisconnectIfCurrentAsync(secondConnection, secondAsOf));
         var afterLegacyReconnect = await node.GetAsync();
         Assert.Equal(legacyGateway, afterLegacyReconnect.CurrentGatewayId);
         Assert.Equal(NodeStatus.Online, afterLegacyReconnect.Status);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALatePublisherDisconnectLeavesTheNewerConnectionOnline(bool grainRestarts)
+    {
+        var nodeId = NodeId.New();
+        var (first, second) = (ConnectionId.New(), ConnectionId.New());
+        var node = _cluster.Client.GetGrain<INodeGrain>(nodeId.Value);
+        var publisher = _cluster.Client.GetGrain<IPublisherRegistrationGrain>(nodeId.Value);
+        var firstAsOf = (await ConnectAsync(publisher, first)).UpdatedAt;
+        firstAsOf = (await publisher.HeartbeatPublisherAsync(first, GatewayId.New(), firstAsOf))!.Value;
+        var secondAsOf = (await ConnectAsync(publisher, second)).UpdatedAt;
+        Assert.True(await publisher.WasReplacedAsync(first, firstAsOf));
+        Assert.False(await publisher.WasReplacedAsync(second, secondAsOf));
+        if (grainRestarts) await RestartGrainsAsync();
+
+        Assert.NotEqual(false, await publisher.WasReplacedAsync(first, firstAsOf));
+        Assert.False(await publisher.DisconnectIfCurrentAsync(first, firstAsOf));
+        Assert.Equal(NodeStatus.Online, (await node.GetAsync()).Status);
+
+        // The newer one is recognised after the restart, also by its heartbeat.
+        Assert.False(await publisher.WasReplacedAsync(second, secondAsOf));
+        secondAsOf = (await publisher.HeartbeatPublisherAsync(second, GatewayId.New(), secondAsOf))!.Value;
+        Assert.True(await publisher.WasReplacedAsync(first, firstAsOf));
+        Assert.True(await publisher.IsCurrentAsync(second));
+        if (grainRestarts) await RestartGrainsAsync();
+        Assert.False(await publisher.DisconnectIfCurrentAsync(first, firstAsOf));
+        Assert.True(await publisher.DisconnectIfCurrentAsync(second, secondAsOf));
+        Assert.Equal(NodeStatus.Offline, (await node.GetAsync()).Status);
+    }
+
+    [Fact]
+    public async Task AHeartbeatOfAReplacedConnectionDoesNotMakeItTheCurrentOne()
+    {
+        var nodeId = NodeId.New();
+        var (first, second) = (ConnectionId.New(), ConnectionId.New());
+        var publisher = _cluster.Client.GetGrain<IPublisherRegistrationGrain>(nodeId.Value);
+        var firstAsOf = (await ConnectAsync(publisher, first)).UpdatedAt;
+        await ConnectAsync(publisher, second);
+
+        Assert.Null(await publisher.HeartbeatPublisherAsync(first, GatewayId.New(), firstAsOf));
+        Assert.True(await publisher.IsCurrentAsync(second));
+
+        await RestartGrainsAsync();
+        Assert.Null(await publisher.HeartbeatPublisherAsync(first, GatewayId.New(), firstAsOf));
+        Assert.False(await publisher.DisconnectIfCurrentAsync(first, firstAsOf));
+    }
+
+    [Fact]
+    public async Task ALateDisconnectDoesNotBringBackANodeThatWasRemoved()
+    {
+        var nodeId = NodeId.New();
+        var connection = ConnectionId.New();
+        var publisher = _cluster.Client.GetGrain<IPublisherRegistrationGrain>(nodeId.Value);
+        var asOf = (await ConnectAsync(publisher, connection)).UpdatedAt;
+        await _cluster.Client.GetGrain<INodeGrain>(nodeId.Value).RemoveAsync();
+
+        await publisher.HeartbeatPublisherAsync(connection, GatewayId.New(), asOf);
+        await publisher.DisconnectIfCurrentAsync(connection, asOf);
+
+        Assert.Null(await Repository.GetNodeAsync(nodeId));
+    }
+
+    private Task RestartGrainsAsync() => _cluster.Client.GetGrain<IManagementGrain>(0).ForceActivationCollection(TimeSpan.Zero);
+
+    /// <summary>The hubs tell by this time which of two connections is the newer one.</summary>
+    [Fact]
+    public async Task EveryPublisherConnectionHasALaterTime_EvenWhenTheClockGoesBack()
+    {
+        var nodeId = NodeId.New();
+        var ahead = DateTimeOffset.UtcNow.AddHours(1); // the last machine's clock
+        await Repository.UpsertNodeAsync(new Node
+        {
+            Id = nodeId, SpaceId = SpaceId.New(), DisplayName = "Publisher", CreatedAt = ahead, UpdatedAt = ahead,
+        });
+        var publisher = _cluster.Client.GetGrain<IPublisherRegistrationGrain>(nodeId.Value);
+
+        var last = ahead;
+        for (var i = 0; i < 20; i++)
+        {
+            var node = await ConnectAsync(publisher, ConnectionId.New());
+            Assert.True(node.UpdatedAt > last, $"{node.UpdatedAt:O} is not after {last:O}.");
+            Assert.True(node.LastSeenAt < ahead); // that is the real time
+            last = node.UpdatedAt;
+        }
+    }
+
+    /// <summary>PostgreSQL drops the rest, and after a restart the grain would not recognise the time.</summary>
+    [Fact]
+    public async Task TheTimeOfAPublisherConnectionHasNoMoreThanMicroseconds()
+    {
+        var publisher = _cluster.Client.GetGrain<IPublisherRegistrationGrain>(NodeId.New().Value);
+        for (var i = 0; i < 20; i++)
+            Assert.Equal(0, (await ConnectAsync(publisher, ConnectionId.New())).UpdatedAt.Ticks % TimeSpan.TicksPerMicrosecond);
+    }
+
+    private IMetadataRepository Repository => _cluster.Silos[0].ServiceProvider.GetRequiredService<IMetadataRepository>();
+
+    private static Task<Node> ConnectAsync(IPublisherRegistrationGrain publisher, ConnectionId connection) =>
+        publisher.ConnectPublisherAsync(connection, SpaceId.New(), "Publisher", GatewayId.New(), null, null, null, null, null);
 
     [Fact]
     public async Task LegacySessionIsVisibleToPublisherOnlyWhileActiveAndCannotClaimFrames()

@@ -132,6 +132,19 @@ initContainers:
         mountPath: /data
 ```
 
+## Several Hubs that share a database
+
+They call each other and read each other's messages. The release that ends the sessions of a
+replaced publisher connection ([#445](https://github.com/korat-ai/mcp-hub/issues/445)) changes
+these calls, so it cannot run beside an earlier one:
+
+1. Stop all Hubs of the earlier version and wait until they have ended. Connected programs lose
+   their connection, and a request that is under way ends with an error.
+2. Start the Hubs of the new version. The programs connect again by themselves.
+
+Do the same to go back. On Kubernetes, set `strategy: { type: Recreate }` for this rollout,
+because the default one runs both versions side by side.
+
 ## Release note
 
 Put this into the notes of the first release with this image:
@@ -141,3 +154,6 @@ Put this into the notes of the first release with this image:
 > image. Otherwise the Hub does not start and says which path it cannot use. Outside
 > development a single Hub now also needs `Korat__DataProtectionKeyPath`. Steps:
 > docs/operations/hub-image.md.
+>
+> Several Hubs that share a database cannot run this version beside an earlier one. Stop all of
+> them before you start the new version, and also before you go back.

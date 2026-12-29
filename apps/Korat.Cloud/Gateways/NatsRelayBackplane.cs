@@ -22,7 +22,7 @@ internal interface IObservedSubscription
 /// connection subjects can never alias node subjects regardless of encoded id values.
 /// </summary>
 public sealed partial class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBackplane> logger)
-    : IRelayBackplane, IMemberBackplane
+    : IRelayBackplane, IMemberBackplane, IPublisherAnnouncements
 {
     // Zero is an invalid Protobuf tag. Older readers reject the entire envelope.
     private const byte TransferMarker = 0;
@@ -67,6 +67,12 @@ public sealed partial class NatsRelayBackplane(INatsConnection nats, ILogger<Nat
             throw;
         }
     }
+
+    Task<bool> IPublisherAnnouncements.AnnouncePublisherAsync(NodeId publisher, PublisherOrder stream, CancellationToken ct) =>
+        PublishToNodeAsync(publisher, PublisherAnnouncement.Create(stream), ct);
+
+    Task<bool> IPublisherAnnouncements.AskForSessionAsync(NodeId publisher, SessionId session, CancellationToken ct) =>
+        PublishToNodeAsync(publisher, PublisherAnnouncement.Unserved(session), ct);
 
     async Task<IAsyncDisposable> IMemberBackplane.SubscribeMemberAsync(NodeId publisher,
         Func<MemberForward, CancellationToken, Task> receive, CancellationToken ct)

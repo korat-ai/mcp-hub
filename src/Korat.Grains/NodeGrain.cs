@@ -50,7 +50,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         string? cliVersion = null)
     {
         _publisherConnection = default;
-        var now = DateTimeOffset.UtcNow;
+        var now = Now();
         // FIX: preserve push-token fields across reconnects. Before this fix, rebuilding _state
         // from scratch dropped PushToken/PushPlatform/PushTokenUpdatedAt so a reconnect (e.g.
         // after the app returns to foreground) silently cleared wake capability until the next
@@ -70,7 +70,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
             Status = NodeStatus.Online,
             Kind = kind,
             CurrentGatewayId = gatewayId,
-            LastSeenAt = now,
+            LastSeenAt = DateTimeOffset.UtcNow,
             CreatedAt = _state.CreatedAt == default ? now : _state.CreatedAt,
             UpdatedAt = now,
             // Preserve push-token fields from the previous state so a reconnect doesn't
@@ -114,19 +114,46 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         !string.IsNullOrEmpty(connection.Value) && connection == _publisherConnection &&
         _state.Kind == NodeKind.Publisher && _state.Status == NodeStatus.Online;
 
-    public Task<bool> IsCurrentAsync(ConnectionId connection) => Task.FromResult(IsCurrent(connection));
-
-    public async Task<bool> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway)
+    // For UpdatedAt, which never goes back, also when the clock does or the grain has moved to a machine
+    // whose clock is behind. The database keeps microseconds, and a restart must not change the time.
+    private DateTimeOffset Now()
     {
-        if (!IsCurrent(connection)) return false;
-        await HeartbeatAsync(gateway);
-        return true;
+        var next = _state.UpdatedAt.AddMicroseconds(1);
+        var now = DateTimeOffset.UtcNow;
+        if (now < next) now = next;
+        return now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
     }
 
-    public async Task<bool> DisconnectIfCurrentAsync(ConnectionId connection)
+    public Task<bool> IsCurrentAsync(ConnectionId connection) => Task.FromResult(IsCurrent(connection));
+
+    public async Task<DateTimeOffset?> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway)
     {
-        if (!IsCurrent(connection)) return false;
-        await MarkOfflineAsync();
+        if (!IsCurrent(connection)) return null;
+        await HeartbeatAsync(gateway);
+        return _state.UpdatedAt;
+    }
+
+    public Task<bool?> WasReplacedAsync(ConnectionId connection, DateTimeOffset asOf) =>
+        Task.FromResult(WasReplaced(connection, asOf));
+
+    private bool? WasReplaced(ConnectionId connection, DateTimeOffset asOf)
+    {
+        if (!string.IsNullOrEmpty(_publisherConnection.Value)) return connection != _publisherConnection;
+        return _state.UpdatedAt == asOf ? false : null;
+    }
+
+    public async Task<DateTimeOffset?> HeartbeatPublisherAsync(ConnectionId connection, GatewayId gateway, DateTimeOffset asOf)
+    {
+        var current = _state.Id != default && WasReplaced(connection, asOf) is false;
+        if (current) _publisherConnection = connection; // after a restart the grain knows it again
+        await HeartbeatAsync(gateway);
+        return current ? _state.UpdatedAt : null;
+    }
+
+    public async Task<bool> DisconnectIfCurrentAsync(ConnectionId connection, DateTimeOffset asOf)
+    {
+        if (WasReplaced(connection, asOf) is not false) return false;
+        if (_state.Id != default) await MarkOfflineAsync(); // its owner may have removed it
         return true;
     }
 
@@ -142,7 +169,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         _state.Status = NodeStatus.Online;
         _state.CurrentGatewayId = gatewayId;
         _state.LastSeenAt = DateTimeOffset.UtcNow;
-        _state.UpdatedAt = DateTimeOffset.UtcNow;
+        _state.UpdatedAt = Now();
         await repository.UpsertNodeAsync(_state);
     }
 
@@ -150,7 +177,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
     {
         _publisherConnection = default;
         _state.Status = NodeStatus.Offline;
-        _state.UpdatedAt = DateTimeOffset.UtcNow;
+        _state.UpdatedAt = Now();
         await repository.UpsertNodeAsync(_state);
     }
 
@@ -185,7 +212,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         }
 
         _state.PushTokenUpdatedAt = now;
-        _state.UpdatedAt = now;
+        _state.UpdatedAt = Now();
         await repository.UpsertNodeAsync(_state);
     }
 
@@ -210,7 +237,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         _state.PushToken = null;
         _state.PushPlatform = null;
         _state.PushTokenUpdatedAt = DateTimeOffset.UtcNow;
-        _state.UpdatedAt = DateTimeOffset.UtcNow;
+        _state.UpdatedAt = Now();
         await repository.UpsertNodeAsync(_state);
     }
 
@@ -229,7 +256,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
                 $"NodeGrain {this.GetPrimaryKeyString()}: SetNoteAsync called on a never-persisted node.");
 
         _state.Note = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
-        _state.UpdatedAt = DateTimeOffset.UtcNow;
+        _state.UpdatedAt = Now();
         await repository.UpsertNodeAsync(_state);
         return _state;
     }
