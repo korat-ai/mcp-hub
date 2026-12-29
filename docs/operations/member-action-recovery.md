@@ -90,5 +90,57 @@ declare withdrawal complete or close an incident.
 - Preserve unresolved records on upgrade or rollback. Mixed writers can leave
   coverage gaps. Treat a zero HTTP count before HTTP coverage as unknown
   and do not downgrade across retained HTTP or remote action history.
-  Full mixed-version and rollback trials, retention policy, emergency recovery
-  and client-side receipt verification remain separate work.
+  See [changing versions](#changing-versions-while-requests-are-outstanding)
+  before reverting a writer. Emergency recovery and client receipt require
+  separate verification.
+
+## Changing versions while requests are outstanding
+
+Use the same checks for a hosted deployment and a self-managed installation.
+A service rollback and a schema downgrade have different consequences.
+
+1. **Before the change**, record the running application and schema versions
+   for each writer and receiver. Capture the approved case snapshot above.
+   Preserve original decision receipts, audit evidence, outstanding starts,
+   write confirmations and transfer history. Keep a tested recovery point
+   that also covers the owner's connection settings and session records.
+2. **During the change**, keep restricted admission closed. Drain affected
+   writers and retain compatible recovery workers. An ordinary response from
+   an older writer can finish without proving that a restricted action
+   returned. Never use that response or an empty pre-coverage count to
+   release a pending action. If a writer cannot preserve the original
+   identities and decisions, keep it out of this path.
+3. **If the application must go back**, keep the additive schema. Verify
+   that the target application honors the recorded owner choices and
+   understands the retained history. If either check is inconclusive,
+   keep admission closed and repair forward. Never retry the business call.
+4. **After any interrupted or refused change**, check the actual applied
+   migrations, both connection settings, and the original grant from a
+   fresh connection. Compare the decision receipts, audit and outstanding
+   work with the pre-change evidence before resuming. Investigate missing
+   settings against the recovery point. Adding a missing column again
+   creates default values and cannot recover the owner's choice.
+
+### What a refusal protects
+
+A multi-step downgrade can commit an earlier step before a later refusal.
+The updated reverse step of `20261227134743_AddEncryptedConnections`
+takes exclusive locks on both tables and checks current committed data
+before removing either column. It refuses with `EncryptedConnectionHistory`
+when a server requires protected connections, any retained session records
+one, or the transaction does not use read committed isolation. A historical
+session counts even after it ends. Do not clear these records to force a change.
+
+When both flags contain only defaults, this step can complete. A following
+step can still refuse with `MemberActionHttpHistory`. Never infer that the
+entire schema is unchanged from that error. Older executables and previously
+generated SQL lack the new protection. A script runner must stop on the first
+error and keep each schema change and its migration history update in the
+same transaction.
+
+The [PostgreSQL rehearsal](../../tests/Korat.Persistence.Tests/MemberCombinedRollbackTests.cs)
+checks earlier-format writes, owner decision receipts, request identity,
+a pending HTTP output and both flag columns across this boundary. It also
+checks concurrent changes and a stale snapshot. It does not run two
+released application versions or verify audit restoration. Those remain
+separate acceptance checks alongside the per-organization storage budget.

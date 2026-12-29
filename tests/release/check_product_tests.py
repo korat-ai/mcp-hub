@@ -705,6 +705,10 @@ PRODUCT_CASES = {
         "MemberCombinedLatestMigrationTargetMatchesSnapshot",
         "MemberCombinedUpgradePreservesActionHistoryAndSupportsBothFlags",
         "MemberCombinedUpgradePreservesExistingOwnerFlagsWhenAddingEarlierEmployeeMigrations",
+        "MemberCombinedRefusedRollbackKeepsOwnerDecisionsAndOriginalActionIdentities",
+        *(("MemberCombinedRollbackOrdersEachOwnerFlagBeforeDroppingColumns", f"server: {server}, session: {session}")
+          for server, session in ((True, False), (False, True), (False, False))),
+        "MemberCombinedRollbackRefusesAnOutdatedViewOfOwnerSettings",
         "MemberActionHttpOutputUpgradePreservesOrdinaryWritesAndLocalHistory",
         "MemberActionHttpOutputBindsOneWriteAndRollsBackMismatchesAndCoverage",
         "MemberActionHttpOutputRequiresReceiverInvocationAndNeverConfirmsSkipOrUncertainty",
