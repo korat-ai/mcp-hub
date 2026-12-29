@@ -37,19 +37,24 @@ def servers(program: Program) -> int:
     return sum(len(task.read_text().split()) for task in tasks)
 
 
-def first_answer(what: str, ask: Callable[[], Answer], since: float, seconds: float) -> None:
-    """The app asks until it gets the note. It is not started again."""
-    last: object = None
-    while (waited := time.monotonic() - since) < seconds:
-        try:
-            last = ask()
-        except (Failure, OSError) as error:
-            last = error
-        if last == THE_NOTE:
-            print(f"  {what}: the first answer {time.monotonic() - since:.1f} s after that, of {seconds:.0f} s allowed", flush=True)
-            return
-        time.sleep(1)
-    raise Failure(f"{what} got no answer for {waited:.0f} s, at last: {last}")
+def first_answers(apps: dict[str, Callable[[], Answer]], since: float, seconds: float) -> None:
+    """Each app asks until it gets the note, and has it in time. It is not started again."""
+    for what, ask in apps.items():
+        last: object = None
+        while True:
+            waited = time.monotonic() - since
+            expect(waited < seconds, f"{what} got no answer for {waited:.1f} s, at last: {last}")
+            try:
+                last = ask()
+            except (Failure, OSError) as error:
+                last = error
+            if last == THE_NOTE:
+                break
+            time.sleep(1)
+        # The app may have asked in time, and the answer came too late.
+        waited = time.monotonic() - since
+        expect(waited <= seconds, f"{what} got its first answer only after {waited:.1f} s, and {seconds:.0f} s are allowed.")
+        print(f"  {what}: the first answer {waited:.1f} s after that, of {seconds:.0f} s allowed", flush=True)
 
 
 def check(stage: Stage, checkout: Path, report: Report) -> None:
@@ -65,8 +70,7 @@ def check(stage: Stage, checkout: Path, report: Report) -> None:
 
     with person.connect("diary") as connector:
         def both_answer(since: float, seconds: float) -> None:
-            first_answer("the app at the hub", lambda: use_notes(app), since, seconds)
-            first_answer("`korat connect`", connector.read_note, since, seconds)
+            first_answers({"the app at the hub": lambda: use_notes(app), "`korat connect`": connector.read_note}, since, seconds)
 
         def used() -> None:
             expect_call(connector.read_note())

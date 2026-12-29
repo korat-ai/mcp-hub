@@ -81,6 +81,9 @@ jobs:
           dotnet build apps/Korat.Cloud
           dotnet build apps/Korat.Cli
 
+      - name: Test the time limits of the checks
+        run: python3 -m unittest discover -s tests/versions
+
       - name: Test a restart of the hub
         run: python3 tests/versions/check_restart.py .
 
