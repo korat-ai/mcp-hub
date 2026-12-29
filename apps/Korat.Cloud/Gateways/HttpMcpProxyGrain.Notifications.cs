@@ -1,6 +1,9 @@
+using System.Text;
+using Korat.Cloud.Mcp.Http;
 using Korat.Domain;
 using Korat.Domain.Persistence;
 using Korat.Relay.V1;
+using PayloadLimitPolicy = Korat.Domain.Entities.PayloadLimitPolicy;
 
 namespace Korat.Cloud.Gateways;
 
@@ -89,6 +92,76 @@ public sealed partial class HttpMcpProxyGrain
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
+    /// <summary>
+    /// One stream, with its own place and, for an employee, its own renewed permission. False
+    /// means that there is nothing to try again: the server offers no stream, or the session ended.
+    /// </summary>
+    private async Task<bool> ListenOnceAsync(ConsumerUpstream consumer, Action<HttpRequestMessage> injectAuth,
+        Func<CancellationToken, Task>? onConnected, CancellationToken ct)
+    {
+        // A server with too many streams already keeps this session, and its next try may find a place.
+        if (!await _notificationStreams.WaitAsync(0, ct)) return true;
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var renewal = Task.CompletedTask;
+        try
+        {
+            if (consumer.Employee)
+            {
+                if (!await RenewNotificationsAsync(consumer, watch.Token))
+                {
+                    await RetireTransportAsync(consumer);
+                    return false;
+                }
+                renewal = WatchNotificationsAsync(consumer, watch.Token);
+            }
+            // 405: POST-only is a normal negotiated transport option.
+            return await consumer.Client.ListenForNotificationsAsync(injectAuth,
+                PayloadLimitPolicy.DefaultPerMessageBytes, PayloadLimitPolicy.DefaultSessionHardLimitBytes, ct, onConnected);
+        }
+        finally
+        {
+            _notificationStreams.Release();
+            await watch.CancelAsync();
+            await renewal;
+            // A late 405 or final EOF can win the race against an already due
+            // timer. Never turn an expired worker back into a live POST session.
+            if (consumer.Window is { } window && window.Remaining <= TimeSpan.Zero)
+                await RetireTransportAsync(consumer);
+            else
+                consumer.Window = null;
+        }
+    }
+
+    /// <summary>
+    /// Whether the server still answers the requests of this session. Like a token refresh, this
+    /// takes no POST permit: a session sends one at a time, with the pauses of its stream.
+    /// </summary>
+    private async Task<bool> AnswersRequestsAsync(ConsumerUpstream consumer, Action<HttpRequestMessage> injectAuth,
+        CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(UpstreamCallTimeout);
+        var ping = HttpMcpMessage.Request($"korat-ping-{Guid.NewGuid():N}", "ping");
+        try
+        {
+            await SendWithOAuthRetryAsync(consumer, () => consumer.Client.SendAsync(ping, injectAuth,
+                PayloadLimitPolicy.DefaultPerMessageBytes, timeout.Token), timeout.Token);
+            return true;
+        }
+        catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException && !ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Changes made while there was no stream are lost, so the app reads the lists again.</summary>
+    private async Task TellListsMayHaveChangedAsync(ConsumerUpstream consumer)
+    {
+        foreach (var list in consumer.Client.AnnouncedLists)
+            await PushResponseWithGrainOwnedCapAsync(consumer.SessionId, consumer,
+                Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""));
+    }
+
     private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes)
     {
         var ct = consumer.Lifetime.Token;
@@ -113,7 +186,7 @@ public sealed partial class HttpMcpProxyGrain
         return delivered;
     }
 
-    private async Task RetireTransportAsync(ConsumerUpstream consumer)
+    private async Task RetireTransportAsync(ConsumerUpstream consumer, string reason = "upstream_notifications_unavailable")
     {
         // Exactly one closer owns the original generation. Do not wait for a
         // stalled push, read or notification retry delay before cancelling both.
@@ -131,7 +204,7 @@ public sealed partial class HttpMcpProxyGrain
                 CloseSession = new CloseSession
                 {
                     SessionId = consumer.SessionId.Value,
-                    Reason = "upstream_notifications_unavailable"
+                    Reason = reason
                 }
             }, timeout.Token)).WaitAsync(timeout.Token);
         }

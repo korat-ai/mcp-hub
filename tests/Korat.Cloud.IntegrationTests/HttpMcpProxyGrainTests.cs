@@ -179,6 +179,8 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
         {
             var request = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
             if (!request.TryGetProperty("id", out _)) { ctx.Response.StatusCode = 202; return; }
+            // Without a stream the hub asks whether requests still work. This server is broken for them too.
+            if (request.GetProperty("method").GetString() == "ping") { ctx.Response.StatusCode = 503; return; }
             ctx.Response.ContentType = "application/json";
             await ctx.Response.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"resources":{"subscribe":true}}}}""");
         }, async ctx =>
@@ -266,6 +268,258 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
             Assert.Contains("test://still-here", pushed.Frame.Ciphertext.ToStringUtf8());
         }
         finally { await proxy.CloseConsumerSessionAsync(session); }
+    }
+
+    [Theory]
+    [InlineData(404)]
+    [InlineData(200)]
+    public async Task GetSse_FailingEveryTime_KeepsRequestsWorkingAndRetriesLessAndLess(int streamStatus)
+    {
+        const int Attempts = 12;
+        var gets = 0;
+        var lastAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stub = await StartStubMcpServerAsync(AnswerWithSessionAsync, async ctx =>
+        {
+            if (Interlocked.Increment(ref gets) >= Attempts)
+            {
+                lastAttempt.TrySetResult();
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, ctx.RequestAborted); }
+                catch (OperationCanceledException) { }
+                return;
+            }
+            // 200 is a stream that ends at once.
+            ctx.Response.StatusCode = streamStatus;
+            if (streamStatus == 200) ctx.Response.ContentType = "text/event-stream";
+        });
+        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, null);
+        var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+        var clock = new SkippingClock();
+        try
+        {
+            await SayAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+            await writer.ReadNextAsync(PushTimeout);
+            SetNotificationClock(proxy, clock);
+            await SayAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            await lastAttempt.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            await SayAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}""");
+            GatewayToNodeMessage pushed;
+            // The app may be told to read its lists again before it gets the answer.
+            do pushed = await writer.ReadNextAsync(PushTimeout);
+            while (pushed.PayloadCase == GatewayToNodeMessage.PayloadOneofCase.Frame
+                && pushed.Frame.Ciphertext.ToStringUtf8().Contains("list_changed", StringComparison.Ordinal));
+            Assert.Equal(GatewayToNodeMessage.PayloadOneofCase.Frame, pushed.PayloadCase);
+            var answer = JsonSerializer.Deserialize<JsonElement>(pushed.Frame.Ciphertext.ToByteArray());
+            Assert.Equal(2, answer.GetProperty("id").GetInt32());
+            Assert.True(answer.TryGetProperty("result", out _));
+
+            Assert.Equal(new double[] { 1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300 }, clock.Pauses.Select(p => p.TotalSeconds));
+            Assert.Equal(SessionStatus.Active, (await StoredSessionAsync(session)).Status);
+        }
+        finally { await proxy.CloseConsumerSessionAsync(session); }
+
+        Task SayAsync(string json) => proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes(json), connection, session, default);
+    }
+
+    [Fact]
+    public async Task GetSse_ComingBackAfterAGap_TellsTheAppToReadTheListsAgain()
+    {
+        var gets = 0;
+        using var stub = await StartStubMcpServerAsync(AnswerWithSessionAsync, async ctx =>
+        {
+            if (Interlocked.Increment(ref gets) < 6) { ctx.Response.StatusCode = 404; return; }
+            ctx.Response.ContentType = "text/event-stream";
+            await ctx.Response.Body.FlushAsync(); // sends the headers
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, ctx.RequestAborted); }
+            catch (OperationCanceledException) { }
+        });
+        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, null);
+        var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+        try
+        {
+            await SayAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+            await writer.ReadNextAsync(PushTimeout);
+            SetNotificationClock(proxy, new SkippingClock());
+            await SayAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+
+            // The server announces changes of its tools only, so nothing is said about its prompts.
+            var told = await writer.ReadNextAsync(PushTimeout);
+            Assert.Equal("""{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}""", told.Frame.Ciphertext.ToStringUtf8().TrimEnd());
+            Assert.Equal(6, gets);
+            await SayAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
+            var answer = await writer.ReadNextAsync(PushTimeout);
+            Assert.Contains("\"id\":2", answer.Frame.Ciphertext.ToStringUtf8());
+        }
+        finally { await proxy.CloseConsumerSessionAsync(session); }
+
+        Task SayAsync(string json) => proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes(json), connection, session, default);
+    }
+
+    [Fact]
+    public async Task GetSse_WithoutAFreePlace_KeepsTheSessionAndOpensLater()
+    {
+        var gets = 0;
+        using var stub = await StartStubMcpServerAsync(AnswerWithSessionAsync, async ctx =>
+        {
+            Interlocked.Increment(ref gets);
+            ctx.Response.ContentType = "text/event-stream";
+            await ctx.Response.Body.FlushAsync(); // sends the headers
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, ctx.RequestAborted); }
+            catch (OperationCanceledException) { }
+        });
+        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, null);
+        var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+        try
+        {
+            await SayAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+            await writer.ReadNextAsync(PushTimeout);
+            var clock = new SkippingClock();
+            SetNotificationClock(proxy, clock);
+            // Other sessions of this server have taken every place.
+            var places = (SemaphoreSlim)typeof(Korat.Cloud.Gateways.HttpMcpProxyGrain)
+                .GetField("_notificationStreams", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(FindHttpActivation(proxy).Context.GrainInstance)!;
+            var taken = 0;
+            while (places.Wait(0)) taken++;
+            await SayAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            await SayAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
+            var answer = await writer.ReadNextAsync(PushTimeout);
+            Assert.Contains("\"id\":2", answer.Frame.Ciphertext.ToStringUtf8());
+            using (var limit = new CancellationTokenSource(PushTimeout))
+                while (clock.Pauses.Count < 4) await Task.Delay(10, limit.Token);
+            Assert.Equal(0, gets);
+
+            places.Release(taken);
+            var told = await writer.ReadNextAsync(PushTimeout);
+            Assert.Contains("notifications/tools/list_changed", told.Frame.Ciphertext.ToStringUtf8());
+            Assert.Equal(1, gets);
+        }
+        finally { await proxy.CloseConsumerSessionAsync(session); }
+
+        Task SayAsync(string json) => proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes(json), connection, session, default);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SessionEndedByTheServer_IsClosed(bool duringRequest)
+    {
+        var ended = false;
+        var streamOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var endStream = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stub = await StartStubMcpServerAsync(
+            ctx =>
+            {
+                if (!Volatile.Read(ref ended)) return AnswerWithSessionAsync(ctx);
+                Assert.Equal("upstream", ctx.Request.Headers["Mcp-Session-Id"]);
+                ctx.Response.StatusCode = 404;
+                return Task.CompletedTask;
+            },
+            async ctx =>
+            {
+                if (Volatile.Read(ref ended)) { ctx.Response.StatusCode = 404; return; }
+                ctx.Response.ContentType = "text/event-stream";
+                await ctx.Response.Body.FlushAsync(); // sends the headers
+                streamOpen.TrySetResult();
+                try { await endStream.Task.WaitAsync(ctx.RequestAborted); }
+                catch (OperationCanceledException) { }
+            });
+        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, null);
+        var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+        try
+        {
+            await SayAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+            await writer.ReadNextAsync(PushTimeout);
+            SetNotificationClock(proxy, new SkippingClock());
+            await SayAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            await streamOpen.Task.WaitAsync(PushTimeout);
+            Volatile.Write(ref ended, true);
+
+            if (duringRequest)
+            {
+                // The stream is still open. The request alone shows that the session is gone.
+                await SayAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}""");
+                var answer = JsonSerializer.Deserialize<JsonElement>((await writer.ReadNextAsync(PushTimeout)).Frame.Ciphertext.ToByteArray());
+                Assert.Equal(2, answer.GetProperty("id").GetInt32());
+                Assert.Equal("The MCP server ended this session.", answer.GetProperty("error").GetProperty("message").GetString());
+            }
+            else endStream.TrySetResult();
+
+            var closed = await writer.ReadNextAsync(PushTimeout);
+            Assert.Equal(GatewayToNodeMessage.PayloadOneofCase.CloseSession, closed.PayloadCase);
+            Assert.Equal(session.Value, closed.CloseSession.SessionId);
+            Assert.Equal(duringRequest ? "upstream_session_ended" : "upstream_notifications_unavailable", closed.CloseSession.Reason);
+            Assert.Equal(SessionStatus.Closed, (await StoredSessionAsync(session)).Status);
+        }
+        finally { await proxy.CloseConsumerSessionAsync(session); }
+
+        Task SayAsync(string json) => proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes(json), connection, session, default);
+    }
+
+    [Fact]
+    public async Task NotFoundWithoutAnUpstreamSession_IsOnlyAnError()
+    {
+        using var stub = await StartStubMcpServerAsync(async ctx =>
+        {
+            var request = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+            if (!request.TryGetProperty("id", out var id)) { ctx.Response.StatusCode = 202; return; }
+            if (request.GetProperty("method").GetString() == "tools/call") { ctx.Response.StatusCode = 404; return; }
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync($$$$"""{"jsonrpc":"2.0","id":{{{{id.GetRawText()}}}},"result":{"protocolVersion":"2025-06-18","capabilities":{}}}""");
+        });
+        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, null);
+        var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+        try
+        {
+            foreach (var (id, method, works) in new[] { (1, "tools/list", true), (2, "tools/call", false), (3, "tools/list", true) })
+            {
+                await proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","id":{{id}},"method":"{{method}}"}"""), connection, session, default);
+                var pushed = await writer.ReadNextAsync(PushTimeout);
+                Assert.Equal(GatewayToNodeMessage.PayloadOneofCase.Frame, pushed.PayloadCase);
+                var answer = JsonSerializer.Deserialize<JsonElement>(pushed.Frame.Ciphertext.ToByteArray());
+                Assert.Equal(id, answer.GetProperty("id").GetInt32());
+                Assert.Equal(works, answer.TryGetProperty("result", out _));
+            }
+        }
+        finally { await proxy.CloseConsumerSessionAsync(session); }
+    }
+
+    /// <summary>A server that keeps a session, says that its lists can change, and answers every request.</summary>
+    private static async Task AnswerWithSessionAsync(HttpContext ctx)
+    {
+        var request = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+        if (!request.TryGetProperty("id", out var id)) { ctx.Response.StatusCode = 202; return; }
+        ctx.Response.ContentType = "application/json";
+        ctx.Response.Headers["Mcp-Session-Id"] = "upstream";
+        var result = request.GetProperty("method").GetString() == "initialize"
+            ? """{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true},"prompts":{}}}"""
+            : "{}";
+        await ctx.Response.WriteAsync($$"""{"jsonrpc":"2.0","id":{{id.GetRawText()}},"result":{{result}}}""");
+    }
+
+    private async Task<Korat.Domain.Entities.RelaySession> StoredSessionAsync(SessionId session)
+    {
+        using var scope = fixture.Services.CreateScope();
+        var stored = await scope.ServiceProvider.GetRequiredService<Korat.Domain.Persistence.IMetadataRepository>()
+            .GetSessionAsync(session, default);
+        Assert.NotNull(stored);
+        return stored;
+    }
+
+    private void SetNotificationClock(IHttpMcpProxyGrain proxy, TimeProvider clock) =>
+        typeof(Korat.Cloud.Gateways.HttpMcpProxyGrain)
+            .GetProperty("NotificationClock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(FindHttpActivation(proxy).Context.GrainInstance, clock);
+
+    /// <summary>Notes every pause and ends it at once.</summary>
+    private sealed class SkippingClock : TimeProvider
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<TimeSpan> Pauses { get; } = new();
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Pauses.Enqueue(dueTime);
+            return base.CreateTimer(callback, state, TimeSpan.Zero, period);
+        }
     }
 
     /// <summary>Every stream seems to last a minute: the clock is read once when it opens and once when it ends.</summary>

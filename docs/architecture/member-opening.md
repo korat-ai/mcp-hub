@@ -243,6 +243,25 @@ or refresh also takes that path without another request. This lets the peer
 observe a broken subscription and reconnect after a temporary policy outage.
 A server that simply responds 405 to GET still supports POST-only operation.
 
+### When only the notification stream fails
+
+A failed stream, for example a 404 or an immediate end, does not close the
+session, because its requests may still work. This applies to owners too.
+
+- **Pauses.** The proxy tries again after 1, 2, 4 seconds and so on, five minutes
+  at most. A stream that lasted 30 seconds starts the pauses over. A session that
+  finds all 32 places taken waits in the same way. Nothing is open in a pause, so
+  it holds no place and needs no renewal. Each try is a new GET with its own checks.
+- **Ping.** From the third failure in a row on, each failure is followed by an MCP
+  `ping` in the same session, with the same dispatch check as any POST. Any MCP
+  answer keeps the session. No answer closes it.
+- **Session ended by the server.** A 404 to a request that carries `Mcp-Session-Id`
+  means this in MCP. The app gets an error for that request, then the session
+  closes with the reason `upstream_session_ended`.
+- **Missed changes.** MCP has no message for "no updates for now". When a stream
+  opens after three or more failures, the app gets `list_changed` for every list
+  whose changes the server announces, and reads it again.
+
 ### Quiet HTTP sessions and pending responses
 
 An employee can have a service subscription even when the agent sends no
@@ -251,7 +270,7 @@ belongs to one consumer of the service. The stored dispatch decision identifies
 an employee. Owners can have the same connection prefix. The worker pins the
 kind of session on its first authorized request.
 
-1. Before GET, reserve five seconds against the current permission deadline.
+1. Before each GET, reserve five seconds against the current permission deadline.
    Measure elapsed time from the **start** of the check using both monotonic
    and UTC time. Refuse a backwards step or an expired window. Each actual
    GET still needs a fresh ordinary check.

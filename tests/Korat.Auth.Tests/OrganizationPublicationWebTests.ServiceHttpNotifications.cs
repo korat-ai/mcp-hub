@@ -76,6 +76,58 @@ public sealed partial class OrganizationPublicationWebTests
             });
         });
 
+    [Theory]
+    [InlineData("during the pause")]
+    [InlineData("before the ping")]
+    public Task ServiceHttpWithoutAStreamKeepsWorkingUntilAccessIsWithdrawn(string withdrawn) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var employee = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var gets = 0;
+            using var transport = new NotificationsHttpTransport(getResponse: async (_, _) =>
+            {
+                // After the third failure the hub asks whether requests still work.
+                if (++gets == 3 && withdrawn == "before the ping") await opening.Withdraw();
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                async Task PassAsync(int seconds)
+                {
+                    var pause = TimeSpan.FromSeconds(seconds);
+                    await clock.WaitForTimerAsync(pause, probe.Token);
+                    // Nothing is open in a pause, so it takes no place from other sessions.
+                    Assert.Equal(32, probe.AvailableNotificationSlots);
+                    opening.Clock.Now += pause;
+                    clock.Advance(pause);
+                }
+
+                probe.Initialize(employee, 10);
+                Assert.Equal(10, (await probe.ReadFrame(employee))["id"]!.GetValue<int>());
+                probe.Initialized(employee);
+                await PassAsync(1);
+                await PassAsync(2);
+                var sent = new List<string> { "initialize:10", "notifications/initialized", "GET", "GET", "GET" };
+                if (withdrawn == "during the pause")
+                {
+                    await clock.WaitForTimerAsync(TimeSpan.FromSeconds(4), probe.Token);
+                    probe.ListTools(employee, 11);
+                    var answer = await probe.ReadFrame(employee);
+                    Assert.Equal(11, answer["id"]!.GetValue<int>());
+                    AssertRunbookToolList(answer["result"], qualified: false);
+                    await opening.Withdraw();
+                    await PassAsync(4);
+                    sent.AddRange(["ping", "tools/list"]);
+                }
+
+                await probe.ExpectClosedAsync(opening, employee);
+                Assert.Equal(sent, transport.Sent.ToArray());
+                probe.AssertEmpty();
+            });
+        });
+
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
         NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
@@ -240,7 +292,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(HttpMethod.Post, request.Method);
             var body = JsonNode.Parse(await request.Content!.ReadAsByteArrayAsync(ct))!;
             var method = body["method"]!.GetValue<string>();
-            var id = body["id"]?.GetValue<int>();
+            // The hub's own ping has a text id, so that it cannot meet one of the app's.
+            var id = method == "ping" ? null : body["id"]?.GetValue<int>();
             Sent.Enqueue(method == "initialize" ? $"initialize:{id}" : method);
             if (getResponse is not null && method != "initialize")
                 Assert.Equal("upstream-10", request.Headers.GetValues("Mcp-Session-Id").Single());
@@ -250,13 +303,14 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 "initialize" when id == 10 || openStream is not null => """{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}}}""",
                 "initialize" => """{"protocolVersion":"2025-06-18","capabilities":{}}""",
+                "ping" => "{}",
                 "tools/list" => SyntheticRunbooks.ToolList,
                 "tools/call" when SyntheticRunbooks.Matches(body["params"]) => RunbookResult,
                 _ => throw new NotSupportedException(method)
             };
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""")
+                Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{body["id"]!.ToJsonString()}},"result":{{result}}}""")
             };
             if (method == "initialize" && (openStream is not null || getResponse is not null))
                 response.Headers.Add("Mcp-Session-Id", $"upstream-{id}");
