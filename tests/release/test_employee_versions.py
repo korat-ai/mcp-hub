@@ -14,6 +14,15 @@ from test_employee_processes import recovery_exit_fixture, trx
 
 
 class EmployeeVersionTests(unittest.TestCase):
+    def test_build_timeout_keeps_the_deadline_and_stops_the_process_group(self):
+        process = Mock()
+        process.wait.side_effect = subprocess.TimeoutExpired("private command", 420, output=b"private output")
+        with patch.object(workers, "start", return_value=process), patch.object(workers, "stop") as stop:
+            with self.assertRaisesRegex(TimeoutError, "^Build baseline employee test worker exceeded 420s$"):
+                versions.build(Path("old"), Path("baseline"))
+            process.wait.assert_called_once_with(timeout=420)
+            stop.assert_called_once_with([process])
+
     def test_only_a_separate_clean_pinned_checkout_can_supply_the_old_worker(self):
         with TemporaryDirectory() as folder:
             previous = Path(folder).resolve()
@@ -46,7 +55,7 @@ class EmployeeVersionTests(unittest.TestCase):
                 pairs.append(pair)
                 yield str(pair)
 
-        def start(command, env):
+        def start(command, env, *, output):
             self.assertNotIn("PGHOST", env)
             self.assertNotIn("KORAT_TEST_POSTGRES_SOCKET", env)
             artifacts = Path(command[command.index("--artifacts-path") + 1])
@@ -54,6 +63,7 @@ class EmployeeVersionTests(unittest.TestCase):
             result = Mock()
             result.wait.return_value = 0
             if command[1] == "build":
+                self.assertGreaterEqual(output, 0)
                 self.assertNotIn("KORAT_TEST_POSTGRES", env)
                 builds.append(Path(command[2]))
                 binary.mkdir(parents=True)
@@ -61,6 +71,7 @@ class EmployeeVersionTests(unittest.TestCase):
                 return result
 
             self.assertEqual(command[1], "test")
+            self.assertEqual(output, subprocess.DEVNULL)
             self.assertIn("--no-build", command)
             self.assertEqual((binary / "worker").read_text(), "candidate")
             self.assertEqual((binary / "previous-worker" / "worker").read_text(), "baseline")

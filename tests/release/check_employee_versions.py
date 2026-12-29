@@ -4,8 +4,9 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 
 import check_employee_processes as workers
 
@@ -34,13 +35,37 @@ def verify_sources(previous: Path) -> str:
     return current
 
 
-def run(command: list[str], env: dict[str, str], label: str, seconds: int) -> None:
-    # As in the single-version rehearsal, only the supervisor's bounded status
-    # reaches the job log. A testhost can outlive a failed dotnet driver.
-    process = workers.start(command, env)
+def build_failure(output: int, code: int) -> str:
+    # Only fixed labels leave the supervisor. Never echo paths, command lines or
+    # even a matched error code from a compiler, package feed or custom target.
     try:
-        if process.wait(timeout=seconds) != 0:
-            detail = workers.child_failure(env, "EmployeeProcessOperator")
+        size = os.fstat(output).st_size
+        tail = os.pread(output, 65536, max(0, size - 65536))
+    except OSError:
+        tail = b""
+    for marker, reason in (
+        (rb"Permission denied|Access is denied|UnauthorizedAccessException|Access to the path [^\n]{0,1024} is denied", "access denied"),
+        (rb"No \.NET SDKs were found|A compatible \.NET SDK [^\n]{0,128}was not found|error NETSDK[0-9]{4}:", ".NET SDK error"),
+        (rb"error NU[0-9]{4}:", "NuGet error"),
+        (rb"error CS[0-9]{4}:", "C# compiler error"),
+        (rb"error MSB[0-9]{4}:", "MSBuild error"),
+    ):
+        if re.search(marker, tail, re.IGNORECASE):
+            return f" (exit {code}, {reason})"
+    return f" (exit {code})"
+
+
+def run(command: list[str], env: dict[str, str], label: str, seconds: int, *,
+        build_output: int = subprocess.DEVNULL) -> None:
+    # A testhost can outlive a failed dotnet driver.
+    process = workers.start(command, env, output=build_output)
+    try:
+        code = process.wait(timeout=seconds)
+        if code != 0:
+            if build_output == subprocess.DEVNULL:
+                detail = workers.child_failure(env, "EmployeeProcessOperator")
+            else:
+                detail = build_failure(build_output, code)
             raise RuntimeError(f"{label} failed{detail}")
     except subprocess.TimeoutExpired:
         raise TimeoutError(f"{label} exceeded {seconds}s") from None
@@ -51,9 +76,12 @@ def run(command: list[str], env: dict[str, str], label: str, seconds: int) -> No
 def build(source: Path, artifacts: Path) -> None:
     env = workers.child_environment()
     env.update(MSBUILDDISABLENODEREUSE="1", UseSharedCompilation="false")
-    run(["dotnet", "build", str(source / workers.PROJECT), "-m:2",
-         "--artifacts-path", str(artifacts), *BUILD_OPTIONS],
-        env, f"Build {artifacts.name} employee test worker", 420)
+    # An anonymous file avoids pipe backpressure and is closed on every exit.
+    # Test runs, unlike builds, still discard both streams unconditionally.
+    with TemporaryFile() as output:
+        run(["dotnet", "build", str(source / workers.PROJECT), "-m:2", "--tl:off", "-clp:ErrorsOnly",
+             "--artifacts-path", str(artifacts), *BUILD_OPTIONS],
+            env, f"Build {artifacts.name} employee test worker", 420, build_output=output.fileno())
 
 
 def verify_direction(method: str, artifacts: Path, postgres_bin: Path, current: str) -> None:
