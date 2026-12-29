@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Grpc.Core;
 using Korat.Cloud.Observability;
 using Korat.Domain;
@@ -91,7 +92,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     // Backplane subscriptions kept separate from stream entries so a failed local write can
     // evict the writer without disposing the subscription from within its own callback loop
     // (which would deadlock). The subscription is disposed only via UnregisterStreamAsync.
-    private readonly ConcurrentDictionary<NodeId, (Guid Epoch, IAsyncDisposable Sub)> _subscriptions = new();
+    private readonly ConcurrentDictionary<NodeId, (StreamEntry Stream, IAsyncDisposable Sub)> _subscriptions = new();
+    // Inboxes of replaced streams, until they have handled what was sent before the replacement.
+    private readonly ConcurrentDictionary<StreamEntry, IAsyncDisposable> _retiring = new();
     private readonly Lock _registrationGate = new();
 
     // Each agent bridge has its own ConnectionId slot. The local registration distinguishes
@@ -189,7 +192,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             _ = CloseAgentRegistration(entry);
 
         foreach (var (id, entry) in _subscriptions)
-            await UnregisterStreamAsync(id, entry.Epoch);
+            await UnregisterStreamAsync(id, entry.Stream.Epoch);
+        foreach (var stream in _retiring.Keys)
+            stream.InboxDone.TrySetResult();
 
         // M3: flush any accumulated bytes before disposing the timer so up-to-5 s
         // of bytes aren't silently dropped on graceful shutdown. Errors are swallowed
@@ -206,7 +211,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     // ---------------------------------------------------------------------------
-    // PUBLISHER stream registration (unchanged from pre-022)
+    // PUBLISHER stream registration
     // ---------------------------------------------------------------------------
 
     /// <summary>
@@ -216,17 +221,31 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// Returns the <paramref name="epoch"/> that identifies this specific registration.
     /// Pass the same epoch to <see cref="UnregisterStreamAsync"/> so that a reconnect under the
     /// same NodeId does not tear down the newer stream's registration.
+    ///
+    /// The newest stream of a node replaces an earlier one, on this machine or on another. The
+    /// publisher cannot go on with a session of its earlier connection: the server's process and
+    /// the keys went with it. So those sessions end here, and <paramref name="endSessions"/> tells
+    /// their apps. Without it they would wait for answers that nobody can give.
+    ///
+    /// <paramref name="endStream"/> ends this stream's call, so that a live publisher connects again.
+    /// It is for streams that began at the same moment, when nobody can tell which one is newer.
     /// </summary>
     public Task<Guid> RegisterStreamAsync(NodeId nodeId, IAsyncStreamWriter<GatewayToNodeMessage> writer, CancellationToken cancellationToken)
         => RegisterStreamAsync(nodeId, writer, cancellationToken, null);
 
     internal async Task<Guid> RegisterStreamAsync(NodeId nodeId, IAsyncStreamWriter<GatewayToNodeMessage> writer,
-        CancellationToken cancellationToken, MemberPublisherRegistration? registration)
+        CancellationToken cancellationToken, MemberPublisherRegistration? registration,
+        Func<IReadOnlyCollection<SessionId>, Task>? endSessions = null, Action? endStream = null)
     {
         var epoch = Guid.NewGuid();
         bool Current() => _streamsByNode.TryGetValue(nodeId, out var entry) && entry.Epoch == epoch;
         var member = registration is null ? null :
             new MemberPublisherStream(nodeId, epoch, (PublisherWriter)writer, registration, Current, cancellationToken, _logger);
+        var stream = new StreamEntry(writer, epoch, member, endSessions);
+        var announced = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var early = new ConcurrentQueue<SessionId>();
+        var contested = false; // only the inbox's loop uses it
 
         // cloud-m6 fix: subscribe BEFORE inserting into the map so that if SubscribeNodeAsync
         // throws, _streamsByNode is not left with a dangling entry (the old code set the map
@@ -235,42 +254,199 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             nodeId,
             async (message, ct) =>
             {
+                if (message.CloseSession is { Reason: PublisherAnnouncement.Reason } newest)
+                {
+                    // The last announcement counts. Of two at the same moment, each stream may see its
+                    // own first, or each the other's. Then none or both would serve, so a live
+                    // publisher has to connect again.
+                    if (newest.SessionId == epoch.ToString("N"))
+                    {
+                        announced.TrySetResult(Stopwatch.GetTimestamp());
+                        // What follows is for this stream: the others stop at this message.
+                        await registered.Task.WaitAsync(ct);
+                        if (contested) endStream?.Invoke();
+                    }
+                    else if (announced.Task.IsCompleted)
+                    {
+                        // This runs in the inbox's own loop, so somebody else has to dispose it.
+                        var left = ReplaceStream(nodeId, stream);
+                        stream.Member?.Cancel();
+                        _ = EndAsync(stream, left);
+                        stream.InboxDone.TrySetResult();
+                        if (Stopwatch.GetElapsedTime(await announced.Task) < SameMoment) endStream?.Invoke();
+                    }
+                    else contested = true;
+                    return;
+                }
                 // Another instance ended the session. Its frames pass through this one, so drop
                 // the cached route now instead of waiting for the sweep.
                 if (message.CloseSession is { } close)
                     EndSession(new SessionId(close.SessionId), SessionCloseReason.Completed);
-                if (Current() && message.MemberForward is null)
-                    await WriteLocalAsync(nodeId, message, ct);
+                if (message.MemberForward is not null || stream.InboxDone.Task.IsCompleted)
+                    return; // for another inbox
+                var session = SessionOf(message) is { } id ? new SessionId(id) : (SessionId?)null;
+                if (!announced.Task.IsCompleted)
+                {
+                    if (session is { } before) early.Enqueue(before);
+                    return;
+                }
+                // The sender cannot see that a message found its stream gone. Without an end of the
+                // session, the app would wait for the answer.
+                if (await WriteLocalAsync(nodeId, message, ct, stream) is not true && session is { } unserved
+                    && !_ended.ContainsKey(unserved))
+                    _ = EndAsync(stream, [unserved]);
             },
             cancellationToken);
 
+        var heard = false;
         try
         {
             if (member is not null && _backplane is IMemberBackplane members)
             {
-                var sub = await members.SubscribeMemberAsync(nodeId, member.DispatchAsync, cancellationToken);
+                var sub = await members.SubscribeMemberAsync(nodeId, (work, ct) => DispatchAsync(stream, work, ct), cancellationToken);
                 subscription = new BothSubscriptions(subscription, sub);
             }
+            // A machine with an earlier stream of this node would go on writing to that one.
+            if (_backplane is IPublisherAnnouncements others
+                && await others.AnnouncePublisherAsync(nodeId, epoch, cancellationToken))
+            {
+                try
+                {
+                    await announced.Task.WaitAsync(AnnouncementLimit, cancellationToken);
+                    heard = true;
+                }
+                catch (TimeoutException)
+                {
+                    // A publisher that does not serve is worse than an earlier stream that still does.
+                    _logger.LogWarning("Publisher announcement did not come back node={NodeId}", nodeId.Value);
+                }
+            }
+            announced.TrySetResult(Stopwatch.GetTimestamp());
         }
         catch
         {
             await subscription.DisposeAsync();
             throw;
         }
-        IAsyncDisposable? previous;
-        StreamEntry? old;
+        (StreamEntry Stream, IAsyncDisposable Sub) previous;
+        IReadOnlyCollection<SessionId> ended = [];
         lock (_registrationGate)
         {
-            _streamsByNode.TryGetValue(nodeId, out old);
-            previous = _subscriptions.TryGetValue(nodeId, out var prior) ? prior.Sub : null;
-            _streamsByNode[nodeId] = new StreamEntry(writer, epoch, member);
-            _subscriptions[nodeId] = (epoch, subscription);
+            if (_subscriptions.TryGetValue(nodeId, out previous))
+                ended = ReplaceStream(nodeId, previous.Stream);
+            if (!stream.Replaced) _streamsByNode[nodeId] = stream;
+            _subscriptions[nodeId] = (stream, subscription);
         }
-        old?.Member?.Cancel();
-        if (previous is not null) await previous.DisposeAsync();
+        registered.SetResult();
+        // They belong to an earlier stream, so they are over. That stream may not have got the message:
+        // NATS keeps the order of one sender only, and there it may have come after the announcement.
+        _ = EndAsync(stream, [.. early.Distinct().Where(id => !_ended.ContainsKey(id))]);
+        if (previous.Stream is not null)
+        {
+            // Not awaited: the publisher's new stream must not wait for the apps of the earlier one.
+            _ = EndAsync(previous.Stream, ended);
+            previous.Stream.Member?.Cancel();
+            // Without the announcement its inbox cannot tell what is for the new stream.
+            if (!heard) previous.Stream.InboxDone.TrySetResult();
+            _retiring[previous.Stream] = previous.Sub;
+            _ = RetireAsync(previous.Stream);
+        }
 
         return epoch;
     }
+
+    // An announcement usually comes back in a millisecond.
+    private static readonly TimeSpan AnnouncementLimit = TimeSpan.FromSeconds(2);
+    // Less than a publisher waits before it connects again, so two of them do not end each other's.
+    private static readonly TimeSpan SameMoment = TimeSpan.FromMilliseconds(500);
+    // A write to a publisher that is gone fails after 20 seconds.
+    private static readonly TimeSpan RetireLimit = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The inbox of a replaced stream may hold first messages of sessions. They have to be handled,
+    /// up to the announcement of the newer stream, so that their apps hear that the session is over.
+    /// </summary>
+    private async Task RetireAsync(StreamEntry stream)
+    {
+        await stream.InboxDone.Task.WaitAsync(RetireLimit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (!_retiring.TryRemove(stream, out var inbox)) return;
+        try { await inbox.DisposeAsync(); }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Publisher inbox of a replaced stream was not removed errorType={ErrorType}", ex.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Takes the place from a stream and returns the sessions that it leaves behind. From here on
+    /// this machine refuses them, so none of their messages reaches the newer stream.
+    /// </summary>
+    private IReadOnlyCollection<SessionId> ReplaceStream(NodeId nodeId, StreamEntry stream)
+    {
+        lock (_registrationGate)
+        {
+            stream.Replaced = true;
+            _streamsByNode.TryRemove(new KeyValuePair<NodeId, StreamEntry>(nodeId, stream));
+            SessionId[] sessions = [.. stream.Sessions.Keys.Select(id => new SessionId(id))];
+            stream.Sessions.Clear();
+            foreach (var id in sessions)
+                _ended.TryAdd(id, new EndedSession(SessionCloseReason.Completed, Confirmed: false, DateTimeOffset.UtcNow));
+            return sessions;
+        }
+    }
+
+    /// <summary>Ends sessions that the stream cannot go on with. The sweep repeats a close that nobody confirmed.</summary>
+    private Task EndAsync(StreamEntry stream, IReadOnlyCollection<SessionId> sessions)
+    {
+        if (sessions.Count == 0) return Task.CompletedTask;
+        foreach (var id in sessions)
+            EndSession(id, SessionCloseReason.Completed);
+        _logger.LogInformation("Sessions end with their publisher stream sessions={Count}", sessions.Count);
+        return stream.EndSessions?.Invoke(sessions) ?? Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The local stream that a message goes to. A session belongs to the stream that gets its first
+    /// message, and only the current one can get it.
+    /// </summary>
+    private StreamEntry? StreamFor(NodeId nodeId, string? sessionId)
+    {
+        if (!_streamsByNode.TryGetValue(nodeId, out var stream) || string.IsNullOrEmpty(sessionId)
+            || stream.Sessions.ContainsKey(sessionId))
+            return stream;
+        lock (_registrationGate)
+        {
+            if (_streamsByNode.TryGetValue(nodeId, out stream) && !_ended.ContainsKey(new SessionId(sessionId)))
+                stream.Sessions.TryAdd(sessionId, default);
+            return stream;
+        }
+    }
+
+    /// <summary>
+    /// Employee work. The publisher's registration and its answer decide whether this stream takes it,
+    /// so only then the session belongs to the stream.
+    /// </summary>
+    private async Task<bool> DispatchAsync(StreamEntry stream, MemberForward work, CancellationToken cancellationToken)
+    {
+        if (stream.Member is null || !await stream.Member.DispatchAsync(work, cancellationToken)) return false;
+        bool replaced;
+        lock (_registrationGate)
+        {
+            replaced = stream.Replaced;
+            if (!replaced) stream.Sessions.TryAdd(work.Frame.SessionId, default);
+        }
+        if (replaced) _ = EndAsync(stream, [new SessionId(work.Frame.SessionId)]);
+        return true;
+    }
+
+    /// <summary>The session that a message opens at the publisher, or goes on with. Employee work has its own way.</summary>
+    private static string? SessionOf(GatewayToNodeMessage message) => message.PayloadCase switch
+    {
+        GatewayToNodeMessage.PayloadOneofCase.Frame => message.Frame.SessionId,
+        GatewayToNodeMessage.PayloadOneofCase.E2EKeyOffer => message.E2EKeyOffer.SessionId,
+        GatewayToNodeMessage.PayloadOneofCase.E2EKeyConfirm => message.E2EKeyConfirm.SessionId,
+        _ => null
+    };
 
     private sealed class BothSubscriptions(IAsyncDisposable normal, IAsyncDisposable member) : IAsyncDisposable
     {
@@ -310,23 +486,29 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// NOT remove the new stream's entry.
     ///
     /// Returns <c>true</c> when this call performed the removal (the epoch matched, no newer
-    /// stream is active). Returns <c>false</c> when a newer stream has taken over — the caller
-    /// should NOT MarkOffline in that case (fix #2: presence TOCTOU).
+    /// stream is active). Returns <c>false</c> when a newer stream has taken over, here or on another
+    /// machine — the caller should NOT MarkOffline in that case (fix #2: presence TOCTOU).
     /// </summary>
     public async Task<bool> UnregisterStreamAsync(NodeId nodeId, Guid epoch)
     {
-        StreamEntry? entry;
+        StreamEntry stream;
         IAsyncDisposable subscription;
+        SessionId[] unanswered;
         lock (_registrationGate)
         {
-            if (!_subscriptions.TryGetValue(nodeId, out var sub) || sub.Epoch != epoch) return false;
-            _streamsByNode.TryRemove(nodeId, out entry);
+            if (!_subscriptions.TryGetValue(nodeId, out var sub) || sub.Stream.Epoch != epoch) return false;
+            _streamsByNode.TryRemove(nodeId, out _);
             _subscriptions.TryRemove(nodeId, out _);
+            stream = sub.Stream;
             subscription = sub.Sub;
+            // The app of such a session is at another machine, and the publisher has not answered it
+            // yet: nobody else here knows the session. The caller ends those with a route.
+            unanswered = [.. stream.Sessions.Keys.Select(id => new SessionId(id)).Where(id => !_routes.ContainsKey(id))];
         }
-        entry?.Member?.Cancel();
+        stream.Member?.Cancel();
         await subscription.DisposeAsync();
-        return true;
+        await EndAsync(stream, unanswered);
+        return !stream.Replaced;
     }
 
     // ---------------------------------------------------------------------------
@@ -767,8 +949,11 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// </summary>
     public void CloseSession(SessionId id)
     {
-        if (_routes.TryRemove(id, out var old) && old.IsMemberPublisher)
-            CancelPublisherOffer(old.Publisher, id.Value);
+        if (_routes.TryRemove(id, out var old))
+        {
+            if (old.IsMemberPublisher) CancelPublisherOffer(old.Publisher, id.Value);
+            if (_streamsByNode.TryGetValue(old.Publisher, out var stream)) stream.Sessions.TryRemove(id.Value, out _);
+        }
         _inspector.ForgetSession(id);
 
         // F1: evict the payload limit tracker so it does not leak memory for closed sessions.
@@ -1401,17 +1586,29 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// backplane), true on success, false when the local write failed (peer half-closed) — in
     /// which case the dead writer is evicted (its subscription is torn down later by
     /// UnregisterStreamAsync on stream teardown).
+    /// With <paramref name="only"/>, no other stream gets the message: a newer one has an inbox of its own.
     /// </summary>
-    private async Task<bool?> WriteLocalAsync(NodeId nodeId, GatewayToNodeMessage message, CancellationToken cancellationToken)
+    private async Task<bool?> WriteLocalAsync(NodeId nodeId, GatewayToNodeMessage message, CancellationToken cancellationToken,
+        StreamEntry? only = null)
     {
-        if (!_streamsByNode.TryGetValue(nodeId, out var entry))
+        var session = SessionOf(message);
+        if (StreamFor(nodeId, session) is not { } entry)
             return null;
+        if (only is not null && !ReferenceEquals(entry, only))
+            return false;
+        // The session ended while its message was on the way here, with the stream that had it.
+        if (session is not null && _ended.ContainsKey(new SessionId(session)))
+            return false;
         if (message.MemberForward is { } work)
-            return entry.Member is not null && await entry.Member.DispatchAsync(work, cancellationToken);
+            return await DispatchAsync(entry, work, cancellationToken);
         if (message.MemberDispatchOffer is not null || message.MemberDispatchDecision is not null ||
             message.MemberLeaseDecision is not null)
             return false;
-        if (message.CloseSession is { } close) entry.Member?.Cancel(close.SessionId);
+        if (message.CloseSession is { } close)
+        {
+            entry.Member?.Cancel(close.SessionId);
+            entry.Sessions.TryRemove(close.SessionId, out _);
+        }
 
         await entry.Lock.WaitAsync(cancellationToken);
         try
@@ -1602,11 +1799,18 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     private sealed class StreamEntry(IAsyncStreamWriter<GatewayToNodeMessage> writer, Guid epoch,
-        MemberPublisherStream? member = null)
+        MemberPublisherStream? member, Func<IReadOnlyCollection<SessionId>, Task>? endSessions)
     {
         public MemberPublisherStream? Member { get; } = member;
         public IAsyncStreamWriter<GatewayToNodeMessage> Writer { get; } = writer;
         public SemaphoreSlim Lock { get; } = new(1, 1);
         public Guid Epoch { get; } = epoch;
+        public Func<IReadOnlyCollection<SessionId>, Task>? EndSessions { get; } = endSessions;
+        // Changed only under the registration gate, except that a session which ends is removed at once.
+        public ConcurrentDictionary<string, byte> Sessions { get; } = new();
+        // A newer stream of the same node has taken over, on this machine or on another.
+        public bool Replaced { get; set; }
+        // Its inbox has got the announcement of the newer one: whatever follows is for that one.
+        public TaskCompletionSource InboxDone { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }

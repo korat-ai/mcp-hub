@@ -256,6 +256,19 @@ for app in Korat.Cloud Korat.Cli; do dotnet build "apps/$app"; done
 python3 tests/versions/check_restart.py .
 ```
 
+### Silent network
+
+[`check_network.py`](../../tests/versions/check_network.py) uses the same programs. The computer with the
+server loses its network while two apps wait for an answer, one through `korat connect` with encryption and
+one at `/mcp`. Nothing closes the open connection, so the hub still has it when the publisher connects anew.
+Both requests get an error as soon as the publisher is back, and none is repeated. The next ones work, also
+after the hub has noticed the end of the earlier connection. It takes about a minute, mostly until the
+publisher notices the silence.
+
+```bash
+python3 tests/versions/check_network.py .
+```
+
 ## Branch model
 
 Feature branches target **`main`**.

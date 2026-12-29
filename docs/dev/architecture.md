@@ -184,6 +184,12 @@ target is never trusted.
 - No NATS: local-development fallback, requiring both runtime peers on one
   Cloud instance.
 
+A publisher that lost its network connects anew while an instance may still hold
+its earlier stream. The newest stream takes over, and it announces that on the
+backplane to the other instances. The sessions of the earlier stream end, and
+their apps hear it: the publisher has stopped the servers of those sessions and
+cannot go on with them. A request that was under way is never sent again.
+
 Sessions of `korat connect` are end-to-end encrypted with keys from an ECDH
 exchange that the publisher signs. HTTP and Space-MCP legs terminate at the Cloud
 and are intentionally not described as end-to-end encrypted.

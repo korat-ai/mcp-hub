@@ -171,7 +171,13 @@ public sealed class NodeGatewayService(
         // gRPC allows one write at a time per stream. Replies written here (Hello, heartbeat,
         // publish and session acks) and frames written by the routing table share this lock; two
         // writes at once fail the stream and drop every session on it.
-        using var peerStalled = new CancellationTokenSource();
+        using var streamEnded = new CancellationTokenSource();
+        void EndStream()
+        {
+            // The caller may hold locks of the stream, so the teardown must not run on this thread.
+            try { _ = streamEnded.CancelAsync(); }
+            catch (ObjectDisposedException) { } // the stream has ended by itself meanwhile
+        }
         // The stream outlives the check of its credential below by days, so it ends when that does.
         using var credentialLost = new CancellationTokenSource();
         using var signInExpired = new CancellationTokenSource();
@@ -181,9 +187,7 @@ public sealed class NodeGatewayService(
         var writer = new PublisherWriter(responseStream, () =>
         {
             logger.LogWarning("Peer stopped reading; ending its stream node={NodeId}", conn.NodeId.Value);
-            // The writer still holds its locks here, so the teardown must not run on this thread.
-            try { _ = peerStalled.CancelAsync(); }
-            catch (ObjectDisposedException) { } // the stream has ended by itself meanwhile
+            EndStream();
         }, callOver: callOver.Token);
         responseStream = writer;
 
@@ -214,7 +218,7 @@ public sealed class NodeGatewayService(
         conn.BearerPresentButInvalid = bearerResult.Outcome == BearerOutcome.Invalid;
 
         using var streamLifetime = CancellationTokenSource.CreateLinkedTokenSource(
-            context.CancellationToken, callOver.Token, peerStalled.Token);
+            context.CancellationToken, callOver.Token, streamEnded.Token);
         var streamToken = streamLifetime.Token;
         if (bearerResult.SsoAcceptedUntil is { } acceptedUntil)
             EndWithSignIn(signInExpired, acceptedUntil);
@@ -283,7 +287,9 @@ public sealed class NodeGatewayService(
                                         () => presence.IsCurrentAsync(connection));
                                 }
                                 streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
-                                    streamToken, registration);
+                                    streamToken, registration,
+                                    ended => sessionTerminator.TerminateSessionsAsync(ended, SessionCloseReason.Completed),
+                                    EndStream);
                                 if (registration is not null)
                                     memberInbox = new MemberPublisherInbox(routingTable, conn.NodeId, streamEpoch, registration,
                                         (notice, ct) => HandleCloseSessionAsync(notice, conn, routingTable,
@@ -525,8 +531,8 @@ public sealed class NodeGatewayService(
                     // ARCH-CRITICAL-1: evict any sessions in which this publisher node participates
                     // so SessionRoutingTable._routes does not grow monotonically. Close the
                     // corresponding SessionGrain best-effort. Only do session cleanup when this
-                    // stream was the authoritative one to avoid double-closing sessions that the
-                    // newer stream will handle itself.
+                    // stream was the authoritative one: the sessions that remain belong to the
+                    // newer stream, and this one's ended when it was replaced.
                     if (wasActiveStream)
                     {
                         foreach (var sessionId in routingTable.FindSessionsForNode(conn.NodeId))
@@ -586,7 +592,7 @@ public sealed class NodeGatewayService(
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid node auth token"));
         }
         // Trailers would wait behind the data the peer does not read. A reset does not.
-        if (peerStalled.IsCancellationRequested)
+        if (streamEnded.IsCancellationRequested)
             context.GetHttpContext().Abort();
         else if (hub.ApplicationStopping.IsCancellationRequested)
             throw new RpcException(new Status(StatusCode.Unavailable, "The hub is stopping"));

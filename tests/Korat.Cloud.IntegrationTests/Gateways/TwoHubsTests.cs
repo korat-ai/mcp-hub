@@ -105,16 +105,77 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         await session.CallAsync("before");
         await AssertWentOverNatsAsync(session);
 
-        var atTheApp = await NextAsync(session.App);
-
-        Assert.Equal(Payload.CloseSession, atTheApp.PayloadCase);
-        Assert.Equal(session.Id, atTheApp.CloseSession.SessionId);
+        await AssertClosesAsync(session.App, session.Id);
         Assert.InRange(DateTimeOffset.UtcNow, expires.AddMilliseconds(-100), expires.AddSeconds(5));
         var end = await Assert.ThrowsAsync<RpcException>(() => NextAsync(session.Publisher));
         Assert.Equal(StatusCode.Unauthenticated, end.StatusCode);
         // The hub of the app has heard it from the hub of the publisher.
         var close = await SeenAsync(1, seen => seen.Subject == session.ToApp && seen.Message.PayloadCase == Payload.CloseSession);
         Assert.Equal(session.Id, close[0].Message.CloseSession.SessionId);
+    }
+
+    /// <summary>
+    /// The computer with the server loses its network without a word and connects anew, to the same
+    /// hub or to that of the app. Its hub still holds the earlier stream and would go on writing to
+    /// it. The app has to hear that its session is over, and a new one has to work.
+    /// </summary>
+    [Theory]
+    [InlineData(PublisherHub, true)]
+    [InlineData(PublisherHub, false)]
+    [InlineData(AppHub, true)]
+    [InlineData(AppHub, false)]
+    public async Task WhenThePublisherConnectsAnew_TheAppHearsThatItsSessionIsOver(string hub, bool answeredBefore)
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        using var silent = people.Publisher;
+        string id;
+        if (answeredBefore)
+        {
+            var session = await OpenAsync(people);
+            await session.CallAsync("before");
+            id = session.Id;
+        }
+        else
+        {
+            id = await RequestSessionAsync(people);
+            await OfferKeyAsync(people, id); // the first message of the session, and nobody answers it
+        }
+
+        using var publisher = await ConnectAsync(hub == AppHub ? _appHub : _publisherHub, hub, "first", "publisher", people.PublisherNode);
+
+        await AssertClosesAsync(people.App, id);
+        await AssertClosesAsync(publisher, id); // it does not know the session and ignores that
+        using var next = await OpenAsync(people with { Publisher = publisher });
+        await next.CallAsync("after");
+
+        // Its hub notices the end of the earlier stream long after.
+        silent.Dispose();
+        await Task.Delay(500);
+        await next.CallAsync("later");
+        var nodes = await fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value).ListNodesAsync();
+        Assert.Equal(NodeStatus.Online, Assert.Single(nodes, node => node.Id == people.PublisherNode).Status);
+    }
+
+    /// <summary>The app is at another hub and has sent the first message of its session. Nobody has answered it.</summary>
+    [Fact]
+    public async Task WhenThePublisherLeaves_TheAppHearsItEvenBeforeTheFirstAnswer()
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        var id = await RequestSessionAsync(people);
+        await OfferKeyAsync(people, id);
+        Assert.Equal(id, (await NextAsync(people.Publisher)).E2EKeyOffer.SessionId);
+
+        people.Publisher.Dispose();
+
+        await AssertClosesAsync(people.App, id);
+        people.App.Dispose();
+    }
+
+    private static async Task AssertClosesAsync(Call peer, string session)
+    {
+        var message = await NextAsync(peer);
+        Assert.Equal(Payload.CloseSession, message.PayloadCase);
+        Assert.Equal(session, message.CloseSession.SessionId);
     }
 
     /// <summary>Every frame that arrived is one that NATS carried, and none of them can be read there.</summary>
@@ -163,7 +224,17 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
 
     // ── a session as an owner's own runtime and app open it ───────────────────
 
-    private async Task<Session> OpenAsync(DateTimeOffset signInExpires)
+    private async Task<Session> OpenAsync(DateTimeOffset signInExpires) => await OpenAsync(await ConnectBothAsync(signInExpires));
+
+    private async Task<Session> OpenAsync(Both both)
+    {
+        var id = await RequestSessionAsync(both);
+        var (publisherCipher, appCipher) = await ExchangeKeysAsync(id, both);
+        return new(id, both.Publisher, publisherCipher, NatsSubjects.Frame(both.PublisherNode), both.App, appCipher, both.ToApp);
+    }
+
+    /// <summary>A publisher and an app that may use its server.</summary>
+    private async Task<Both> ConnectBothAsync(DateTimeOffset signInExpires)
     {
         var subject = _provider.Subject("me");
         var user = await fixture.SeedUserAsync($"{subject}@example.com", "Two hubs");
@@ -189,21 +260,25 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
             .RegisterAsync(new SpaceId(user.SpaceId), appNode, "app");
         var request = await space.CreateAccessRequestAsync(consumer, server.Id, appNode);
         await space.ApproveAccessRequestAsync(request.Id, user.UserId);
-        await app.RequestStream.WriteAsync(new()
-        {
-            RequestSession = new() { RequestId = "r", AgentClientId = consumer.Value, McpServerId = server.Id.Value },
-        });
-        var id = (await NextAsync(app)).SessionOpened.SessionId;
-        var (publisherCipher, appCipher) = await ExchangeKeysAsync(id, publisher, publisherNode, app);
-        return new(id, publisher, publisherCipher, NatsSubjects.Frame(publisherNode), app, appCipher, toApp);
+        return new(publisher, publisherNode, app, toApp, consumer, server.Id, new SpaceId(user.SpaceId));
     }
 
-    private static async Task<(E2eSessionCipher Publisher, E2eSessionCipher App)> ExchangeKeysAsync(
-        string session, Call publisher, NodeId publisherNode, Call app)
+    private sealed record Both(Call Publisher, NodeId PublisherNode, Call App, string ToApp, ConsumerId Consumer, McpServerId Server, SpaceId Space);
+
+    private static async Task<string> RequestSessionAsync(Both both)
+    {
+        await both.App.RequestStream.WriteAsync(new()
+        {
+            RequestSession = new() { RequestId = "r", AgentClientId = both.Consumer.Value, McpServerId = both.Server.Value },
+        });
+        return (await NextAsync(both.App)).SessionOpened.SessionId;
+    }
+
+    private static async Task<(E2eHandshake Key, byte[] Salt)> OfferKeyAsync(Both both, string session)
     {
         var salt = E2eHandshake.GenerateSalt();
-        using var appKey = E2eHandshake.CreateEphemeral();
-        await app.RequestStream.WriteAsync(new()
+        var appKey = E2eHandshake.CreateEphemeral();
+        await both.App.RequestStream.WriteAsync(new()
         {
             E2EKeyOffer = new()
             {
@@ -211,6 +286,14 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
                 PubKey = ByteString.CopyFrom(appKey.ExportSpki()), Salt = ByteString.CopyFrom(salt),
             },
         });
+        return (appKey, salt);
+    }
+
+    private static async Task<(E2eSessionCipher Publisher, E2eSessionCipher App)> ExchangeKeysAsync(string session, Both both)
+    {
+        var (publisher, publisherNode, app) = (both.Publisher, both.PublisherNode, both.App);
+        var (key, salt) = await OfferKeyAsync(both, session);
+        using var appKey = key;
         var offer = (await NextAsync(publisher)).E2EKeyOffer;
         using var publisherKey = E2eHandshake.CreateEphemeral();
         var transcript = E2eHandshake.BuildTranscriptHash(session, offer.AgentClientId, publisherNode.Value,

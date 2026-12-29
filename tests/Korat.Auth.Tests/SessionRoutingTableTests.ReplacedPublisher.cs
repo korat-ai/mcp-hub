@@ -1,0 +1,434 @@
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+using Google.Protobuf;
+using Grpc.Core;
+using Korat.Cloud.Gateways;
+using Korat.Domain;
+using Korat.Relay.V1;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Korat.Auth.Tests;
+
+// A publisher that lost its network without a word connects anew, while the hub still holds the
+// earlier stream. The publisher cannot go on with the sessions of that one, so their apps have to
+// hear of it, and everything that begins afterwards has to work.
+public partial class SessionRoutingTableTests
+{
+    private static readonly NodeId Neighbor = new("neighbor-node");
+
+    [Fact]
+    public async Task ANewPublisherStream_EndsTheSessionsOfTheEarlierOneOnly()
+    {
+        await using var hub = new Hub(new NullRelayBackplane());
+        var (before, after, neighbor) = (new Inbox(), new Inbox(), new Inbox());
+        var first = await hub.RegisterAsync(Publisher, before);
+        await hub.RegisterAsync(Neighbor, neighbor);
+        Assert.True(await hub.SendAsync("in-use"));
+        Assert.True(await hub.SendAsync("of-the-neighbor", Neighbor));
+        hub.Open("not-used-yet");
+
+        await hub.RegisterAsync(Publisher, after);
+
+        Assert.Equal(["in-use"], hub.Ended);
+        Assert.False(await hub.SendAsync("in-use"));
+        Assert.True(await hub.SendAsync("not-used-yet"));
+        Assert.True(await hub.SendAsync("of-the-neighbor", Neighbor));
+        Assert.Equal(["not-used-yet"], after.Sessions);
+        Assert.Equal(["in-use"], before.Sessions);
+        Assert.Equal(["of-the-neighbor", "of-the-neighbor"], neighbor.Sessions);
+
+        // The hub notices the end of the earlier stream long after.
+        Assert.False(await hub.Table.UnregisterStreamAsync(Publisher, first));
+        Assert.True(await hub.SendAsync("not-used-yet"));
+        Assert.Equal(["in-use"], hub.Ended);
+    }
+
+    [Fact]
+    public async Task AThirdPublisherStream_EndsTheSessionsOfTheSecond()
+    {
+        await using var hub = new Hub(new NullRelayBackplane());
+        var streams = new[] { new Inbox(), new Inbox(), new Inbox() };
+        var epochs = new List<Guid>();
+        foreach (var (stream, session) in streams.Zip(["one", "two", "three"]))
+        {
+            epochs.Add(await hub.RegisterAsync(Publisher, stream));
+            Assert.True(await hub.SendAsync(session));
+        }
+
+        Assert.Equal(["one", "two"], hub.Ended);
+        Assert.False(await hub.Table.UnregisterStreamAsync(Publisher, epochs[1]));
+        Assert.False(await hub.Table.UnregisterStreamAsync(Publisher, epochs[0]));
+        Assert.True(await hub.SendAsync("three"));
+        Assert.Equal(["three", "three"], streams[2].Sessions);
+        Assert.True(await hub.Table.UnregisterStreamAsync(Publisher, epochs[2]));
+    }
+
+    [Fact]
+    public async Task ASessionThatEnded_IsNotEndedAgain()
+    {
+        await using var hub = new Hub(new NullRelayBackplane());
+        await hub.RegisterAsync(Publisher, new Inbox());
+        foreach (var session in new[] { "closed-by-the-app", "closed-by-the-publisher", "open" })
+            Assert.True(await hub.SendAsync(session));
+        await hub.Table.SendToNodeAsync(Publisher, new GatewayToNodeMessage
+        {
+            CloseSession = new CloseSession { SessionId = "closed-by-the-app" }
+        }, default);
+        hub.Table.EndSession(new SessionId("closed-by-the-publisher"), SessionCloseReason.Completed);
+
+        await hub.RegisterAsync(Publisher, new Inbox());
+
+        Assert.Equal(["open"], hub.Ended);
+    }
+
+    [Fact]
+    public async Task ANewPublisherStreamOnAnotherHub_TakesOver()
+    {
+        var bus = new Bus();
+        await using var earlierHub = new Hub(bus);
+        await using var laterHub = new Hub(bus);
+        await using var thirdHub = new Hub(bus);
+        var (before, after) = (new Inbox(), new Inbox());
+        var first = await earlierHub.RegisterAsync(Publisher, before);
+        Assert.True(await earlierHub.SendAsync("app-at-the-earlier-hub"));
+        Assert.True(await thirdHub.SendAsync("app-at-a-third-hub"));
+        await before.WaitForAsync(2);
+        await Task.Delay(600); // the streams do not begin at the same moment
+
+        await laterHub.RegisterAsync(Publisher, after);
+
+        await earlierHub.WaitForEndedAsync(2);
+        Assert.Equal(["app-at-a-third-hub", "app-at-the-earlier-hub"], earlierHub.Ended.Order());
+        // The app at the earlier hub must not write to the stream that nobody reads.
+        Assert.True(await earlierHub.SendAsync("new-at-the-earlier-hub"));
+        Assert.True(await thirdHub.SendAsync("new-at-a-third-hub"));
+        Assert.True(await laterHub.SendAsync("new-at-the-later-hub"));
+        await after.WaitForAsync(3);
+        Assert.Equal(["new-at-a-third-hub", "new-at-the-earlier-hub", "new-at-the-later-hub"], after.Sessions.Order());
+        Assert.Equal(2, before.Sessions.Count);
+
+        // The hub notices the end of the earlier stream long after. Its inbox handled the
+        // announcement itself, so this would hang if that had waited for its own end.
+        Assert.False(await earlierHub.Table.UnregisterStreamAsync(Publisher, first).WaitAsync(Deadline));
+        Assert.Equal(1, bus.Inboxes); // that of the later stream
+        Assert.False(before.CallEnded);
+        Assert.Equal(2, earlierHub.Ended.Count);
+        Assert.Empty(laterHub.Ended);
+        Assert.True(await earlierHub.SendAsync("new-at-the-earlier-hub"));
+        await after.WaitForAsync(4);
+    }
+
+    /// <summary>
+    /// The publisher gives up an attempt to connect and makes another one, and both reach their hubs
+    /// at the same moment. NATS keeps the order of one sender only, so the two streams may disagree
+    /// about which is the newer one. In the end the live publisher serves every app.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhenAPublisherConnectsToTwoHubsAtOnce_TheLiveStreamServes(bool? ownAnnouncementFirst)
+    {
+        for (var round = 0; round < 50; round++)
+        {
+            var bus = new Bus { OwnFirst = ownAnnouncementFirst };
+            await using var one = new Hub(bus);
+            await using var two = new Hub(bus);
+            await using var third = new Hub(bus);
+            var (dead, live) = (new Inbox(), new Inbox());
+            var epochs = await Task.WhenAll(
+                Task.Run(() => one.RegisterAsync(Publisher, dead)),
+                Task.Run(() => two.RegisterAsync(Publisher, live)));
+            await bus.SettleAsync();
+            if (live.CallEnded)
+            {
+                await two.Table.UnregisterStreamAsync(Publisher, epochs[1]);
+                await two.RegisterAsync(Publisher, live = new Inbox());
+                await bus.SettleAsync();
+            }
+
+            foreach (var (hub, session) in new[] { (one, "at-one"), (two, "at-two"), (third, "at-a-third") })
+                Assert.True(await hub.SendAsync(session));
+            await bus.SettleAsync();
+            Assert.Equal(["at-a-third", "at-one", "at-two"], live.Sessions.Order());
+            Assert.Empty(dead.Sessions);
+            Assert.False(await one.Table.UnregisterStreamAsync(Publisher, epochs[0]));
+        }
+    }
+
+    /// <summary>
+    /// Apps begin sessions without a pause while the publisher connects again and again, now to one
+    /// hub and now to the other. A session either ends or has the last stream: no app waits for an
+    /// answer from a stream that is no longer in use.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NoSessionIsForgotten_WhilePublisherStreamsAreReplaced(bool sendersPassEachOther)
+    {
+        var bus = new Bus { Mixes = sendersPassEachOther };
+        await using var one = new Hub(bus);
+        await using var two = new Hub(bus);
+        await using var third = new Hub(bus);
+        Hub[] hubs = [one, two, third];
+        var streams = new List<Inbox> { new() };
+        await one.RegisterAsync(Publisher, streams[0]);
+        using var enough = new CancellationTokenSource();
+        var apps = hubs.Select((hub, h) => Task.Run(async () =>
+        {
+            var count = 0;
+            for (; !enough.IsCancellationRequested; count++)
+            {
+                await hub.SendAsync($"{h}-{count}");
+                await Task.Yield();
+            }
+            return count;
+        })).ToArray();
+
+        for (var i = 1; i <= 60; i++)
+        {
+            streams.Add(new Inbox());
+            await hubs[Random.Shared.Next(2)].RegisterAsync(Publisher, streams[^1]);
+            await Task.Delay(1);
+        }
+        await enough.CancelAsync();
+        var sent = await Task.WhenAll(apps);
+        await bus.SettleAsync();
+
+        var got = streams.SelectMany((stream, i) => stream.Sessions.Select(session => (session, i)))
+            .ToLookup(x => x.session, x => x.i);
+        var ended = hubs.SelectMany(hub => hub.Ended).ToHashSet();
+        var all = sent.SelectMany((count, h) => Enumerable.Range(0, count).Select(n => $"{h}-{n}")).ToArray();
+        Assert.True(all.Length > 60, $"Only {all.Length} sessions began.");
+        Assert.All(all, session => Assert.True(ended.Contains(session) || got[session].SequenceEqual([streams.Count - 1]),
+            $"{session}: streams [{string.Join(", ", got[session])}] of {streams.Count}, not ended"));
+        // Two streams can get the same message only when senders pass each other, and never for a session that goes on.
+        Assert.True(sendersPassEachOther || all.All(session => got[session].Count() <= 1));
+    }
+
+    [Fact]
+    public async Task APublisherServes_WhenItsAnnouncementIsLost()
+    {
+        var bus = new Bus { LosesAnnouncements = true };
+        await using var hub = new Hub(bus);
+        await using var third = new Hub(bus);
+        var stream = new Inbox();
+
+        await hub.RegisterAsync(Publisher, stream).WaitAsync(Deadline);
+
+        Assert.True(await third.SendAsync("one"));
+        await stream.WaitForAsync(1);
+    }
+
+    /// <summary>A hub of the version before the announcement hands it to its publisher, so it has to be harmless.</summary>
+    [Fact]
+    public void TheAnnouncement_ClosesASessionThatNeverExisted()
+    {
+        var epoch = Guid.NewGuid();
+        var message = PublisherAnnouncement.Create(epoch);
+
+        Assert.Equal(GatewayToNodeMessage.PayloadOneofCase.CloseSession, message.PayloadCase);
+        Assert.Equal(epoch.ToString("N"), message.CloseSession.SessionId);
+    }
+
+    private sealed class Hub : IAsyncDisposable
+    {
+        private readonly ConcurrentQueue<string> _ended = new();
+
+        public Hub(Bus bus) : this(new Bus.Connection(bus)) { }
+
+        public Hub(IRelayBackplane backplane) => Table = new(backplane, new FakeResolver(), NoopInspector(),
+            _ => new FakeSessionGrain(), _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance);
+
+        public SessionRoutingTable Table { get; }
+        public IReadOnlyCollection<string> Ended => _ended;
+
+        public Task<Guid> RegisterAsync(NodeId node, Inbox stream) =>
+            Table.RegisterStreamAsync(node, stream, default, null, sessions =>
+            {
+                foreach (var session in sessions) _ended.Enqueue(session.Value);
+                return Task.CompletedTask;
+            }, () => stream.CallEnded = true);
+
+        public void Open(string session, NodeId? publisher = null) =>
+            Table.OpenSession(new SessionId(session), Agent, publisher ?? Publisher, Server, Space);
+
+        /// <summary>A message of an app at this hub. The first one also opens the session.</summary>
+        public Task<bool> SendAsync(string session, NodeId? publisher = null)
+        {
+            if (!_ended.Contains(session) && Table.GetParticipants(new SessionId(session)) is null) Open(session, publisher);
+            return Table.ForwardFrameAsync(Agent,
+                new RelayFrame { SessionId = session, Direction = "client_to_server", Ciphertext = ByteString.Empty }, default);
+        }
+
+        public Task WaitForEndedAsync(int count) => WaitForCountAsync(() => _ended.Count, count);
+        public ValueTask DisposeAsync() => Table.DisposeAsync();
+    }
+
+    private static async Task WaitForCountAsync(Func<int> actual, int expected)
+    {
+        using var deadline = new CancellationTokenSource(Deadline);
+        while (actual() < expected) await Task.Delay(1, deadline.Token);
+        Assert.Equal(expected, actual());
+    }
+
+    /// <summary>The stream to a publisher.</summary>
+    private sealed class Inbox : IAsyncStreamWriter<GatewayToNodeMessage>
+    {
+        private readonly ConcurrentQueue<GatewayToNodeMessage> _written = new();
+        public WriteOptions? WriteOptions { get; set; }
+        public volatile bool CallEnded;
+
+        /// <summary>The session of each frame.</summary>
+        public IReadOnlyCollection<string> Sessions =>
+            [.. _written.Where(message => message.Frame is not null).Select(message => message.Frame.SessionId)];
+
+        public Task WaitForAsync(int frames) => WaitForCountAsync(() => Sessions.Count, frames);
+
+        public Task WriteAsync(GatewayToNodeMessage message)
+        {
+            _written.Enqueue(message);
+            return Task.CompletedTask;
+        }
+
+        public Task WriteAsync(GatewayToNodeMessage message, CancellationToken cancellationToken) => WriteAsync(message);
+    }
+
+    /// <summary>
+    /// What NATS does with the messages for a node. All inboxes of the node get them. An inbox keeps
+    /// the order of each sender, but two senders may pass each other, in every inbox differently. An
+    /// inbox has a loop that waits for its handler, and disposing the inbox waits for the loop.
+    /// </summary>
+    private sealed class Bus
+    {
+        private readonly Lock _gate = new();
+        private readonly List<Subscription> _subscriptions = [];
+        private readonly List<(Guid Epoch, Connection Sender)> _together = [];
+
+        public bool LosesAnnouncements { get; init; }
+        /// <summary>Senders pass each other now and then.</summary>
+        public bool Mixes { get; init; }
+        /// <summary>Two announcements come at once, and every inbox gets that of its own hub first, or last.</summary>
+        public bool? OwnFirst { get; set; }
+        public int Inboxes { get { lock (_gate) return _subscriptions.Count; } }
+
+        /// <summary>Until every inbox has handled everything that was sent.</summary>
+        public async Task SettleAsync()
+        {
+            using var deadline = new CancellationTokenSource(Deadline);
+            while (true)
+            {
+                lock (_gate)
+                {
+                    foreach (var inbox in _subscriptions) inbox.Release();
+                    if (_subscriptions.All(inbox => inbox.Waiting == 0)) return;
+                }
+                await Task.Delay(1, deadline.Token);
+            }
+        }
+
+        /// <summary>That of one hub.</summary>
+        public sealed class Connection(Bus bus) : IRelayBackplane, IPublisherAnnouncements
+        {
+            public Task<bool> PublishToNodeAsync(NodeId target, GatewayToNodeMessage message, CancellationToken cancellationToken)
+            {
+                lock (bus._gate)
+                    foreach (var inbox in bus._subscriptions.Where(inbox => inbox.Node == target))
+                        inbox.Accept(this, message.Clone());
+                return Task.FromResult(true);
+            }
+
+            public Task<bool> AnnouncePublisherAsync(NodeId publisher, Guid epoch, CancellationToken ct)
+            {
+                if (bus.LosesAnnouncements) return Task.FromResult(true);
+                lock (bus._gate)
+                {
+                    if (bus.OwnFirst is not { } ownFirst)
+                        return PublishToNodeAsync(publisher, PublisherAnnouncement.Create(epoch), ct);
+                    bus._together.Add((epoch, this));
+                    if (bus._together.Count < 2) return Task.FromResult(true);
+                    bus.OwnFirst = null;
+                    foreach (var inbox in bus._subscriptions)
+                        foreach (var sent in bus._together.OrderBy(sent => sent.Sender == inbox.Owner != ownFirst))
+                            inbox.Accept(sent.Sender, PublisherAnnouncement.Create(sent.Epoch));
+                }
+                return Task.FromResult(true);
+            }
+
+            public Task<IAsyncDisposable> SubscribeNodeAsync(NodeId nodeId,
+                Func<GatewayToNodeMessage, CancellationToken, Task> onMessage, CancellationToken cancellationToken)
+            {
+                var subscription = new Subscription(bus, this, nodeId, onMessage);
+                lock (bus._gate)
+                {
+                    // The hub waits until the server knows the inbox. What was sent before that has arrived by then.
+                    foreach (var inbox in bus._subscriptions) inbox.Release();
+                    bus._subscriptions.Add(subscription);
+                }
+                return Task.FromResult<IAsyncDisposable>(subscription);
+            }
+
+            public Task<bool> PublishToConnectionAsync(ConnectionId target, GatewayToNodeMessage message,
+                CancellationToken cancellationToken) => throw new NotSupportedException();
+
+            public Task<IAsyncDisposable> SubscribeConnectionAsync(ConnectionId connectionId,
+                Func<GatewayToNodeMessage, CancellationToken, Task> onMessage, CancellationToken cancellationToken) =>
+                throw new NotSupportedException();
+        }
+
+        private sealed class Subscription : IAsyncDisposable
+        {
+            private readonly Bus _bus;
+            private readonly Channel<GatewayToNodeMessage> _messages = Channel.CreateUnbounded<GatewayToNodeMessage>();
+            private readonly CancellationTokenSource _over = new();
+            private readonly Task _loop;
+            private (Connection Sender, GatewayToNodeMessage Message)? _late;
+            private int _waiting;
+
+            public Subscription(Bus bus, Connection owner, NodeId node, Func<GatewayToNodeMessage, CancellationToken, Task> onMessage)
+            {
+                (_bus, Owner, Node) = (bus, owner, node);
+                _loop = Task.Run(async () =>
+                {
+                    await foreach (var message in _messages.Reader.ReadAllAsync(_over.Token))
+                    {
+                        await onMessage(message, _over.Token);
+                        Interlocked.Decrement(ref _waiting);
+                    }
+                });
+            }
+
+            public Connection Owner { get; }
+            public NodeId Node { get; }
+            public int Waiting => Volatile.Read(ref _waiting);
+
+            // Under the gate of the bus, as Release.
+            public void Accept(Connection sender, GatewayToNodeMessage message)
+            {
+                Interlocked.Increment(ref _waiting);
+                if (_late?.Sender == sender) Release();
+                if (_late is null && _bus.Mixes && Random.Shared.Next(3) == 0)
+                {
+                    _late = (sender, message);
+                    return;
+                }
+                _messages.Writer.TryWrite(message);
+                Release();
+            }
+
+            public void Release()
+            {
+                if (_late is { } late) _messages.Writer.TryWrite(late.Message);
+                _late = null;
+            }
+
+            public async ValueTask DisposeAsync()
+            {
+                lock (_bus._gate) _bus._subscriptions.Remove(this);
+                await _over.CancelAsync();
+                try { await _loop; }
+                catch (OperationCanceledException) { /* its usual end */ }
+            }
+        }
+    }
+}

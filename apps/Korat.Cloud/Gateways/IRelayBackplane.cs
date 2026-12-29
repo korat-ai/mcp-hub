@@ -12,6 +12,32 @@ internal interface IMemberBackplane
 }
 
 /// <summary>
+/// Tells every machine with a stream of a publisher that the publisher has a new one. The sender
+/// receives the message too. It travels among the messages for the node: those before it are for the
+/// earlier stream, those after it for the new one.
+/// </summary>
+internal interface IPublisherAnnouncements
+{
+    /// <summary>Returns false when it was not sent.</summary>
+    Task<bool> AnnouncePublisherAsync(NodeId publisher, Guid epoch, CancellationToken ct);
+}
+
+/// <summary>
+/// The announcement closes a session that never existed. During a rolling upgrade an earlier version
+/// of the hub hands it to its publisher, and both ignore it, while an unknown message stops the Rust
+/// publisher.
+/// </summary>
+internal static class PublisherAnnouncement
+{
+    internal const string Reason = "publisher-connected";
+
+    internal static GatewayToNodeMessage Create(Guid epoch) => new()
+    {
+        CloseSession = new CloseSession { SessionId = epoch.ToString("N"), Reason = Reason }
+    };
+}
+
+/// <summary>
 /// 009-nats-relay-backplane: cross-machine transport for relay messages. Lets a frame
 /// reach a node connected to a DIFFERENT machine. The in-process fast path
 /// (<see cref="SessionRoutingTable"/>) handles same-machine peers; this backplane handles

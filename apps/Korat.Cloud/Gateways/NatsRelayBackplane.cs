@@ -16,7 +16,7 @@ namespace Korat.Cloud.Gateways;
 /// connection subjects can never alias node subjects regardless of encoded id values.
 /// </summary>
 public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBackplane> logger)
-    : IRelayBackplane, IMemberBackplane
+    : IRelayBackplane, IMemberBackplane, IPublisherAnnouncements
 {
     public async Task<bool> PublishToNodeAsync(NodeId target, GatewayToNodeMessage message, CancellationToken cancellationToken)
     {
@@ -54,6 +54,9 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
             throw;
         }
     }
+
+    Task<bool> IPublisherAnnouncements.AnnouncePublisherAsync(NodeId publisher, Guid epoch, CancellationToken ct) =>
+        PublishToNodeAsync(publisher, PublisherAnnouncement.Create(epoch), ct);
 
     async Task<IAsyncDisposable> IMemberBackplane.SubscribeMemberAsync(NodeId publisher,
         Func<MemberForward, CancellationToken, Task> receive, CancellationToken ct)
