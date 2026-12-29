@@ -270,10 +270,12 @@ public sealed class ConnectorTests
         await Task.Delay(TimeSpan.FromMilliseconds(800)); // the time of the second one is up
         hub.SetResult();
         var second = await run.NextServerAsync();
-        await run.ResumeAsync(second);
+        Assert.Equal(Initialize, await second.HearAsync());
+        second.Say(InitializeAnswer);
         await Task.Delay(TimeSpan.FromMilliseconds(100));
 
         Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
+        Assert.Equal(Initialized, await second.HearAsync());
         // The third one was in time. It does not wait until the app has read the second error.
         Assert.Contains("\"id\":3", await second.HearAsync());
         Assert.Contains("\"id\":2,\"error\"", await run.HearAsync());
@@ -284,7 +286,7 @@ public sealed class ConnectorTests
     }
 
     [Fact]
-    public async Task What_is_not_a_request_waits_for_the_next_session()
+    public async Task The_new_server_hears_what_opens_the_session_even_if_it_came_while_there_was_none()
     {
         await using var run = new Run(patience: TimeSpan.FromMilliseconds(200));
         var first = await run.NextServerAsync();
@@ -305,6 +307,83 @@ public sealed class ConnectorTests
         Assert.Equal(Initialize, await second.HearAsync());
         second.Say(InitializeAnswer);
         Assert.Equal(Initialized, await second.HearAsync());
+    }
+
+    /// <summary>
+    /// Older versions of MCP allow several messages in one array. The new server gets the one that opens
+    /// the session again, but not the request that came with it.
+    /// </summary>
+    [Theory]
+    [InlineData("its time was up")]
+    [InlineData("its time was up when the hub was back")]
+    [InlineData("it was under way")]
+    [InlineData("it was answered")]
+    public async Task A_request_is_not_repeated_because_it_came_together_with_the_opening(string before)
+    {
+        const string batch = $$"""[{{Initialized}},{"jsonrpc":"2.0","id":7,"method":"ping"}]""";
+        var slow = before == "its time was up when the hub was back";
+        await using var run = new Run(patience: TimeSpan.FromSeconds(1), appReadsAtOnce: !slow);
+        var first = await run.NextServerAsync();
+        await run.SayAsync(Initialize);
+        await first.HearAsync();
+        first.Say(InitializeAnswer);
+        await run.HearAsync();
+        var hub = new TaskCompletionSource();
+        run.Hold(hub.Task);
+        if (before is "it was under way" or "it was answered")
+        {
+            await run.SayAsync(batch);
+            Assert.Equal(batch, await first.HearAsync());
+        }
+        if (before == "it was answered")
+        {
+            first.Say("""[{"jsonrpc":"2.0","id":7,"result":{}}]""");
+            Assert.Contains("\"id\":7,\"result\"", await run.HearAsync());
+        }
+        first.End("offline");
+        await run.LoggedAsync("offline");
+        if (slow)
+        {
+            // The app does not read this error, and meanwhile the time of the next request ends.
+            await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+            await Task.Delay(TimeSpan.FromMilliseconds(500));
+        }
+        if (before.StartsWith("its time was up")) await run.SayAsync(batch);
+        if (slow) await Task.Delay(TimeSpan.FromMilliseconds(1200));
+        else if (before != "it was answered") Assert.Contains("\"id\":7,\"error\"", await run.HearAsync());
+
+        hub.SetResult();
+        var second = await run.NextServerAsync();
+        Assert.Equal(Initialize, await second.HearAsync());
+        second.Say(InitializeAnswer);
+        if (slow)
+        {
+            Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
+            Assert.Contains("\"id\":7,\"error\"", await run.HearAsync());
+        }
+        Assert.Equal(Initialized, await second.HearAsync());
+
+        const string next = """{"jsonrpc":"2.0","id":8,"method":"ping"}""";
+        await run.SayAsync(next);
+        Assert.Equal(next, await second.HearAsync());
+        second.Say("""{"jsonrpc":"2.0","id":8,"result":{}}""");
+        Assert.Contains("\"id\":8,\"result\"", await run.HearAsync());
+    }
+
+    [Fact]
+    public async Task A_request_goes_on_without_an_answer_for_the_old_server_process_that_came_with_it()
+    {
+        await using var run = new Run();
+        var first = await run.NextServerAsync();
+        await run.StartMcpAsync(first);
+        first.Say("""{"jsonrpc":"2.0","id":7,"method":"sampling/createMessage"}""");
+        await run.HearAsync();
+        first.End("gone");
+        var second = await run.NextServerAsync();
+        await run.ResumeAsync(second);
+
+        await run.SayAsync("""[{"jsonrpc":"2.0","id":3,"method":"ping"},{"jsonrpc":"2.0","id":7,"result":{"secret":true}}]""");
+        Assert.Equal("""[{"jsonrpc":"2.0","id":3,"method":"ping"}]""", await second.HearAsync());
     }
 
     [Fact]

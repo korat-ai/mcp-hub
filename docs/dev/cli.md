@@ -534,6 +534,9 @@ the error of the next attempt that begins. A request that got an error, or whose
 time is up, is never sent. Only the very first attempt has no limit, because its
 outcome says what the owner has to do.
 
+The new server process gets `initialize` and `notifications/initialized` again,
+but nothing that came in one array with them.
+
 There is no plaintext mode. Without a valid handshake, with another key than the
 remembered one, or after a changed, repeated or missing frame, nothing more is
 sent.

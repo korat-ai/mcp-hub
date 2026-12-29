@@ -40,9 +40,8 @@ internal sealed class Connector(
     private readonly Channel<(byte[] Line, TimeSpan Came)> _fromApp = Channel.CreateBounded<(byte[], TimeSpan)>(
         new BoundedChannelOptions(64) { SingleReader = true, SingleWriter = true });
 
-    // What was taken out of it without a session. It is for the next one, except for requests that get an
-    // error before.
-    private readonly List<(byte[] Line, bool Asks, TimeSpan Came)> _waiting = [];
+    // What was taken out of it without a session. It is for the next one, unless its time is up before.
+    private readonly Queue<(byte[] Line, bool Asks, TimeSpan Came)> _waiting = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     // Requests without an answer: the key of the ID, and the ID as the app wrote it. The two
@@ -184,19 +183,17 @@ internal sealed class Connector(
 
     private async Task ToServerAsync(IServerSession session, CancellationToken ct)
     {
-        while (_waiting.Count > 0)
-        {
-            var line = _waiting[0].Line;
-            _waiting.RemoveAt(0);
-            await PassOnAsync(line);
-        }
+        // Not before: until now, the app can have sent it without a session, and its time can be up.
+        if (_protocolVersion is not null && _initialized is { } initialized) await session.SendAsync(initialized, ct);
+        while (_waiting.TryDequeue(out var sent))
+            await PassOnAsync(sent.Line);
         while (await _fromApp.Reader.WaitToReadAsync(ct))
             while (_fromApp.Reader.TryRead(out var sent))
                 await PassOnAsync(sent.Line);
 
         async Task PassOnAsync(byte[] line)
         {
-            if (NoteFromApp(line)) await session.SendAsync(line, ct);
+            if (NoteFromApp(line) is { } current) await session.SendAsync(current, ct);
         }
     }
 
@@ -240,13 +237,14 @@ internal sealed class Connector(
         {
             throw new ConnectorException("The new server process did not answer.");
         }
-        if (_initialized is not null) await session.SendAsync(_initialized, stop);
     }
 
     // ── Without a session ─────────────────────────────────────────────────────
 
-    /// <summary>When the first of the requests came that wait for a session.</summary>
-    private TimeSpan? WaitingSince => _waiting.Where(sent => sent.Asks).Select(sent => (TimeSpan?)sent.Came).FirstOrDefault();
+    private bool RequestWaits => _waiting.Any(sent => sent.Asks);
+
+    /// <summary>When the time of the first waiting message is up.</summary>
+    private TimeSpan? NextEnd => _waiting.TryPeek(out var first) ? first.Came + Patience : null;
 
     /// <summary>
     /// Waits until the next attempt is due. A request brings it forward. False: the app closed its end.
@@ -259,10 +257,9 @@ internal sealed class Connector(
         while (!stop.IsCancellationRequested)
         {
             await AnswerWaitingAsync(reason, _clock.Elapsed - Patience);
-            var since = WaitingSince;
-            var due = start + (since is null ? pause : whenAsked);
+            var due = start + (RequestWaits ? whenAsked : pause);
             if (_clock.Elapsed >= due) break;
-            if (!await ListenAsync(since + Patience < due ? since + Patience : due, stop)) return false;
+            if (!await ListenAsync(NextEnd < due ? NextEnd : due, stop)) return false;
         }
         return true;
     }
@@ -273,7 +270,7 @@ internal sealed class Connector(
         while (!over.IsCancellationRequested)
         {
             await AnswerWaitingAsync(reason, _clock.Elapsed - Patience);
-            if (!await ListenAsync(WaitingSince + Patience, over)) return false;
+            if (!await ListenAsync(NextEnd, over)) return false;
         }
         return true;
     }
@@ -299,7 +296,7 @@ internal sealed class Connector(
             do
             {
                 if (await _fromApp.Reader.WaitToReadAsync(over.Token)) continue;
-                if (WaitingSince is null) return false;
+                if (!RequestWaits) return false;
                 await Task.Delay(Timeout.InfiniteTimeSpan, over.Token);
             }
             while (!TakeFromApp());
@@ -315,24 +312,20 @@ internal sealed class Connector(
         while (_fromApp.Reader.TryRead(out var sent))
         {
             var asks = Array.Exists(Parse(sent.Line), message => message.IsRequest);
-            _waiting.Add((sent.Line, asks, sent.Came));
+            _waiting.Enqueue((sent.Line, asks, sent.Came));
             asked |= asks;
         }
         return asked;
     }
 
     /// <summary>
-    /// Takes out the requests that have been waiting since <paramref name="then"/> or longer, so they are
-    /// never sent. Returns the IDs of all open requests, which now need an error.
+    /// Takes out what has been waiting since <paramref name="then"/> or longer, so it is never sent.
+    /// Returns the IDs of all open requests, which now need an error.
     /// </summary>
     private string[] TakeBack(TimeSpan then)
     {
-        _waiting.RemoveAll(sent =>
-        {
-            var tooLate = sent.Asks && sent.Came <= then;
-            if (tooLate) NoteFromApp(sent.Line);
-            return tooLate;
-        });
+        while (_waiting.TryPeek(out var sent) && sent.Came <= then)
+            NoteFromApp(_waiting.Dequeue().Line);
         lock (_asked)
         {
             string[] ids = [.. _askedByApp.Values];
@@ -356,27 +349,35 @@ internal sealed class Connector(
 
     // ── Messages ──────────────────────────────────────────────────────────────
 
-    /// <summary>False: the message answers a server process that is gone, so nobody waits for it.</summary>
-    private bool NoteFromApp(byte[] line)
+    /// <summary>
+    /// Returns what the server is to get: all of it except answers for a server process that is gone,
+    /// because nobody waits for them. Null: nothing.
+    /// </summary>
+    private byte[]? NoteFromApp(byte[] line)
     {
-        var deliver = true;
+        var messages = Parse(line);
         lock (_asked)
         {
-            foreach (var message in Parse(line))
-            {
-                if (message.IsRequest)
-                {
-                    _askedByApp[message.Key!] = message.Id!;
-                    if (message.Method == "initialize")
-                        (_initialize, _initialized, _protocolVersion) = ((message.Key!, line), null, null);
-                }
-                else if (message.IsResponse)
-                    deliver = _askedByServer.Remove(message.Key!);
-                else if (message.Method == "notifications/initialized")
-                    _initialized = line;
-            }
+            var current = Array.FindAll(messages, Note);
+            if (current.Length == messages.Length) return line;
+            if (current.Length == 0) return null;
+            var texts = current.Select(message => Encoding.UTF8.GetString(message.Line).TrimEnd());
+            return Encoding.UTF8.GetBytes($"[{string.Join(',', texts)}]\n");
         }
-        return deliver;
+
+        bool Note(Message message)
+        {
+            if (message.IsResponse) return _askedByServer.Remove(message.Key!);
+            if (message.IsRequest)
+            {
+                _askedByApp[message.Key!] = message.Id!;
+                if (message.Method == "initialize")
+                    (_initialize, _initialized, _protocolVersion) = ((message.Key!, message.Line), null, null);
+            }
+            else if (message.Method == "notifications/initialized")
+                _initialized = message.Line;
+            return true;
+        }
     }
 
     private void NoteFromServer(byte[] line)
@@ -396,7 +397,8 @@ internal sealed class Connector(
     /// <param name="Id">The ID as it is written in the message.</param>
     /// <param name="Key">The ID in one spelling, because the other end may write a string differently.</param>
     /// <param name="ProtocolVersion">From the answer to <c>initialize</c>.</param>
-    private sealed record Message(string? Method, string? Id, string? Key, string? ProtocolVersion)
+    /// <param name="Line">The message alone, also when it came together with others.</param>
+    private sealed record Message(string? Method, string? Id, string? Key, string? ProtocolVersion, byte[] Line)
     {
         public bool IsRequest => Method is not null && Id is not null;
         public bool IsResponse => Method is null && Id is not null;
@@ -409,15 +411,15 @@ internal sealed class Connector(
         {
             using var json = JsonDocument.Parse(line);
             return json.RootElement.ValueKind == JsonValueKind.Array
-                ? [.. json.RootElement.EnumerateArray().Select(Read)]
-                : [Read(json.RootElement)];
+                ? [.. json.RootElement.EnumerateArray().Select(message => Read(message, Encoding.UTF8.GetBytes(message.GetRawText() + "\n")))]
+                : [Read(json.RootElement, line)];
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return []; // for the other end to refuse
         }
 
-        static Message Read(JsonElement message)
+        static Message Read(JsonElement message, byte[] line)
         {
             JsonElement? id = message.TryGetProperty("id", out var i) && i.ValueKind is JsonValueKind.String or JsonValueKind.Number ? i : null;
             return new(
@@ -425,7 +427,8 @@ internal sealed class Connector(
                 id?.GetRawText(),
                 id is { ValueKind: JsonValueKind.String } text ? "\"" + text.GetString() : id?.GetRawText(),
                 message.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object
-                    ? Text(result, "protocolVersion") : null);
+                    ? Text(result, "protocolVersion") : null,
+                line);
         }
 
         static string? Text(JsonElement from, string name) =>
