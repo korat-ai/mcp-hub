@@ -27,18 +27,24 @@ public sealed partial class OrganizationPublicationWebTests
         {
             var baseline = Assert.Single(await entry.WritesAsync());
             Assert.NotNull(baseline.ConfirmedAt);
-            var reached = NewStopSignal();
+            var reached = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var held = NewStopSignal();
             pause.Interrupt = (_, _, _) =>
             {
-                reached.TrySetResult();
+                // Capture this at interception, before scheduling the observer.
+                // The HTTP handler can finish while the write is still paused.
+                reached.TrySetResult(requestFinished.Task.IsCompleted);
                 // A cancellation callback must not release the writer or let it
                 // acknowledge a second time while the parent reads the database.
                 return held.Task;
             };
             pause.Arm(entry);
             var request = entry.SendAsync();
-            await reached.Task.WaitAsync(entry.Token);
+            Assert.False(await reached.Task.WaitAsync(entry.Token));
+            // Exercise a slow observer deterministically. The normal confirmation
+            // deadline can elapse without releasing the blocked database operation.
+            if (stage is "returned" or "confirmed" && mode == "on")
+                await requestFinished.Task.WaitAsync(entry.Token);
             var result = await AssertOneActionSourceAsync(entry);
             var output = await ReadHttpOutputAsync(entry, result);
             Assert.NotNull(output);
@@ -64,8 +70,6 @@ public sealed partial class OrganizationPublicationWebTests
             await using var db = Database(entry.Writer);
             var ready = new WriterExitReady(Environment.ProcessId, db.Database.GetDbConnection().Database,
                 result.Source.Dispatch.AttemptId, output.ReservationId, baseline.AttemptId);
-            // The client can finish reading before the server completes the write.
-            Assert.False(requestFinished.Task.IsCompleted);
             Signal(WriterReadyFile(stage, mode), JsonSerializer.Serialize(ready));
             // The parent ends this process. In particular, do not gracefully dispose
             // the request or the fixture-owned database before the second read.

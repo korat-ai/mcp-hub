@@ -582,15 +582,69 @@ class EmployeeProcessTests(unittest.TestCase):
                 stop.assert_called_once_with([failed, waiting])
                 clock.sleep.assert_not_called()
 
+    def test_failed_process_names_the_checkpoint_without_forwarding_output(self):
+        failed = Mock()
+        failed.poll.return_value = 1
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            detail = "writer-exit.returned.on assertion WriterExitChild.cs:68"
+            (root / "failure.EmployeeProcessRecorder").write_text(detail)
+            (root / "checking.EmployeeProcessRecorder").write_text("writer-exit.returned.on incomplete unknown")
+            (root / "failure.EmployeeProcessOperator").write_text("private data")
+            with patch.object(runner, "start", side_effect=[failed, Mock()]), patch.object(runner, "stop"), \
+                    patch.object(runner, "time") as clock:
+                clock.monotonic.side_effect = [0, 480]
+                with self.assertRaises(RuntimeError) as error:
+                    runner.run_tests(root, {"LOCAL_PAIR_DIR": directory}, [])
+            self.assertEqual(str(error.exception), f"EmployeeProcessRecorder: employee process test failed ({detail})")
+
+    def test_child_failure_requires_bounded_checkpoint_and_location(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {"LOCAL_PAIR_DIR": directory}
+            method = "EmployeeProcessOperator"
+            path = root / f"failure.{method}"
+            for detail in (b"start-exit.invoked timeout StartExitChild.cs:9",
+                           b"recovery-exit.pending cancelled unknown",
+                           b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
+                path.write_bytes(detail)
+                self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
+            for invalid in (detail + b"\nprivate", b"private " + detail, detail + b"\xff",
+                            detail.replace(b"112", b"1" * 100), detail.replace(b"exception", b"private"),
+                            detail.replace(b"held-skipped", b"private"), detail.replace(b"Recovery", b"/tmp/Recovery")):
+                path.write_bytes(invalid)
+                self.assertEqual(runner.child_failure(env, method), "")
+            path.write_bytes(detail)
+            target = path.rename(root / "other")
+            path.symlink_to(target)
+            self.assertEqual(runner.child_failure(env, method), "")
+
+    def test_full_run_allows_slow_roles_but_still_stops_a_stalled_role(self):
+        done, waiting = Mock(), Mock()
+        done.poll.return_value = 0
+        waiting.poll.return_value = None
+        with TemporaryDirectory() as directory:
+            detail = "recovery-resume.held-pending incomplete unknown"
+            (Path(directory) / "checking.EmployeeProcessOperator").write_text(detail)
+            with patch.object(runner, "start", side_effect=[done, waiting]), patch.object(runner, "verify_report"), \
+                    patch.object(runner, "stop") as stop, patch.object(runner, "time") as clock:
+                clock.monotonic.side_effect = [0, 301, 480]
+                with self.assertRaises(TimeoutError) as error:
+                    runner.run_tests(Path(directory), {"LOCAL_PAIR_DIR": directory}, [])
+                self.assertTrue(str(error.exception).endswith(f"480s waiting for EmployeeProcessOperator ({detail})"))
+                stop.assert_called_once_with([waiting])
+                self.assertEqual(waiting.poll.call_count, 2)
+
     def test_timeout_and_launch_exception_clean_started_processes(self):
         process = Mock()
+        process.poll.return_value = None
         with TemporaryDirectory() as directory:
-            with patch.object(runner, "start", side_effect=[process, process]), \
+            with patch.object(runner, "start", return_value=process), \
                     patch.object(runner, "stop") as stop, patch.object(runner, "time") as clock:
                 clock.monotonic.side_effect = [0, 300]
                 with self.assertRaises(TimeoutError):
-                    runner.run_tests(Path(directory), {}, [])
-                stop.assert_called_once_with([process, process])
+                    runner.run_tests(Path(directory), {}, [], measure_discovery=True)
+                stop.assert_called_once_with([process])
         with TemporaryDirectory() as directory:
             with patch.object(runner, "start", side_effect=[process, OSError]), \
                     patch.object(runner, "stop") as stop:

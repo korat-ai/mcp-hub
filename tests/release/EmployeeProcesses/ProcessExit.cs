@@ -16,6 +16,31 @@ public sealed partial class OrganizationPublicationWebTests
         string Database { get; }
     }
 
+    private static string ChildRole(string[] args) =>
+        args[0] == "writer-exit" ? nameof(EmployeeProcessRecorder) : nameof(EmployeeProcessOperator);
+
+    // Only validated case names reach this point. Never forward child output,
+    // exception messages, assertion values, connection details or full paths.
+    private static async Task<int> ObserveChildAsync(string[] args, Func<Task<int>> run)
+    {
+        try { return await run(); }
+        catch (Exception error)
+        {
+            var kind = error switch
+            {
+                OperationCanceledException => "cancelled",
+                TimeoutException => "timeout",
+                _ when error.GetType().Namespace == "Xunit.Sdk" => "assertion",
+                _ => "exception"
+            };
+            var frame = new StackTrace(error, true).GetFrames().FirstOrDefault(f =>
+                Path.GetFileName(f.GetFileName()) is "WriterExitChild.cs" or "StartExitChild.cs" or "RecoveryExitChild.cs");
+            var location = frame is null ? "unknown" : $"{Path.GetFileName(frame.GetFileName())}:{frame.GetFileLineNumber()}";
+            Signal($"failure.{ChildRole(args)}", $"{string.Join('.', args)} {kind} {location}");
+            return 1;
+        }
+    }
+
     private static async Task<T> WithTestChildAsync<T>(string[] arguments, Func<Process, Task, Task<T>> verify)
     {
         var launch = new ProcessStartInfo("dotnet")
@@ -24,11 +49,20 @@ public sealed partial class OrganizationPublicationWebTests
             ArgumentList = { typeof(OrganizationPublicationWebTests).Assembly.Location }
         };
         foreach (var argument in arguments) launch.ArgumentList.Add(argument);
+        // A hung or abruptly terminated child cannot report its own exception.
+        // Each role supervises only one checkpoint at a time.
+        var checkpoint = $"checking.{ChildRole(arguments)}";
+        Signal(checkpoint, $"{string.Join('.', arguments)} incomplete unknown");
         using var child = Process.Start(launch) ?? throw new InvalidOperationException("Child did not start.");
         var stdout = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
         var stderr = child.StandardError.BaseStream.CopyToAsync(Stream.Null);
         var exit = child.WaitForExitAsync();
-        try { return await verify(child, exit); }
+        try
+        {
+            var result = await verify(child, exit);
+            File.Delete(Handshake(checkpoint));
+            return result;
+        }
         finally
         {
             if (!child.HasExited) child.Kill();

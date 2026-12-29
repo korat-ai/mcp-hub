@@ -167,14 +167,14 @@ public sealed partial class OrganizationPublicationWebTests
         RequireProcessFixture();
         if (args is ["recovery-exit" or "recovery-resume", var name] &&
             RecoveryCases.SingleOrDefault(sample => sample.Name == name) is { } recovery)
-            return args[0] == "recovery-exit"
-                ? await PrepareRecoveryExitAsync(recovery)
-                : await RunRecoveryResumeAsync(recovery);
+            return await ObserveChildAsync(args, () => args[0] == "recovery-exit"
+                ? PrepareRecoveryExitAsync(recovery)
+                : RunRecoveryResumeAsync(recovery));
         if (args is ["capacity-exit"]) return await RunCapacityExitChildAsync();
         if (args is ["start-exit", "reserved" or "invoked" or "committed"])
-            return await RunStartExitChildAsync(args[1]);
+            return await ObserveChildAsync(args, () => RunStartExitChildAsync(args[1]));
         if (args is ["writer-exit", "invoked" or "returned" or "confirmed", "on" or "off"])
-            return await RunWriterExitChildAsync(args[1], args[2]);
+            return await ObserveChildAsync(args, () => RunWriterExitChildAsync(args[1], args[2]));
         if (args.Length != 0) return 2;
         var plan = JsonSerializer.Deserialize<Plan>(await AwaitSignalAsync("exit.plan"))!;
         var interruption = new StopAfterUpdate();

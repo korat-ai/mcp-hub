@@ -26,13 +26,13 @@ public sealed partial class OrganizationPublicationWebTests
                 (item, db, _, ct) => ReadWithdrawalStartAsync(item, sample, db, resumed: false, ct));
 
             // No recovery host exists until the original process has exited.
-            var code = await WithTestChildAsync(["recovery-resume", sample.Name], async (child, exit) =>
+            await WithTestChildAsync(["recovery-resume", sample.Name], async (child, exit) =>
             {
                 Assert.NotEqual(ready.Pid, child.Id);
                 await exit.WaitAsync(TimeSpan.FromSeconds(45));
+                Assert.Equal(0, child.ExitCode);
                 return child.ExitCode;
             });
-            Assert.Equal(0, code);
             var after = await ReadExitSnapshotAsync(ready,
                 (item, db, _, ct) => ReadWithdrawalStartAsync(item, sample, db, resumed: true, ct));
             Assert.Equal(before, after);
