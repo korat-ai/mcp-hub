@@ -35,7 +35,7 @@ public sealed partial class OrganizationPublicationWebTests
                     south.Transport.OverrideCallResult = southResult.ToJsonString();
                     var burst = Enumerable.Range(101, 16).Select(id => QueuedOffer(northTicket, id)).ToArray();
                     var marker = QueuedOffer(northTicket, 117);
-                    var controls = new[] { 101, 102, 117 }.Select(id => QueuedOffer(southTicket, id)).ToArray();
+                    var controls = new[] { 103, 101, 102, 117 }.Select(id => QueuedOffer(southTicket, id)).ToArray();
                     Assert.Equal(burst.Length + 1 + controls.Length,
                         burst.Append(marker).Concat(controls).Select(d => d.AttemptId).Distinct().Count());
                     var queued = new List<Task<FrameForwardOutcome>>();
@@ -114,33 +114,37 @@ public sealed partial class OrganizationPublicationWebTests
                             queued.Add(queue.ForwardAsync(dispatch));
                             await queue.WaitForEnqueueAsync(dispatch);
                         }
-                        await quiet.SendAsync(controls[1]);
-                        await ConfirmAsync(south, quiet, controls[1]);
-                        quiet.AssertReceived(south, 101, 102);
+                        // 101 is in flight at North, and 102 is waiting in its queue.
+                        foreach (var control in controls[1..3])
+                        {
+                            await quiet.SendAsync(control);
+                            await ConfirmAsync(south, quiet, control);
+                        }
+                        quiet.AssertReceived(south, 103, 101, 102);
                         Assert.All(queued, call => Assert.False(call.IsCompleted));
                         Assert.Empty(queue.OfferedReplies);
-                        during = await HistoryAsync([burst[0]], controls[..2], held: true);
+                        during = await HistoryAsync([burst[0]], controls[..3], held: true);
                         AssertPreserved(before, during);
                     });
 
                     Assert.All(await Task.WhenAll(queued).WaitAsync(north.Token),
                         outcome => Assert.Equal(FrameForwardOutcome.Delivered, outcome));
                     foreach (var dispatch in burst) await ConfirmAsync(north, queue, dispatch);
-                    var completed = await HistoryAsync(burst, controls[..2]);
+                    var completed = await HistoryAsync(burst, controls[..3]);
                     AssertPreserved(during, completed);
                     await queue.SendAsync(burst[0]); // Replay the exact dispatch, including its attempt identity.
                     await queue.SendAsync(marker); // The next FIFO reply proves the replay has been processed.
                     await ConfirmAsync(north, queue, marker);
                     var allNorth = burst.Append(marker).ToArray();
-                    var replayed = await HistoryAsync(allNorth, controls[..2]);
+                    var replayed = await HistoryAsync(allNorth, controls[..3]);
                     AssertPreserved(completed, replayed);
 
-                    await quiet.SendAsync(controls[2]);
-                    await ConfirmAsync(south, quiet, controls[2]);
+                    await quiet.SendAsync(controls[3]);
+                    await ConfirmAsync(south, quiet, controls[3]);
                     var after = await HistoryAsync(allNorth, controls);
                     AssertPreserved(replayed, after);
                     queue.AssertReceived(north, allNorth.Select(d => checked((int)d.RequestId)).ToArray());
-                    quiet.AssertReceived(south, 101, 102, 117);
+                    quiet.AssertReceived(south, 103, 101, 102, 117);
                     Assert.Equal(allNorth, queue.OfferedReplies.Select(r => r.Dispatch));
                     Assert.Equal(allNorth, queue.ReturnedReplies.Select(r => r.Dispatch));
                     Assert.Equal(controls, quiet.OfferedReplies.Select(r => r.Dispatch));
