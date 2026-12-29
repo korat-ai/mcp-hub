@@ -150,6 +150,11 @@ public sealed partial class OrganizationPublicationWebTests
     public Task EmployeeMaintenancePolicyDoesNotChangeAWithdrawnGrantOrReopenAccess() =>
         WithDueObservationAsync(async (card, before) =>
         {
+            // Even a deadline immediately after capture must see an existing
+            // owner session. Check the stored time independently of CI speed.
+            var signedIn = await card.Db.AuthSessions.Where(s => s.Id == card.ViewerSession)
+                .Select(s => s.CreatedAt).SingleAsync();
+            Assert.True(signedIn <= card.CompletedAt);
             await card.Withdraw();
             var state = await card.Db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == before.ActivationId);
             Assert.NotNull(state.RevokedAt);

@@ -288,6 +288,9 @@ public sealed partial class OrganizationPublicationWebTests
             var deadline = Assert.IsType<DateTimeOffset>(before.PreviousCapturedAt).AddSeconds(seconds);
             // Capture the second list while the first is still usable. Only then
             // wait out the first lifetime on the database clock as well.
+            // The first deadline can fall less than one second after the
+            // second capture. Do not rewind past the owner's sign-in.
+            Assert.True(card.Clock.Now <= deadline);
             card.Clock.Now = deadline;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
             while (true)
@@ -304,7 +307,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(0, card.MaintenanceGate.WaitingObserverCount);
             Assert.Equal(0, card.MaintenanceGate.TrackedActivationCount);
         }, latest: """[{"name":"synthetic_private_definition","title":"second"}]""", reviewSeconds: seconds,
-            captureGap: captureGap ?? TimeSpan.FromSeconds(2.5), maintenance: true, budget: budget);
+            captureGap: captureGap ?? TimeSpan.FromSeconds(2.5), maintenance: true, budget: budget,
+            startAtCompletion: true);
     }
 
     private static async Task<Guid> BeginMaintenanceListingAsync(EmployeeListCard card)
