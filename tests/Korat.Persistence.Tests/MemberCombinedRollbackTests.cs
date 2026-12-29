@@ -53,8 +53,8 @@ public sealed partial class MemberActivationStorageTests
                 HttpUnconfirmed: 1, OldestUnconfirmedHttpAt: Now);
             await AssertActionInventoryAsync(current, start.OrganizationId, start.ActivationId, waiting);
 
-            // EF can commit one Down before the next one refuses. Stop at the
-            // first boundary even when the older HTTP history guard would fire.
+            // EF can first remove the rebuildable, unconfigured counter. The
+            // owner step must still refuse before reaching the HTTP history guard.
             await InsertCombinedRowsAsync(prior, "owner-server", "owner-session");
             Assert.Equal(1, await current.Set<McpServerRecord>().Where(s => s.Id == "owner-server")
                 .ExecuteUpdateAsync(s => s.SetProperty(row => row.EncryptedOnly, true)));
@@ -69,7 +69,7 @@ public sealed partial class MemberActivationStorageTests
             }
 
             await using var read = factory.CreateDbContext();
-            Assert.Equal(read.Database.GetMigrations().ToArray(), (await read.Database.GetAppliedMigrationsAsync()).ToArray());
+            await AssertAtOwnerSettingsAsync(read);
             Assert.True(await read.Set<McpServerRecord>().Where(s => s.Id == "owner-server")
                 .Select(s => s.EncryptedOnly).SingleAsync());
             Assert.True(await read.Set<SessionRecord>().Where(s => s.Id == "owner-session")
@@ -100,6 +100,11 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(1, await current.Database.ExecuteSqlRawAsync(http.Confirm));
             await AssertActionInventoryAsync(read, start.OrganizationId, start.ActivationId,
                 new(start.GrantId, Starts: 1, StartedStarts: 1, Outputs: 2, ReturnedOutputs: 2, HttpConfirmed: 1));
+
+            await read.Database.MigrateAsync();
+            await AssertCapacityAsync(read, start.OrganizationId, 1, null);
+            await AssertCapacityAsync(read, sent.Start.OrganizationId, 1, null);
+            await RejectRepeatedRequestAsync();
 
             // Fresh identifiers cannot reuse a recorded request, even after
             // the original publication stopped holding up policy changes.
@@ -148,8 +153,8 @@ public sealed partial class MemberActivationStorageTests
                 var error = await Assert.ThrowsAsync<PostgresException>(() => pending);
                 Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
                 Assert.Equal("EncryptedConnectionHistory", error.ConstraintName);
-                Assert.Equal(check.Database.GetMigrations().ToArray(),
-                    (await check.Database.GetAppliedMigrationsAsync()).ToArray());
+                await AssertAtOwnerSettingsAsync(check);
+                await check.Database.MigrateAsync();
             }
             else
             {

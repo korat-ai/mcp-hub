@@ -274,9 +274,10 @@ public sealed partial class MemberActivationStorageTests
             }
         });
 
-    private static async Task<MemberServiceRequest> CreatePendingEnrollmentRequestAsync(KoratDbContext db, string service)
+    private static async Task<MemberServiceRequest> CreatePendingEnrollmentRequestAsync(KoratDbContext db, string service,
+        Guid? organizationId = null)
     {
-        var request = Request(service);
+        var request = Request(service, organizationId);
         request.Status = "pending";
         request.DecidedBy = null;
         request.DecidedAt = null;
@@ -286,9 +287,10 @@ public sealed partial class MemberActivationStorageTests
         return request;
     }
 
-    private static async Task<MemberServiceRequest> ApproveRestrictedAsync(KoratDbContext db, string service)
+    private static async Task<MemberServiceRequest> ApproveRestrictedAsync(KoratDbContext db, string service,
+        Guid? organizationId = null)
     {
-        var request = await CreatePendingEnrollmentRequestAsync(db, service);
+        var request = await CreatePendingEnrollmentRequestAsync(db, service, organizationId);
         await using var tx = await db.Database.BeginTransactionAsync();
         await ApproveRestrictedAsync(db, request);
         await tx.CommitAsync();

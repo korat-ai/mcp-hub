@@ -199,6 +199,9 @@ PRODUCT_CASES = {
            f'telemetry: {telemetry}, outcome: "{outcome}"')
           for telemetry in (False, True)
           for outcome in ("return", "withdraw", "partial", "cancel", "stop", "stop-partial")),
+        *(("RegisteredActionHttpFullHistoryKeepsTheAdmittedReplyAndRefusesTheNextStart",
+           f"telemetry: {telemetry}")
+          for telemetry in (False, True)),
         *(("RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody",
            f"telemetry: {telemetry}, afterUpdate: {after}, transient: {transient}")
           for telemetry in (False, True) for after in (False, True) for transient in (False, True)),
@@ -725,6 +728,13 @@ PRODUCT_CASES = {
         "MemberActionOutputBindsStartedAttemptAndPreservesInvocationHistory",
         "MemberActionStartUpgradeAndEmptyRollbackPreserveExistingApprovals",
         "MemberActionStartRequiresOriginalExecutionAndSingleUseReservation",
+        "MemberActionCapacitySeedsRetainedStartsAndPreservesPriorGrant",
+        "MemberActionCapacityKeepsPriorRepliesAndRejectsUnsafeRollback",
+        "MemberActionCapacityIncludesWritersAroundUpgradeAndRejectsStaleSnapshots",
+        *((method, f"commit: {commit}") for method in (
+            "MemberActionCapacityOrdersTwoGrantsWithoutDelayingAnotherOrganization",
+            "MemberActionCapacityOrdersFirstLimitBeforeRollback",
+        ) for commit in (True, False)),
         "MemberToolObservationMigrationDropsOnlyReviewEvidenceAndCanBeReapplied",
         "MemberToolObservationMigrationEnforcesEvidenceShapeScopeAndRevision",
         "MemberToolObservationMigrationEnforcesStreamMarkerAndKeepsItsReceipt",

@@ -6,6 +6,8 @@ procedure using their existing authorized database access. Restrict the
 result to personnel authorized for that organization and case.
 For growth across all approvals in one organization, use the
 [action history size report](member-action-history-size.md).
+For a configured ceiling and the effect on rollback, see
+[retained action starts](member-action-start-capacity.md).
 
 ## Collect a snapshot
 
