@@ -2,8 +2,17 @@ using System.CommandLine;
 using System.CommandLine.Builder;
 using System.CommandLine.Parsing;
 using Korat.Cli.Commands;
+using Korat.Cli.Service;
 using Korat.Cli.Telemetry;
+using Korat.Cli.Util;
 using Sentry;
+
+// Before anything is written, and at once: an earlier Windows shows the window of the service until then.
+if (OperatingSystem.IsWindows())
+{
+    if (args is ["service", "run"]) ServiceLog.ReplaceConsoleWindow();
+    else ConsoleWindow.OpenAsUsual();
+}
 
 // ---------------------------------------------------------------------------
 // Initialize optional error telemetry before command dispatch.

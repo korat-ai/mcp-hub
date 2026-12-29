@@ -196,7 +196,8 @@ internal sealed class ScheduledTaskController : IServiceController
                               "publisher runtime is not running. It will start at next sign-in, or run " +
                               "`korat service reinstall` to start it now. No crash-restart.",
         };
-        return new ServiceStatus(true, running, detail);
+        // An earlier version wrote none, and it may still be the one that runs.
+        return new ServiceStatus(true, running, detail, File.Exists(ServiceLog.DefaultFile) ? ServiceLog.DefaultFile : null);
     }
 
     // ── Task Scheduler ────────────────────────────────────────────────────────
