@@ -1,11 +1,12 @@
 # Takes the released form of korat through the life of its Windows service with the real Task
-# Scheduler: installation, a crash, reinstallation, an update, removal, a missing sign-in, a user without
-# administrator rights, and the registry fallback. The steps are in
+# Scheduler: installation, a crash, reinstallation, its log, an update, removal, a missing sign-in, a user without
+# administrator rights, the registry fallback, and servers behind npx and uvx. The steps are in
 # tests/Korat.Cli.Tests/WindowsServiceTests.cs.
 #
 # It installs the service for the user who runs it, creates a second user and sets a variable for the
 # whole machine. That is only for a machine that is thrown away. It needs administrator rights, a
-# desktop session and a .NET SDK.
+# desktop session, a .NET SDK, npx, uvx, and in KORAT_TEST_LAUNCHERS the directory with the packages
+# from tests/launchers, see docs/dev/cli.md.
 param([switch] $ThrowAwayMachine)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -20,6 +21,11 @@ $place = Join-Path $env:SystemDrive 'korat check' # every user can read it, unli
 # Every one of them has to pass. A test that was skipped or is gone has checked nothing.
 $scenarios = @(
   'It_runs_from_the_installation_to_the_removal'
+  'Its_log_has_what_happened_and_nothing_that_was_said'
+  'Started_in_a_terminal_it_writes_there(shell: True)'
+  'Started_in_a_terminal_it_writes_there(shell: False)'
+  'A_server_behind_a_launcher_outlives_its_update_and_ends_with_it(launcher: "npx.cmd")'
+  'A_server_behind_a_launcher_outlives_its_update_and_ends_with_it(launcher: "uvx.exe")'
   'Its_update_ends_no_session_and_names_the_reinstallation'
   'Its_update_names_the_reinstallation_when_it_does_not_run'
   'It_stays_until_somebody_signs_in'

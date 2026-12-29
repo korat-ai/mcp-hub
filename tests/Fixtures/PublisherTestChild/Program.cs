@@ -8,6 +8,9 @@ using System.Text.Json;
 if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
     return Keyboard.Press(key == "Ctrl+C" ? 0u : 1u, uint.Parse(target, CultureInfo.InvariantCulture));
 
+if (args is ["read-console", var owner] && OperatingSystem.IsWindows())
+    return Terminal.Read(uint.Parse(owner, CultureInfo.InvariantCulture));
+
 if (args is ["hold-exit", var held] && OperatingSystem.IsWindows())
     return Debugger.HoldExit(uint.Parse(held, CultureInfo.InvariantCulture));
 
@@ -154,6 +157,41 @@ internal static class Debugger
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool ContinueDebugEvent(uint process, uint thread, uint status);
+}
+
+/// <summary>Prints what is in the console of another program. Error 6 means that it has none, and so no window.</summary>
+internal static class Terminal
+{
+    public static int Read(uint process)
+    {
+        var output = Console.Out; // a pipe, before the console changes
+        FreeConsole();
+        if (!AttachConsole(process)) return Marshal.GetLastPInvokeError();
+        const uint readAndWrite = 0xC0000000, share = 3, existing = 3;
+        var screen = CreateFileW("CONOUT$", readAndWrite, share, 0, existing, 0, 0);
+        var info = new short[11]; // CONSOLE_SCREEN_BUFFER_INFO: width and height, then the column and row of the cursor
+        if (!GetConsoleScreenBufferInfo(screen, info)) return Marshal.GetLastPInvokeError();
+        var text = new char[info[0] * (info[3] + 1)];
+        if (!ReadConsoleOutputCharacterW(screen, text, (uint)text.Length, 0, out _)) return Marshal.GetLastPInvokeError();
+        output.Write(text);
+        output.Flush();
+        return 0;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeConsole();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(uint process);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint CreateFileW(string name, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetConsoleScreenBufferInfo(nint screen, [Out] short[] info);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ReadConsoleOutputCharacterW(nint screen, [Out] char[] text, uint length, uint from, out uint read);
 }
 
 /// <summary>Presses a key in the console of another program, as a person in front of it would.</summary>

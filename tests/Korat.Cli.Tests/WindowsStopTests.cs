@@ -165,7 +165,7 @@ public sealed class WindowsStopTests
         // The task runs korat's own code, but in the process of a program that first sets the environment.
         var run = Path.Combine(home.Directory, "run");
         await File.WriteAllLinesAsync(run, [.. home.Variables.Select(v => $"{v.Key}={v.Value}"),
-            Path.ChangeExtension(KoratHome.BuiltExecutable("Korat.Cli"), ".dll"), "service", "run"]);
+            Path.ChangeExtension(KoratHome.BuiltExecutable("Korat.Cli"), ".dll"), "service", "run", "--background"]);
         // A name of its own: the installed service of this computer is not touched.
         var task = $"KoratTest-{Guid.NewGuid():N}";
         await SchedulerAsync("/Create", "/TN", task, "/TR", $"\"{Child}\" run \"{run}\"", "/SC", "ONCE", "/ST", "00:00", "/F");

@@ -37,6 +37,9 @@ public static class ServiceCommand
     private static Command CreateRunCommand()
     {
         var run = new Command("run", "Start the publisher runtime daemon (invoked by the OS unit)");
+        if (OperatingSystem.IsWindows()) // Program.cs acts on it before the command line is parsed
+            run.AddOption(new Option<bool>("--background",
+                $"Without a window, and with the messages in {ServiceLog.DefaultFile} (used by the installed service)"));
         run.SetHandler(RunDaemonAsync);
         return run;
     }
@@ -239,6 +242,8 @@ public static class ServiceCommand
         Console.WriteLine($"Running   : {status.IsRunning}");
         if (status.Detail is not null)
             Console.WriteLine($"Detail    : {status.Detail}");
+        if (status.Log is not null)
+            Console.WriteLine($"Log       : {status.Log}");
 
         // Show locally-registered MCP server count. The installers ask for the status on every
         // computer, and a question does not make it a publisher.
@@ -596,8 +601,8 @@ public static class ServiceCommand
 
     /// <summary>
     /// Only a person can go on from here. launchd and systemd start the runtime again after its exit
-    /// and nobody sees it. On Windows every start opens a window, so the runtime stays and looks for
-    /// a sign-in other than <paramref name="refused"/>. Returns null when it has to end.
+    /// and nobody sees it. An earlier Windows shows a window for a moment at every start, so there the runtime
+    /// stays and looks for a sign-in other than <paramref name="refused"/>. Returns null when it has to end.
     /// </summary>
     private static async Task<CliCredentials?> WaitForSignInAsync(
         CredentialStore store, CliCredentials? refused, CancellationToken ct)

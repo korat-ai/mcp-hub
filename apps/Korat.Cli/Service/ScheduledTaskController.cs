@@ -19,7 +19,7 @@ namespace Korat.Cli.Service;
 /// Fallback mechanism: when <c>schtasks /Create</c> fails (e.g. on locked-down or
 /// GPO-restricted machines), the controller writes a per-user autostart entry to
 /// <c>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</c>. The Run-key entry
-/// launches <c>korat service run</c> at every interactive logon — no admin rights
+/// launches <c>korat service run --background</c> at every interactive logon — no admin rights
 /// required. Unlike the scheduled task it does NOT restart on crash, and the start
 /// is deferred to the next sign-in (unless explicitly triggered in the same session).
 ///
@@ -54,6 +54,12 @@ internal sealed class ScheduledTaskController : IServiceController
 
     private static ServiceProcessFile DefaultProcessFile =>
         new(Path.Combine(KoratConfigPaths.BaseDir, "service.pid"));
+
+    /// <summary>
+    /// How Windows starts the installed service: without a window and with a log. It says so itself, because
+    /// a terminal that starts <c>korat service run</c> without a shell looks the same to the program.
+    /// </summary>
+    internal const string RunInBackground = "service run --background";
 
     /// <summary>
     /// Called by <c>korat service run</c> before anything else. Whatever has started it, afterwards it is
@@ -196,7 +202,8 @@ internal sealed class ScheduledTaskController : IServiceController
                               "publisher runtime is not running. It will start at next sign-in, or run " +
                               "`korat service reinstall` to start it now. No crash-restart.",
         };
-        return new ServiceStatus(true, running, detail);
+        // An earlier version wrote none, and it may still be the one that runs.
+        return new ServiceStatus(true, running, detail, File.Exists(ServiceLog.DefaultFile) ? ServiceLog.DefaultFile : null);
     }
 
     // ── Task Scheduler ────────────────────────────────────────────────────────
@@ -277,7 +284,7 @@ internal sealed class ScheduledTaskController : IServiceController
             using var runtime = Process.Start(new ProcessStartInfo
             {
                 FileName = exePath,
-                Arguments = "service run",
+                Arguments = RunInBackground,
                 // The shell hands over no handles. Otherwise the runtime would keep the output of this
                 // command open, and a script that reads it would never go on.
                 UseShellExecute = true,
@@ -349,7 +356,7 @@ internal static class SchTasksCommand
           <Actions Context="Author">
             <Exec>
               <Command>{SecurityElement.Escape(exePath)}</Command>
-              <Arguments>service run</Arguments>
+              <Arguments>{ScheduledTaskController.RunInBackground}</Arguments>
             </Exec>
           </Actions>
         </Task>
@@ -376,12 +383,12 @@ internal static class RunKeyCommand
     /// Builds the registry value string that will be stored in
     /// <c>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</c>.
     ///
-    /// The value is: <c>"&lt;exePath&gt;" service run</c>
+    /// The value is: <c>"&lt;exePath&gt;" service run --background</c>
     /// (the exe path is double-quoted so Windows handles spaces in the path correctly
     /// when it expands the Run-key command at logon).
     ///
-    /// Example: <c>"C:\Program Files\korat\korat.exe" service run</c>
+    /// Example: <c>"C:\Program Files\korat\korat.exe" service run --background</c>
     /// </summary>
     internal static string BuildRunKeyValue(string exePath)
-        => $"\"{exePath}\" service run";
+        => $"\"{exePath}\" {ScheduledTaskController.RunInBackground}";
 }
