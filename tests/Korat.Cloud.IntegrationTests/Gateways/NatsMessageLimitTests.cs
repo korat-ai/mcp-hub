@@ -47,7 +47,13 @@ public sealed class NatsMessageLimitTests(KoratIntegrationFixture fixture) : ICl
             Assert.Equal(serverBytes, nats.GetProperty("message_limit_bytes").GetInt32());
             Assert.Equal(NatsMessageLimit.NeededBytes, nats.GetProperty("needed_message_limit_bytes").GetInt32());
             Assert.Equal(enough, nats.GetProperty("message_limit_ok").GetBoolean());
-            Assert.DoesNotContain(new Uri(server.Url).Port.ToString(), nats.GetRawText());
+            // Nothing else is there, such as the address of the server.
+            Assert.Equal(["status", "latency_ms", "state", "error",
+                "message_limit_bytes", "needed_message_limit_bytes", "message_limit_ok"],
+                nats.EnumerateObject().Select(field => field.Name));
+            Assert.Equal(JsonValueKind.Number, nats.GetProperty("latency_ms").ValueKind);
+            Assert.Equal("Open", nats.GetProperty("state").GetString());
+            Assert.Equal(JsonValueKind.Null, nats.GetProperty("error").ValueKind);
             await connected.WaitAsync(TimeSpan.FromSeconds(20));
         }
 
