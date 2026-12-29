@@ -171,13 +171,17 @@ public sealed class NodeGatewayService(
         // publish and session acks) and frames written by the routing table share this lock; two
         // writes at once fail the stream and drop every session on it.
         using var peerStalled = new CancellationTokenSource();
+        // The stream outlives the check of its credential below by days, so it ends when that does.
+        using var credentialLost = new CancellationTokenSource();
+        using var signInExpired = new CancellationTokenSource();
+        using var accessLost = CancellationTokenSource.CreateLinkedTokenSource(credentialLost.Token, signInExpired.Token);
         var writer = new PublisherWriter(responseStream, () =>
         {
             logger.LogWarning("Peer stopped reading; ending its stream node={NodeId}", conn.NodeId.Value);
             // The writer still holds its locks here, so the teardown must not run on this thread.
             try { _ = peerStalled.CancelAsync(); }
             catch (ObjectDisposedException) { } // the stream has ended by itself meanwhile
-        });
+        }, accessLost: accessLost.Token);
         responseStream = writer;
 
         // Reconnect safety (fix #1/#2): each accepted Hello issues a unique epoch from
@@ -206,11 +210,8 @@ public sealed class NodeGatewayService(
         conn.CanRenewSignIn = bearerResult.SsoSubject is not null;
         conn.BearerPresentButInvalid = bearerResult.Outcome == BearerOutcome.Invalid;
 
-        // The stream outlives the check above by days, so it ends when its credential does.
-        using var credentialLost = new CancellationTokenSource();
-        using var signInExpired = new CancellationTokenSource();
         using var streamLifetime = CancellationTokenSource.CreateLinkedTokenSource(
-            context.CancellationToken, credentialLost.Token, signInExpired.Token, peerStalled.Token);
+            context.CancellationToken, accessLost.Token, peerStalled.Token);
         var streamToken = streamLifetime.Token;
         if (bearerResult.SsoAcceptedUntil is { } acceptedUntil)
             EndWithSignIn(signInExpired, acceptedUntil);

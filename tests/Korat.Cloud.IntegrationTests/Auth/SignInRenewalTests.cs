@@ -133,6 +133,47 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
         AssertNear(expires);
     }
 
+    /// <summary>
+    /// A node that reads nothing leaves a reply of the hub stuck on its way. The hub waits 20 seconds
+    /// for such a node, but its access ends in time all the same.
+    /// </summary>
+    [Theory]
+    [InlineData("its sign-in expires")]
+    [InlineData("its CLI token is revoked")]
+    public async Task WhileAReplyIsStuck_TheStreamStillEndsWithItsAccess(string how)
+    {
+        var user = await SeedAsync("me");
+        using var hub = new SocketHub(_hub);
+        var expires = DateTimeOffset.UtcNow.AddSeconds(12);
+        _provider.Issue("first", "me", expires);
+        var token = how == "its sign-in expires" ? "first" : await _fixture.IssueCliTokenAsync(user.UserId);
+        var node = NodeId.New();
+        using var call = await ConnectAsync(token, "publisher", node, hub.Client);
+
+        // The hub handles one message after the other. So it stops reading once a reply is stuck,
+        // and then the node's own messages get stuck as well.
+        Task heartbeat;
+        while (true)
+        {
+            heartbeat = call.RequestStream.WriteAsync(new() { Heartbeat = new() { NodeId = node.Value } });
+            if (await Task.WhenAny(heartbeat, Task.Delay(TimeSpan.FromSeconds(2))) != heartbeat) break;
+            await heartbeat;
+        }
+        Assert.InRange(DateTimeOffset.UtcNow, DateTimeOffset.MinValue, expires);
+
+        if (how == "its CLI token is revoked")
+        {
+            expires = DateTimeOffset.UtcNow;
+            using var scope = hub.Services.CreateScope();
+            Assert.True(await scope.ServiceProvider.GetRequiredService<ICliTokenService>().RevokeAsync(token, default));
+        }
+        // The client learns of it because its own message fails. It has read nothing until here.
+        var error = await Record.ExceptionAsync(() => heartbeat.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.True(error is RpcException or IOException, $"The stuck message ended with {error?.GetType().Name ?? "success"}.");
+        AssertNear(expires);
+        await SocketHub.EndedByTheHubAsync(call);
+    }
+
     [Fact]
     public async Task ARenewedSignIn_CountsUntilItsOwnExpiry()
     {
@@ -211,9 +252,10 @@ public sealed class SignInRenewalTests : IClassFixture<KoratIntegrationFixture>,
         return (await NextAsync(agent)).SessionOpened.SessionId;
     }
 
-    private async Task<Call> ConnectAsync(string token, string kind, NodeId node)
+    private async Task<Call> ConnectAsync(string token, string kind, NodeId node,
+        NodeGatewayService.NodeGatewayServiceClient? hub = null)
     {
-        var call = GrpcTestClient.Create(_hub).Connect(GrpcTestClient.BearerCallOptions(token));
+        var call = (hub ?? GrpcTestClient.Create(_hub)).Connect(GrpcTestClient.BearerCallOptions(token));
         await call.RequestStream.WriteAsync(new() { Hello = new() { NodeId = node.Value, DisplayName = kind, NodeKind = kind } });
         Assert.Equal(Payload.Hello, (await NextAsync(call)).PayloadCase);
         return call;
