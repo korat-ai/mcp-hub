@@ -50,13 +50,61 @@ class ShardTests(unittest.TestCase):
         self.assertCountEqual([s.strip() for s in parts], [*SHARDS[AUTH], REST])
 
     def test_no_prefix_belongs_to_two_parts(self):
-        prefixes = [prefix for part in SHARDS[AUTH].values() for prefix in part]
+        prefixes = [prefix.casefold() for part in SHARDS[AUTH].values() for prefix in part]
         for prefix in prefixes:
             self.assertEqual([p for p in prefixes if prefix.startswith(p)], [prefix])
 
     def test_the_last_part_excludes_what_the_others_include(self):
         included = [term for part in SHARDS[AUTH] for term in filter_for(AUTH, part).split("|")]
         self.assertEqual([term.replace("~", "!~") for term in included], filter_for(AUTH, REST).split("&"))
+
+    def test_request_and_registered_cases_match_exactly_one_filter(self):
+        cases = {
+            "requests": (
+                "ReceiverMigrationRollbackPreservesAnOpeningCommittedAfterTheSnapshot",
+                "ReConnectWithNewTransport",
+                "ReinvitedRecipientAndNewReviewKeepTheirOwnPublicationDetails",
+                "RejectedListingStaysHiddenAndMemberPublisherCanRetireTheExpiredSource",
+                "RemovalHistoryEndsWithOwnerAuthorityOnTheSameBinding",
+                "RenewalRequiresLiveMembershipAndAssignmentEvenWhenOAuthRowsAreValid",
+                "RequestCannotSurviveRemovingAndRestoringAParticipant",
+                "ResponseConfirmationRetryLeavesTheAttemptPendingOnPermanentFailureOrCancellation",
+                "ReviewChangesDistinguishChangedAndRestoredDefinitions",
+                "RegisteredActionHttpRejectsStaleWitnessBeforeWrite",
+                "RegisteredActionHttpReplacementGrantCannotInheritAReadyResponse",
+            ),
+            "registered": (
+                "RegisteredCrossHostResponseConfirmsOnlyTheInFlightWriteAfterWithdrawal",
+                "RegisteredEntryCannotPartiallyEnableIssuanceOrRuntime",
+                "RegisteredResponseAcknowledgementLossNeverResendsTheResponse",
+                "RegisteredActionHttpConcurrentReturnsEachAuthorizedResultExactlyOnce",
+                "RegisteredActionHttpDelayedReturnConfirmationKeepsExactOutstandingWrite",
+                "RegisteredActionHttpKeepsHiddenAndOrdinaryCallsAndNotificationsSeparate",
+                "RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody",
+                "RegisteredActionHttpNextCallWaitsForFirstWriteDecision",
+                "RegisteredActionHttpOrdersTheEditWithWriterInvocation",
+                "RegisteredActionHttpPreservesErrorDataAndDistinguishesRefusal",
+                "RegisteredActionHttpStopsBeforeSendingTheAnswer",
+                "RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding",
+            ),
+            REST: ("RegisteredActionHttpFutureTest", "ReopenedFutureTest", "RegisteredFutureTest"),
+        }
+        # VSTest uses containment, while shard_of uses prefixes. Check both
+        # independently so a case cannot be selected again by the last part.
+        filters = {part: filter_for(AUTH, part) for part in (*SHARDS[AUTH], REST)}
+
+        def selected(part, name):
+            expression = filters[part].casefold()
+            if part == REST:
+                return all(term.split("!~")[1] not in name.casefold() for term in expression.split("&"))
+            return any(term.split("~")[1] in name.casefold() for term in expression.split("|"))
+
+        for part, methods in cases.items():
+            for method in methods:
+                with self.subTest(part=part, method=method):
+                    name = PUBLICATION + method
+                    self.assertEqual(shard_of(AUTH, name), part)
+                    self.assertEqual([p for p in filters if selected(p, name)], [part])
 
 
 if __name__ == "__main__":
