@@ -412,8 +412,8 @@ class Computer:
         expect(code == 0, f"`korat {' '.join(arguments)}` ended with {code}:\n{program.text}")
         return program.text
 
-    def sign_in(self) -> None:
-        self.run("login", "--cloud", self._stage.hub, "--grpc", self._stage.gateway,
+    def sign_in(self, gateway: str | None = None) -> None:
+        self.run("login", "--cloud", self._stage.hub, "--grpc", gateway or self._stage.gateway,
                  "--issuer", self._stage.provider.issuer, "--no-browser")
 
     def add(self, server: str, *options: str) -> None:

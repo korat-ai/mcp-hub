@@ -76,7 +76,9 @@ public sealed class SessionTerminator
             return true; // unknown — nothing to tear down
 
         // Already terminal — only ensure the local route is gone (idempotent, no-op otherwise).
-        if (session.Status is SessionStatus.Closed or SessionStatus.Failed)
+        // But a session's grain that restarts closes the session itself and tells nobody.
+        if (session.Status is SessionStatus.Closed or SessionStatus.Failed &&
+            session.CloseReason != SessionCloseReason.ServiceRestart)
         {
             _routingTable.CloseSession(sessionId);
             return true;

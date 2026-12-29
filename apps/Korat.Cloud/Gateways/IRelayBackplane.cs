@@ -1,3 +1,4 @@
+using System.Globalization;
 using Korat.Relay.V1;
 using Korat.Domain;
 
@@ -9,6 +10,80 @@ internal interface IMemberBackplane
 {
     Task<IAsyncDisposable> SubscribeMemberAsync(NodeId publisher,
         Func<MemberForward, CancellationToken, Task> receive, CancellationToken ct);
+}
+
+/// <summary>
+/// Tells every machine with a stream of a publisher that the publisher has a new one. The sender
+/// receives the message too. It travels among the messages for the node: those before it are for the
+/// earlier stream, those after it for the new one.
+/// </summary>
+internal interface IPublisherAnnouncements
+{
+    /// <summary>Returns false when it was not sent.</summary>
+    Task<bool> AnnouncePublisherAsync(NodeId publisher, PublisherOrder stream, CancellationToken ct);
+
+    /// <summary>Asks the stream in use to end the session, unless it serves it.</summary>
+    Task<bool> AskForSessionAsync(NodeId publisher, SessionId session, CancellationToken ct);
+}
+
+/// <summary>What the gateway knows of the connection behind a publisher's stream.</summary>
+/// <param name="At">What the publisher's grain said when it connected. It decides which stream is the newest.</param>
+/// <param name="WasReplaced">Asks the grain whether the publisher has connected again meanwhile.</param>
+/// <param name="EndSessions">Tells the apps that these sessions are over.</param>
+internal sealed record PublisherConnection(DateTimeOffset At, Func<Task<bool>> WasReplaced,
+    Func<IReadOnlyCollection<SessionId>, Task> EndSessions);
+
+/// <summary>
+/// Tells which of two streams of a publisher is the newer one. The time comes from the publisher's
+/// grain, which gives every connection a later one than the last. So all machines agree, in
+/// whatever order the announcements reach them.
+/// </summary>
+internal readonly record struct PublisherOrder(long ConnectedAt, Guid Epoch)
+{
+    public bool IsNewerThan(PublisherOrder other) =>
+        (ConnectedAt, Epoch).CompareTo((other.ConnectedAt, other.Epoch)) > 0;
+}
+
+/// <summary>
+/// The announcement closes a session that never existed, and so does the question. During a rolling
+/// upgrade an earlier version of the hub hands them to its publisher, and both ignore them, while an
+/// unknown message stops the Rust publisher.
+/// </summary>
+internal static class PublisherAnnouncement
+{
+    private const string Reason = "publisher-connected";
+    private const string UnservedReason = "publisher-session-unserved";
+    // An earlier version does not look at the reason. It must not take this for the end of the session.
+    private const string UnservedPrefix = "unserved-";
+
+    internal static GatewayToNodeMessage Create(PublisherOrder stream) => new()
+    {
+        CloseSession = new CloseSession { SessionId = $"{stream.ConnectedAt:x16}{stream.Epoch:N}", Reason = Reason }
+    };
+
+    internal static GatewayToNodeMessage Unserved(SessionId session) => new()
+    {
+        CloseSession = new CloseSession { SessionId = UnservedPrefix + session.Value, Reason = UnservedReason }
+    };
+
+    internal static bool TryReadUnserved(GatewayToNodeMessage message, out SessionId session)
+    {
+        var unserved = message.CloseSession is { Reason: UnservedReason } close && close.SessionId.StartsWith(UnservedPrefix, StringComparison.Ordinal);
+        session = unserved ? new(message.CloseSession.SessionId[UnservedPrefix.Length..]) : default;
+        return unserved;
+    }
+
+    /// <summary>False when the message is not an announcement.</summary>
+    internal static bool TryRead(GatewayToNodeMessage message, out PublisherOrder stream)
+    {
+        stream = default;
+        if (message.CloseSession is not { Reason: Reason, SessionId: { Length: 48 } id }
+            || !long.TryParse(id.AsSpan(0, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var connectedAt)
+            || !Guid.TryParseExact(id.AsSpan(16), "N", out var epoch))
+            return false;
+        stream = new(connectedAt, epoch);
+        return true;
+    }
 }
 
 /// <summary>
