@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <Version>0.0.0-dev</Version>
     <InformationalVersion>0.0.0-dev+local</InformationalVersion>
     <TrimmerSingleWarn>false</TrimmerSingleWarn>

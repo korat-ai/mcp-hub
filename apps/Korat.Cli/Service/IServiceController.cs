@@ -22,4 +22,5 @@ internal interface IServiceController
     Task<ServiceStatus> GetStatusAsync(CancellationToken ct = default);
 }
 
-internal sealed record ServiceStatus(bool IsInstalled, bool IsRunning, string? Detail);
+/// <param name="Log">Where the publisher runtime writes, when nothing else keeps its messages.</param>
+internal sealed record ServiceStatus(bool IsInstalled, bool IsRunning, string? Detail, string? Log = null);

@@ -1,5 +1,5 @@
 # Takes the released form of korat through the life of its Windows service with the real Task
-# Scheduler: installation, a crash, reinstallation, an update, removal, a missing sign-in, a user without
+# Scheduler: installation, a crash, reinstallation, its log, an update, removal, a missing sign-in, a user without
 # administrator rights, and the registry fallback. The steps are in
 # tests/Korat.Cli.Tests/WindowsServiceTests.cs.
 #
@@ -20,6 +20,8 @@ $place = Join-Path $env:SystemDrive 'korat check' # every user can read it, unli
 # Every one of them has to pass. A test that was skipped or is gone has checked nothing.
 $scenarios = @(
   'It_runs_from_the_installation_to_the_removal'
+  'Its_log_has_what_happened_and_nothing_that_was_said'
+  'Started_in_a_terminal_it_writes_there'
   'Its_update_ends_no_session_and_names_the_reinstallation'
   'Its_update_names_the_reinstallation_when_it_does_not_run'
   'It_stays_until_somebody_signs_in'

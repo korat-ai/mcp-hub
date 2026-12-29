@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Threading.Channels;
+using Korat.Cli.Service;
 using Korat.Cli.Util;
 
 namespace Korat.Cli.Mcp;
@@ -153,10 +154,11 @@ internal sealed class McpServerProcess : IMcpServerProcess
         _stdoutPumpTask = Task.Run(StdoutPumpAsync);
 
         // Only the ordinary owner path writes diagnostics to the operator's console.
-        // A member's server may echo employee input on stderr, including partial lines.
+        // A member's server may echo employee input on stderr, including partial lines. So may every
+        // server, and the log of the service would keep it.
         _stderrPumpTask = Task.Run(async () =>
         {
-            try { await DrainDiagnosticsAsync(_stderr, Console.Error, member: beforeStart is not null); }
+            try { await DrainDiagnosticsAsync(_stderr, Console.Error, member: beforeStart is not null || ServiceLog.ReplacesConsole); }
             catch { /* best-effort */ }
         });
     }
