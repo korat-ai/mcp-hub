@@ -4,6 +4,8 @@ Use this procedure for an approved support case concerning one employee's
 original activation. SaaS support and self-hosted operators follow the same
 procedure using their existing authorized database access. Restrict the
 result to personnel authorized for that organization and case.
+For growth across all approvals in one organization, use the
+[action history size report](member-action-history-size.md).
 
 ## Collect a snapshot
 
