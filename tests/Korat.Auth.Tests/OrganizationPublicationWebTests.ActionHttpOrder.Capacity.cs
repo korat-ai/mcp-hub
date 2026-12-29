@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Korat.Cloud.Mcp.Space;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using static Korat.Persistence.Tests.MemberActionHistorySizeReader;
 
 namespace Korat.Auth.Tests;
 
@@ -39,53 +40,127 @@ public sealed partial class OrganizationPublicationWebTests
             AssertRunbookResult(body["result"]);
             await AssertSelectedHttpTotalsAsync(entry, ids);
             Assert.Equal(1L, await RecordedStartsAsync());
+            var starts = db.Set<MemberActionStart>().AsNoTracking().Where(s => s.OrganizationId == organization);
+            var first = await starts.SingleAsync(ct);
+            var outputs = db.Set<MemberActionOutput>().AsNoTracking().Where(o => o.AttemptId == first.AttemptId);
+            var originalOutputs = await outputs.ToArrayAsync(ct);
 
-            var reply = await entry.SendAsync(WaiterRequest(18));
-            Assert.Equal(200, reply.Status);
-            AssertEmployeeCatalogError(JsonNode.Parse(reply.Body)!, 18, -32000, "The observed tool is unavailable.");
-            Assert.Equal(2, entry.Selected.Count);
-            var refusal = entry.Selected.Last();
-            Assert.True(refusal.Source.IsRefusal);
-            Assert.Equal(SpaceMcpToolCallReason.GrantUnavailable, refusal.Reason);
-            Assert.Equal(refusal.Bytes.ToByteArray(), reply.Content);
-            var refused = refusal.Source.Dispatch;
-            Assert.NotEqual(admitted.Source.Dispatch.AttemptId, refused.AttemptId);
-            Assert.NotEqual(admitted.Source.Dispatch.RequestId, refused.RequestId);
-            await entry.Queue.ReplyAsync(checked((int)refused.RequestId), allowed: false);
+            // The original peer belongs to this organization. Open an independent
+            // source, approval and registered session in the same database as well.
+            using var owner = await SignInAsync(entry.Writer, "other-owner");
+            using var reviewer = await SignInAsync(entry.Writer, "other-reviewer");
+            using var employee = await SignInAsync(entry.Writer, "second-employee");
+            var space = await EnableAsync(owner, "South");
+            var south = space.OrganizationId!.Value;
+            Assert.NotEqual(organization, south);
+            var review = await InviteAsync(owner, space, reviewer);
+            var assignment = await InviteAsync(owner, space, employee);
+            var source = await AddSourceAsync(entry.Writer, space.SpaceId, name: AdmissionSourceName);
+            var publication = await PublishForRenewalAsync(owner, reviewer, review, assignment, source.Id.Value);
+            var other = await ApproveRegisteredRunbookAsync(entry.Writer, entry.Reader, entry.Client, owner,
+                employee, publication, entry.Clock, () => CloseRegisteredAssignmentAsync(owner, assignment));
+            var handle = await entry.Routes.OpenAsync(entry.Client, "/mcp", other.Tokens.Access!, other.Principal,
+                async key => await OpenRunbookAsync(other, key, ct, _ => Task.FromResult(AlternateRunbookResult)), ct);
+            Assert.NotEqual(entry.Handle, handle);
+            Assert.NotEqual(pin.GrantId, other.Opening.Pin.GrantId);
+
+            var home = await SnapshotAsync(organization, entry.Handle, pin.GrantId);
+            Assert.Equal((true, 1L, 1L), (home.Size.Present, home.Size.Starts, home.Size.HttpWrites));
+            var neighbor = await SnapshotAsync(south, handle, other.Opening.Pin.GrantId);
+            Assert.Equal(new HistorySize(true, OtherHttpWrites: 1,
+                OtherHttpWriteBytes: FieldBytes(Assert.Single(neighbor.Writes))), neighbor.Size);
+
+            const int batch = 4;
+            var replies = 1;
+            await CheckNeighborAsync();
+            for (var round = 0; round < 2; round++)
+            {
+                for (var i = 0; i < batch; i++)
+                {
+                    await AssertRefusalAsync(17 + replies);
+                    await CheckGrowthAsync(1, 0);
+                }
+
+                await AssertHistoryAsync();
+                await CheckNeighborAsync();
+            }
+
             entry.Queue.AssertReceived(entry.Source, ids.ToArray());
-            Assert.Equal(2, entry.Queue.OfferedReplies.Count);
-            Assert.Equal(2, entry.Queue.ReturnedReplies.Count);
-            Assert.Equal(2, entry.Dispatches.Count);
+            Assert.Equal(replies, entry.Queue.OfferedReplies.Count);
+            Assert.Equal(replies, entry.Queue.ReturnedReplies.Count);
+            Assert.Equal(replies, entry.Dispatches.Count);
             Assert.All(entry.Dispatches,
                 call => Assert.Equal(nameof(ISpaceMcpAggregatorGrain.DispatchMemberToolCallAsync), call));
-            Assert.Equal(2, entry.Output.Offered.Count);
-            Assert.Equal(2, entry.Output.Returned.Count);
-            Assert.Equal(reply.Content, entry.Output.Returned.Last());
-
-            var writes = await entry.WritesAsync();
-            Assert.Equal(3, writes.Length); // initialization, admitted result, ordinary refusal
-            Assert.All(writes, write => Assert.NotNull(write.ConfirmedAt));
-            Assert.Equal((long)writes.Length, await db.Set<MemberResponseCoverage>().Where(c => c.Handle == entry.Handle)
-                .Select(c => c.AttemptCount).SingleAsync(ct));
-            Assert.False(await db.Set<MemberActionOutput>().AnyAsync(o => o.AttemptId == refused.AttemptId, ct));
-            await AssertHistoryAsync();
+            Assert.Equal(replies, entry.Output.Offered.Count);
+            Assert.Equal(replies, entry.Output.Returned.Count);
 
             await entry.AssertPeerAsync();
             await entry.Member.Opening.Withdraw().WaitAsync(ct);
             await entry.Source.ExpectWorkerClosedAsync();
-            Assert.Equal((404, 0, 0), (await entry.SendAsync(WaiterRequest(19))).Summary);
+            Assert.Equal((404, 0, 0), (await entry.SendAsync(WaiterRequest(17 + replies))).Summary);
             await entry.AssertPeerAsync();
-            Assert.Equal(2, entry.Dispatches.Count);
-            Assert.Equal(2, entry.Output.Offered.Count);
-            Assert.Equal(2, entry.Output.Returned.Count);
-            Assert.Equal(3, (await entry.WritesAsync()).Length);
+            Assert.Equal(replies, entry.Dispatches.Count);
+            Assert.Equal(replies, entry.Output.Offered.Count);
+            Assert.Equal(replies, entry.Output.Returned.Count);
+            Assert.Equal(1 + replies, (await entry.WritesAsync()).Length);
             entry.Queue.AssertReceived(entry.Source, ids.ToArray());
             await AssertHistoryAsync();
+            neighbor.AssertOrdinaryGrowth(await SnapshotAsync(south, handle, other.Opening.Pin.GrantId), 0);
+
+            async Task<HttpHistorySnapshot> SnapshotAsync(Guid org, string key, string grant)
+            {
+                var writes = await db.Set<MemberResponseWrite>().AsNoTracking()
+                    .Where(w => w.Handle == key).ToArrayAsync(ct);
+                Assert.All(writes, write =>
+                {
+                    Assert.NotNull(write.ConfirmedAt);
+                    Assert.Equal(grant, write.GrantId);
+                });
+                Assert.Equal((long)writes.Length, await db.Set<MemberResponseCoverage>().Where(c => c.Handle == key)
+                    .Select(c => c.AttemptCount).SingleAsync(ct));
+                return new(Assert.IsType<HistorySize>(await ReadHistorySizeAsync(db, org)), writes);
+            }
+
+            async Task CheckGrowthAsync(int refusals, int otherReplies)
+            {
+                var next = await SnapshotAsync(organization, entry.Handle, pin.GrantId);
+                var nextNeighbor = await SnapshotAsync(south, handle, other.Opening.Pin.GrantId);
+                home.AssertOrdinaryGrowth(next, refusals);
+                neighbor.AssertOrdinaryGrowth(nextNeighbor, otherReplies);
+                (home, neighbor) = (next, nextNeighbor);
+            }
+
+            async Task CheckNeighborAsync()
+            {
+                AssertRunbook(await ReadRegisteredRunbookAsync(entry.Client, "/mcp", other.Tokens.Access!, handle, ct),
+                    alternate: true);
+                await CheckGrowthAsync(0, 1);
+            }
+
+            async Task AssertRefusalAsync(int id)
+            {
+                var reply = await entry.SendAsync(WaiterRequest(id));
+                Assert.Equal(200, reply.Status);
+                AssertEmployeeCatalogError(JsonNode.Parse(reply.Body)!, id, -32000, "The observed tool is unavailable.");
+                replies++;
+                Assert.Equal(replies, entry.Selected.Count);
+                var refusal = entry.Selected.Last();
+                Assert.True(refusal.Source.IsRefusal);
+                Assert.Equal(SpaceMcpToolCallReason.GrantUnavailable, refusal.Reason);
+                Assert.Equal(refusal.Bytes.ToByteArray(), reply.Content);
+                Assert.Equal(reply.Content, entry.Output.Returned.Last());
+                var refused = refusal.Source.Dispatch;
+                Assert.NotEqual(admitted.Source.Dispatch.AttemptId, refused.AttemptId);
+                Assert.NotEqual(admitted.Source.Dispatch.RequestId, refused.RequestId);
+                await entry.Queue.ReplyAsync(checked((int)refused.RequestId), allowed: false);
+                Assert.False(await db.Set<MemberActionOutput>().AnyAsync(o => o.AttemptId == refused.AttemptId, ct));
+            }
 
             async Task AssertHistoryAsync()
             {
-                var start = await db.Set<MemberActionStart>().AsNoTracking()
-                    .SingleAsync(s => s.OrganizationId == organization, ct);
+                var start = await starts.SingleAsync(ct);
+                Assert.Equivalent(first, start, strict: true);
+                Assert.Equivalent(originalOutputs, await outputs.ToArrayAsync(ct), strict: true);
                 Assert.Equal(admitted.Source.Dispatch.AttemptId, start.AttemptId);
                 Assert.Equal("started", start.State);
                 Assert.NotNull(start.FinishedAt);
@@ -93,4 +168,23 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal("returned", (await ReadHttpOutputAsync(entry, admitted))?.State);
             }
         });
+
+    private sealed record HttpHistorySnapshot(HistorySize Size, MemberResponseWrite[] Writes)
+    {
+        internal void AssertOrdinaryGrowth(HttpHistorySnapshot next, int expected)
+        {
+            var added = next.Writes.ToDictionary(w => w.AttemptId);
+            foreach (var old in Writes)
+            {
+                Assert.True(added.Remove(old.AttemptId, out var retained));
+                Assert.Equivalent(old, retained, strict: true);
+            }
+            Assert.Equal(expected, added.Count);
+            Assert.Equal(Size with
+            {
+                OtherHttpWrites = Size.OtherHttpWrites + expected,
+                OtherHttpWriteBytes = Size.OtherHttpWriteBytes + added.Values.Sum(FieldBytes)
+            }, next.Size);
+        }
+    }
 }

@@ -62,6 +62,15 @@ The records do not identify which were refusals. A flat start count can
 therefore coincide with growing storage. Check both sets of writes before
 estimating headroom.
 
+In the [registered HTTP rehearsal](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionHttpOrder.Capacity.cs),
+one synthetic organization reaches its ceiling after one successful start.
+Two batches of four refusals add eight confirmed ordinary writes. The
+original start and its outputs stay intact. Another organization sharing
+the database receives its own reply before, between and after the batches.
+Each reply increases only that organization's ordinary write count and bytes.
+The test knows which requests it sent. Production totals alone cannot
+attribute an increase to refusals or establish a sustained request rate.
+
 The first ten columns retain their earlier meaning and order. Readers that
 expect a fixed column count must accept two additional columns. Use the
 first four byte columns for the action history alone. Add

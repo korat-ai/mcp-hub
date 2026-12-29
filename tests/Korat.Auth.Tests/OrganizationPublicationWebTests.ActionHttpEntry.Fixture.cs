@@ -119,7 +119,7 @@ public sealed partial class OrganizationPublicationWebTests
                         if (await Task.WhenAny(ready.Task, installation).WaitAsync(ct) == installation)
                             await installation;
                         var (installed, network) = await ready.Task.WaitAsync(ct);
-                        fixture = new(writer, reader, member, peer, transport, key, peerHandle, installed, output,
+                        fixture = new(writer, reader, member, peer, transport, routes, key, peerHandle, installed, output,
                             ReplaceAsync, WithPeerAppAsync, next => WithMemberAsync(member, transport, next), network);
                         return fixture.Aggregator;
                     }, ct);
@@ -157,7 +157,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed class ActionHttpEntry(WebApplication writer, WebApplication reader,
         RegisteredRunbookApproval member, RegisteredRunbookApproval peer,
-        HttpClient client, string handle, string peerHandle, InstalledConnection source, ActionHttpOutputProbe output,
+        HttpClient client, RegisteredRunbookRoutes routes, string handle, string peerHandle,
+        InstalledConnection source, ActionHttpOutputProbe output,
         Func<Func<Task>?, Func<ActionHttpEntry, Task>, Task> replace,
         Func<string, Func<ActionHttpEntry, Task>, Task> withPeerApp,
         Func<Func<ActionHttpEntry, Task>, Task> withSameApproval, ActionTransferNetwork? network)
@@ -167,6 +168,7 @@ public sealed partial class OrganizationPublicationWebTests
         internal RegisteredRunbookApproval Member => member;
         internal RegisteredRunbookApproval Peer => peer;
         internal HttpClient Client => client;
+        internal RegisteredRunbookRoutes Routes => routes;
         internal string Handle => handle;
         internal string PeerHandle => peerHandle;
         internal InstalledConnection Source => source;
