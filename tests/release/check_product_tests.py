@@ -724,6 +724,8 @@ PRODUCT_CASES = {
         "MemberActionInventoryCountsStartsAndOutputStagesWithoutMultiplyingRows",
         "MemberActionInventoryTracksHoldsThroughTerminalAndUnknownStates",
         "MemberActionInventoryScopesOriginalGrantAndDistinguishesEmptyFromUnknown",
+        "MemberActionInventoryBindsConfirmationToOriginalOpening",
+        "MemberActionInventoryKeepsUnconfirmedSkipSeparateFromUncertainOutput",
         "MemberToolInventoryCountsSlotsAndEndedActivations",
         "MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown",
         "MemberToolInventoryTracksIndependentSlotAgesAcrossReadsAndScopes",
