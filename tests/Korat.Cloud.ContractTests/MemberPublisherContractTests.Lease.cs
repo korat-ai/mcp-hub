@@ -167,7 +167,9 @@ public sealed partial class MemberPublisherContractTests
         {
             Assert.False(await wire.RenewAsync(wire.Epoch, renewal));
             Assert.False(await wire.RenewAsync(epoch, renewal));
-            Assert.Equal(3, wire.ToPublisher.WrittenCount);
+            // No decision about the lease, only the end of its session.
+            Assert.Equal(first.Offer.SessionId, (await wire.ToPublisher.ReadAsync()).CloseSession.SessionId);
+            Assert.Equal(4, wire.ToPublisher.WrittenCount);
             Assert.Single(wire.AuthorityChecks);
         }
         else
