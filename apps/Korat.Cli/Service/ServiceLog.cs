@@ -7,9 +7,9 @@ using Korat.Cli.Util;
 namespace Korat.Cli.Service;
 
 /// <summary>
-/// Takes the place of the console when Windows has started the publisher runtime and nobody sees one:
-/// what it says goes to <c>~/.korat/logs/service.log</c>. What MCP servers write to stderr does not. They
-/// may repeat a request there.
+/// Takes the place of the console for the installed service on Windows, where nobody sees one: what it says
+/// goes to <c>~/.korat/logs/service.log</c>. What MCP servers write to stderr does not. They may repeat a
+/// request there.
 /// </summary>
 /// <remarks>
 /// The file is only open while a line is written, so it can be read, copied and deleted at any time. A
@@ -33,11 +33,10 @@ internal sealed class ServiceLog(string file, int maxBytes = ServiceLog.MaxBytes
 
     public override Encoding Encoding => Encoding.UTF8;
 
-    /// <summary>For <c>korat service run</c>. In a terminal it goes on writing there.</summary>
     [SupportedOSPlatform("windows")]
-    internal static void ReplaceConsoleWindow()
+    internal static void ReplaceConsole()
     {
-        if (!ConsoleWindow.Leave()) return;
+        ConsoleWindow.Close();
         ReplacesConsole = true;
         Console.SetOut(new ServiceLog(DefaultFile));
         Console.SetError(new ServiceLog(DefaultFile));

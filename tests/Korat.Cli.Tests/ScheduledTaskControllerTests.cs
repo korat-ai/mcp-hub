@@ -30,7 +30,7 @@ public class ScheduledTaskControllerTests
     public void RunKeyCommand_BuildRunKeyValue_ends_with_service_run()
     {
         var value = RunKeyCommand.BuildRunKeyValue(@"C:\korat\korat.exe");
-        Assert.EndsWith("service run", value);
+        Assert.EndsWith("service run --background", value);
     }
 
     [Fact]
@@ -44,16 +44,16 @@ public class ScheduledTaskControllerTests
     [Fact]
     public void RunKeyCommand_BuildRunKeyValue_full_format()
     {
-        // Exact expected format: "<exePath>" service run
+        // Exact expected format: "<exePath>" service run --background
         var value = RunKeyCommand.BuildRunKeyValue(@"C:\korat\korat.exe");
-        Assert.Equal(@"""C:\korat\korat.exe"" service run", value);
+        Assert.Equal(@"""C:\korat\korat.exe"" service run --background", value);
     }
 
     [Fact]
     public void RunKeyCommand_BuildRunKeyValue_full_format_with_spaces_in_path()
     {
         var value = RunKeyCommand.BuildRunKeyValue(@"C:\Program Files\korat\korat.exe");
-        Assert.Equal(@"""C:\Program Files\korat\korat.exe"" service run", value);
+        Assert.Equal(@"""C:\Program Files\korat\korat.exe"" service run --background", value);
     }
 
     // ─────────────────────────────────────────────────────────────────────────

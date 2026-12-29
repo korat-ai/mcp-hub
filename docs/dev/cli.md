@@ -453,22 +453,24 @@ exits, so start it again.
 ### The service on Windows: no window, but a log
 
 Windows opens a window for a console program that the Task Scheduler or the registry
-entry starts, and closing it would end the service together with its MCP servers.
-`app.manifest` therefore asks Windows not to open one (`consoleAllocationPolicy`,
-Windows 11 24H2 and Windows Server 2025), and all other commands ask for it again
-where Windows would have opened it. Earlier versions of Windows do not know that
-setting. There `service run` closes the window at its start, so it shows for about a
+entry starts, and closing it would end the service together with its MCP servers. So
+both start `korat service run --background`. A service installed by an earlier version
+has no `--background` and keeps its window until `korat service reinstall`.
+
+`app.manifest` asks Windows not to open the window (`consoleAllocationPolicy`, Windows
+11 24H2 and Windows Server 2025), and every command without `--background` asks for it
+again where Windows would have opened it. Earlier versions of Windows do not know that
+setting. There the service closes the window at its start, so it shows for about a
 quarter of a second.
 
-Without a console the service writes to `~/.korat/logs/service.log`, and
+With `--background` the service writes to `~/.korat/logs/service.log`, and
 `korat service status` names the file. It holds at most 1 MB. A full one becomes
 `service.log.1` and replaces the one before. Both stay after `service uninstall`. The
 log has the messages that `service run` prints in a terminal: its start, connections
 that were lost, servers that could not start. It has no MCP messages and no tokens.
 What an MCP server writes to stderr is left out, because the server may repeat a
 request there. To see it, run `korat service run` in a terminal. It takes the place of
-the running service and writes to the terminal and not to the file. In a terminal means
-that a shell uses the same console, or that another program reads the output.
+the running service and writes to the terminal and not to the file.
 
 Source: `apps/Korat.Cli/Util/ConsoleWindow.cs`, `apps/Korat.Cli/Service/ServiceLog.cs`.
 

@@ -39,7 +39,7 @@ public sealed class LauncherTests(LauncherTests.Launchers launchers) : IClassFix
     public async Task After_the_stop_nothing_of_it_is_left(string launcher, string behaviour)
     {
         await using var server = launchers.Start(launcher, behaviour);
-        var processes = await BetweenKoratAndAsync((await AskAsync(server, "hello")).Process);
+        var processes = await BetweenAsync(Environment.ProcessId, (await AskAsync(server, "hello")).Process);
         Assert.True(processes.Count > 1, "The launcher has no process of its own.");
         Assert.All(processes, process => Assert.False(process.HasExited));
         var names = processes.ToDictionary(process => process, process => process.ProcessName);
@@ -52,7 +52,7 @@ public sealed class LauncherTests(LauncherTests.Launchers launchers) : IClassFix
             .Select(process => $"{names[process]} {(process.HasExited ? "has ended" : "is still running")}")));
     }
 
-    private sealed record Answer(int Process, string[] Arguments, string Received);
+    internal sealed record Answer(int Process, string[] Arguments, string Received);
 
     private static async Task<Answer> AskAsync(McpServerProcess server, string line)
     {
@@ -68,10 +68,10 @@ public sealed class LauncherTests(LauncherTests.Launchers launchers) : IClassFix
     }
 
     /// <summary>The server, the process that started it, and so on up to the one that korat started.</summary>
-    private static async Task<List<Process>> BetweenKoratAndAsync(int server)
+    internal static async Task<List<Process>> BetweenAsync(int korat, int server)
     {
         var processes = new List<Process>();
-        for (var id = server; id != Environment.ProcessId; id = await ParentAsync(id))
+        for (var id = server; id != korat; id = await ParentAsync(id))
         {
             Assert.True(id > 1, "The server is not a descendant of korat.");
             processes.Add(Process.GetProcessById(id));

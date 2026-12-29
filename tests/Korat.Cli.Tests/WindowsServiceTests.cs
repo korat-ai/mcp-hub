@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using Korat.Cli.Auth;
 using Korat.Cli.Commands;
@@ -91,6 +92,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         var second = await ServeAsync();
         Assert.Equal([second.Service.Id], await RuntimesAsync());
         await AssertNoWindowAsync(second.Service);
+        await LogSaysAsync($"[{second.Service.Id}] [service] Publisher runtime ");
 
         await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
         await AssertGoneAsync(second);
@@ -138,12 +140,15 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         Assert.All(new[] { "confidential", "heard", "READY", _hub.Token }, said => Assert.DoesNotContain(said, log));
     }
 
-    [SkippableFact]
-    public async Task Started_in_a_terminal_it_writes_there()
+    /// <summary>Also when the terminal has no shell and starts nothing but korat. Nobody reads the output through a pipe.</summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Started_in_a_terminal_it_writes_there(bool shell)
     {
         SkipWithoutThrowAwayMachine();
-        // cmd is the shell of that terminal. Nobody reads the output through a pipe.
-        var terminal = StartByHand(new ProcessStartInfo("cmd.exe", $"/d /c \"\"{Korat}\" service run\""));
+        var terminal = shell ? StartByHand(new ProcessStartInfo("cmd.exe", $"/d /c \"\"{Korat}\" service run\""))
+            : StartByHand("service", "run");
         await RuntimeAsync();
 
         for (var waited = Stopwatch.StartNew(); !(await ConsoleAsync(terminal)).Output.Contains("Run `korat login` first."); await Task.Delay(200))
@@ -180,6 +185,60 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         // Everybody could start it before. Windows may first create the profile of that user, and a practice
         // server ends by itself after 30 seconds, so this comes when no session is needed any more.
         await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", ordinary: true, "version");
+    }
+
+    /// <summary>The launchers put processes of their own between the service and the server, see <see cref="LauncherTests"/>.</summary>
+    [SkippableTheory]
+    [InlineData("npx.cmd")]
+    [InlineData("uvx.exe")]
+    public async Task A_server_behind_a_launcher_outlives_its_update_and_ends_with_it(string launcher)
+    {
+        SkipWithoutThrowAwayMachine();
+        var packages = Environment.GetEnvironmentVariable("KORAT_TEST_LAUNCHERS");
+        Skip.If(packages is null, "needs npx, uvx and the packages from tests/launchers, see docs/dev/cli.md");
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        // The service gets no variables from here, so that everything is in the command.
+        await _hub.SignInAsync(Path.Combine(Home, ".korat"), new LocalIdentityStore(), new LocalMcpServer
+        {
+            DisplayName = "practice",
+            LaunchCommand = Environment.GetEnvironmentVariable("PATH")!.Split(';').Select(d => Path.Combine(d, launcher)).First(File.Exists),
+            LaunchArguments = (launcher == "npx.cmd"
+                ? $"-y --offline \"--cache={packages}\\npm-cache\" \"--package={packages}\\korat-check-launcher-1.0.0.tgz\" korat-launcher-check"
+                : $"--offline --cache-dir \"{packages}\\uv-cache\" --no-index --find-links \"{packages}\" korat-launcher-check@1.0.0") + " ignore-stdin",
+        });
+        await KoratAsync(0, "installed successfully", "service", "install");
+        var processes = await ServeAsync();
+
+        var update = await release.UpdateAsync("powershell.exe");
+
+        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        Assert.Equal("after the update", (await AskAsync("after the update")).Received);
+        Assert.All(processes, process => Assert.False(process.HasExited));
+
+        await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
+        await AssertGoneAsync(processes);
+        processes = await ServeAsync();
+        Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
+
+        await KoratAsync(0, "Scheduled task 'KoratNode' removed.", "service", "uninstall");
+        await AssertGoneAsync(processes);
+
+        async Task<LauncherTests.Answer> AskAsync(string question)
+        {
+            await _connection.SendFrameAsync("a", "practice", question + "\n");
+            return JsonSerializer.Deserialize<LauncherTests.Answer>(await _connection.ReadUntilAsync("a", "\n"), JsonSerializerOptions.Web)!;
+        }
+
+        async Task<Process[]> ServeAsync()
+        {
+            var service = await RuntimeAsync();
+            _connection = await _hub.NextConnectionAsync();
+            await _connection.NextAsync(SyncMcpServers);
+            var between = await LauncherTests.BetweenAsync(service, (await AskAsync("hello")).Process);
+            Assert.True(between.Count > 1, "The launcher has no process of its own.");
+            Assert.All(between, process => Assert.False(process.HasExited));
+            return [.. between, Process.GetProcessById(service)];
+        }
     }
 
     [SkippableFact]
@@ -252,7 +311,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
             await KoratAsync(0, "falling back to per-user registry autostart", "service", "install");
             var first = await ServeAsync();
             await AssertNoWindowAsync(first.Service);
-            Assert.Equal($"\"{Korat}\" service run", ScheduledTaskController.ReadRunKeyValue());
+            Assert.Equal($"\"{Korat}\" service run --background", ScheduledTaskController.ReadRunKeyValue());
             Assert.False(await TaskExistsAsync());
             Assert.Contains("Running   : True", await KoratAsync(0, "Installed : True", "service", "status"));
 
@@ -589,11 +648,14 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         return Process.GetProcessById(int.Parse(ready.Split(' ', '\r', '\n')[1], CultureInfo.InvariantCulture));
     }
 
-    private static async Task AssertGoneAsync((Process Service, Process Server) processes)
+    private static Task AssertGoneAsync((Process Service, Process Server) processes) =>
+        AssertGoneAsync([processes.Service, processes.Server]);
+
+    private static async Task AssertGoneAsync(Process[] processes)
     {
         // By itself the server would end 30 seconds after its start.
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        foreach (var process in new[] { processes.Service, processes.Server })
+        foreach (var process in processes)
         {
             try { await process.WaitForExitAsync(deadline.Token); }
             catch (OperationCanceledException) { Assert.Fail($"{process.ProcessName} is still running."); }
