@@ -531,8 +531,9 @@ and many requests do not cause more attempts than one does.
 Each request waits for 20 seconds at most, counted from when it came. In the
 first 20 seconds after the loss it also outlasts attempts that fail. Later it gets
 the error of the next attempt that begins. A request that got an error, or whose
-time is up, is never sent. Only the very first attempt has no limit, because its
-outcome says what the owner has to do.
+time is up, is never sent. An app that is slow to read its errors does not delay
+its other requests. Only the very first attempt has no limit, because its outcome
+says what the owner has to do.
 
 The new server process gets `initialize` and `notifications/initialized` again,
 but nothing that came in one array with them.
