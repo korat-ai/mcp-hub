@@ -212,8 +212,7 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         // When this one leaves, too, everything ends.
         publisher.Dispose();
         await AssertClosesAsync(people.App, next.Id);
-        for (var waited = Stopwatch.StartNew(); await PublisherStatusAsync(people) != NodeStatus.Offline; await Task.Delay(50))
-            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(10), "The node stayed online.");
+        await WentOfflineAsync(people);
     }
 
     /// <summary>
@@ -240,10 +239,76 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         await next.CallAsync("after");
     }
 
-    private async Task<NodeStatus> PublisherStatusAsync(Both people)
+    /// <summary>
+    /// `korat up` runs beside the service of the same computer. The later one of them serves the apps. The
+    /// service stays connected and changes nothing meanwhile. When `korat up` has ended, the hub asks the
+    /// service to connect again, and then the service serves the apps.
+    /// </summary>
+    [Theory]
+    [InlineData(PublisherHub, false)]
+    [InlineData(PublisherHub, true)]
+    [InlineData(AppHub, false)]
+    [InlineData(AppHub, true)]
+    public async Task TheServiceWaitsWhileKoratUpServes_AndServesAgainAfterIt(string hub, bool publisherChecks)
+    {
+        using var publisherHub = CreateHub(PublisherHub, publisherChecks);
+        using var appHub = CreateHub(AppHub, publisherChecks);
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1), publisherHub, appHub, AppHub);
+        using var service = people.Publisher;
+        using var before = await OpenAsync(people);
+        await before.CallAsync("before");
+
+        using var up = await ConnectAsync(hub == AppHub ? appHub : publisherHub, hub, "first", "publisher", people.PublisherNode);
+        await AssertClosesAsync(people.App, before.Id);
+        await AssertClosesAsync(service, before.Id); // so it stops the server of that session
+        await AssertClosesAsync(up, before.Id); // it does not know the session and ignores that
+        using var during = await OpenAsync(people with { Publisher = up });
+        await during.CallAsync("during");
+
+        var served = await PublisherAsync(people);
+        await HeartbeatAsync(service, people.PublisherNode);
+        await service.RequestStream.WriteAsync(new() { PublishMcpServer = new() { RequestId = "more", DisplayName = "more", Command = "echo" } });
+        var denied = (await NextAsync(service)).AccessDenied;
+        Assert.Equal("more", denied.RequestId);
+        await service.RequestStream.WriteAsync(new() { SyncMcpServers = new() });
+        denied = (await NextAsync(service)).AccessDenied;
+        Assert.Equal("", denied.RequestId);
+        await service.RequestStream.WriteAsync(new() { UnpublishMcpServer = new() { McpServerId = people.Server.Value } });
+        await HeartbeatAsync(service, people.PublisherNode); // so the hub has handled that
+
+        var still = await PublisherAsync(people);
+        Assert.Equal((NodeStatus.Online, served.LastSeenAt, served.CurrentGatewayId, served.UpdatedAt),
+            (still.Status, still.LastSeenAt, still.CurrentGatewayId, still.UpdatedAt));
+        var servers = await fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value).ListMcpServersAsync();
+        Assert.Equal(people.Server, Assert.Single(servers).Id);
+        await during.CallAsync("still");
+
+        up.Dispose();
+        await AssertClosesAsync(people.App, during.Id);
+        await WentOfflineAsync(people);
+        await service.RequestStream.WriteAsync(new() { Heartbeat = new() { NodeId = people.PublisherNode.Value } });
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Assert.False(await service.ResponseStream.MoveNext(limit.Token)); // the end, and korat connects again after that
+        Assert.Equal(NodeStatus.Offline, await PublisherStatusAsync(people));
+
+        using var back = await ConnectAsync(publisherHub, PublisherHub, "first", "publisher", people.PublisherNode);
+        await HeartbeatAsync(back, people.PublisherNode); // so its stream is registered
+        using var after = await OpenAsync(people with { Publisher = back });
+        await after.CallAsync("after");
+    }
+
+    private async Task<Node> PublisherAsync(Both people)
     {
         var nodes = await fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value).ListNodesAsync();
-        return Assert.Single(nodes, node => node.Id == people.PublisherNode).Status;
+        return Assert.Single(nodes, node => node.Id == people.PublisherNode);
+    }
+
+    private async Task<NodeStatus> PublisherStatusAsync(Both people) => (await PublisherAsync(people)).Status;
+
+    private async Task WentOfflineAsync(Both people)
+    {
+        for (var waited = Stopwatch.StartNew(); await PublisherStatusAsync(people) != NodeStatus.Offline; await Task.Delay(50))
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(10), "The node stayed online.");
     }
 
     /// <summary>The app is at another hub and has sent the first message of its session. Nobody has answered it.</summary>

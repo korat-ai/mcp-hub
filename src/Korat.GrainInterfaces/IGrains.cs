@@ -620,6 +620,20 @@ public interface IPublisherSessionGrain : IGrainWithStringKey
     Task MarkEncryptedAsync();
 }
 
+/// <summary>What a connection of a publisher does after its heartbeat.</summary>
+public enum PublisherPlace
+{
+    /// <summary>Goes on serving the apps.</summary>
+    Current,
+    /// <summary>
+    /// Stays open and does nothing. Another program of the same computer serves the apps, for example
+    /// `korat up` beside the service, or the grain cannot tell yet.
+    /// </summary>
+    Waiting,
+    /// <summary>Connects again, and then it can serve the apps: nobody else does.</summary>
+    ConnectAgain
+}
+
 // The server mints a fresh connection for each authenticated stream.
 // Implemented by NodeGrain so an ordinary reconnect invalidates this too.
 public interface IPublisherRegistrationGrain : IGrainWithStringKey
@@ -633,29 +647,27 @@ public interface IPublisherRegistrationGrain : IGrainWithStringKey
     Task<bool> IsCurrentAsync(ConnectionId connection);
 
     /// <summary>
-    /// Returns the <see cref="Node.UpdatedAt"/> that belongs to the heartbeat, or null when the connection
-    /// is not the current one. After a restart the grain knows none, so the publisher has to connect again.
-    /// </summary>
-    Task<DateTimeOffset?> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway);
-    /// <summary>
     /// Whether another connection has replaced this one. A restart makes the grain forget its connection.
-    /// Then <paramref name="asOf"/> decides, the <see cref="Node.UpdatedAt"/> that this connection was
-    /// told last. If the node has not changed since, nobody else has connected. If it has, the answer is
-    /// null: that can have been another connection.
+    /// Then <paramref name="seenAt"/> decides, the <see cref="Node.LastSeenAt"/> that this connection was told
+    /// last. If the node has not been seen since, nobody else has connected. If it has, the answer is null:
+    /// that can have been another connection.
     /// </summary>
-    Task<bool?> WasReplacedAsync(ConnectionId connection, DateTimeOffset asOf);
+    Task<bool?> WasReplacedAsync(ConnectionId connection, DateTimeOffset seenAt);
 
     /// <summary>
-    /// A heartbeat of any connection. Returns the <see cref="Node.UpdatedAt"/> that belongs to it, or null
-    /// when another connection has replaced this one or may have.
+    /// A heartbeat of any connection. Only that of the current one keeps the node online, and only that one
+    /// gets its <see cref="Node.LastSeenAt"/> with the answer.
     /// </summary>
-    Task<DateTimeOffset?> HeartbeatPublisherAsync(ConnectionId connection, GatewayId gateway, DateTimeOffset asOf);
+    /// <param name="resume">After a restart of the grain the last connection goes on. Without it, that one
+    /// has to connect again.</param>
+    Task<(PublisherPlace Place, DateTimeOffset SeenAt)> HeartbeatPublisherAsync(
+        ConnectionId connection, GatewayId gateway, DateTimeOffset seenAt, bool resume);
 
     /// <summary>
     /// Marks the node offline and returns true, unless another connection has replaced this one or may
     /// have. It also does so after a restart of the grain: otherwise a node that has left would stay online.
     /// </summary>
-    Task<bool> DisconnectIfCurrentAsync(ConnectionId connection, DateTimeOffset asOf);
+    Task<bool> DisconnectIfCurrentAsync(ConnectionId connection, DateTimeOffset seenAt);
 }
 
 /// <summary>

@@ -454,7 +454,34 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         foreach (var id in sessions)
             EndSession(id, SessionCloseReason.Completed);
         _logger.LogInformation("Sessions end with their publisher stream sessions={Count}", sessions.Count);
+        if (stream.Replaced) _ = CloseAtReplacedAsync(stream, sessions);
         return stream.EndSessions?.Invoke(sessions) ?? Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The program behind a replaced stream may go on, beside the one that has taken over. Then it has to
+    /// stop its servers. Everybody else tells the end of a session to the stream in use only.
+    /// </summary>
+    private async Task CloseAtReplacedAsync(StreamEntry stream, IReadOnlyCollection<SessionId> sessions)
+    {
+        try
+        {
+            await stream.Lock.WaitAsync();
+            try
+            {
+                foreach (var id in sessions)
+                    await stream.Writer.WriteAsync(new GatewayToNodeMessage
+                    {
+                        CloseSession = new CloseSession { SessionId = id.Value, Reason = nameof(SessionCloseReason.Completed) }
+                    });
+            }
+            finally { stream.Lock.Release(); }
+        }
+        catch (Exception ex)
+        {
+            // Usually the program is gone, and its servers with it.
+            _logger.LogDebug("Replaced publisher not told errorType={ErrorType}", ex.GetType().Name);
+        }
     }
 
     /// <summary>

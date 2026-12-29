@@ -56,8 +56,10 @@ internal sealed class ConnectionContext
     public ConnectionId ConnectionId { get; set; }
     /// <summary>Set only where publisher checks are on.</summary>
     public IPublisherRegistrationGrain? PublisherRegistration { get; set; }
-    /// <summary>The time of the last change of the node that this connection has made, by the node's grain.</summary>
-    public DateTimeOffset NodeAsOf { get; set; }
+    /// <summary>By the node's grain, and later than that of any earlier publisher connection.</summary>
+    public DateTimeOffset ConnectedAt { get; set; }
+    /// <summary>When this connection was last seen, by the node's grain. The grain recognises it by that after a restart.</summary>
+    public DateTimeOffset LastSeenAt { get; set; }
 
     /// <summary>
     /// 022: role of this node (Agent / Publisher), parsed from Hello.NodeKind in HandleHelloAsync.
@@ -286,8 +288,8 @@ public sealed class NodeGatewayService(
                                         () => presence.IsCurrentAsync(connection));
                                 }
                                 streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
-                                    streamToken, registration, new(conn.NodeAsOf,
-                                        async () => await PublisherOf(conn).WasReplacedAsync(conn.ConnectionId, conn.NodeAsOf)
+                                    streamToken, registration, new(conn.ConnectedAt,
+                                        async () => await PublisherOf(conn).WasReplacedAsync(conn.ConnectionId, conn.LastSeenAt)
                                             // Nobody can tell, so the publisher has to connect again.
                                             ?? throw new RpcException(new Status(StatusCode.Unavailable, "Connect again")),
                                         ended => sessionTerminator.TerminateSessionsAsync(ended, SessionCloseReason.Completed)));
@@ -871,7 +873,7 @@ public sealed class NodeGatewayService(
                 gatewayId, capabilities, host, os, arch, version)
             : await nodeGrain.ConnectAsync(conn.SpaceId, hello.DisplayName, gatewayId, nodeKind,
                 capabilities, host, os, arch, version);
-        conn.NodeAsOf = node.UpdatedAt;
+        (conn.ConnectedAt, conn.LastSeenAt) = (node.UpdatedAt, node.LastSeenAt!.Value);
         // Use conn.SpaceId (authoritative) rather than hello.SpaceId: for Bearer callers
         // hello.SpaceId may be empty, and conn.SpaceId was resolved server-side above.
         var spaceGrain = clusterClient.GetGrain<ISpaceGrain>(conn.SpaceId.Value);
@@ -919,7 +921,7 @@ public sealed class NodeGatewayService(
     {
         try
         {
-            return await PublisherOf(conn).DisconnectIfCurrentAsync(conn.ConnectionId, conn.NodeAsOf)
+            return await PublisherOf(conn).DisconnectIfCurrentAsync(conn.ConnectionId, conn.LastSeenAt)
                 .WaitAsync(TimeSpan.FromSeconds(2));
         }
         catch (Exception ex)
@@ -932,6 +934,20 @@ public sealed class NodeGatewayService(
 
     private IPublisherRegistrationGrain PublisherOf(ConnectionContext conn) =>
         clusterClient.GetGrain<IPublisherRegistrationGrain>(conn.NodeId.Value);
+
+    /// <summary>
+    /// The list of servers is that of the program which serves them. An earlier one can still be connected
+    /// and read its configuration again. It declares its servers when it connects again.
+    /// </summary>
+    private async Task<bool> MayDeclareServersAsync(ConnectionContext conn)
+    {
+        if (await PublisherOf(conn).WasReplacedAsync(conn.ConnectionId, conn.LastSeenAt) is false) return true;
+        logger.LogInformation("Server list of an earlier publisher connection refused node={NodeId}", conn.NodeId.Value);
+        return false;
+    }
+
+    private const string AnotherProgramPublishes =
+        "Another korat program publishes the MCP servers of this computer now. This one does so again when that one has ended.";
 
     private async Task HandleHeartbeatAsync(
         Heartbeat heartbeat,
@@ -951,14 +967,15 @@ public sealed class NodeGatewayService(
         }
 
         // G2: use stable gateway id for heartbeat attribution as well.
-        if (conn.PublisherRegistration is { } presence)
+        if (conn.NodeKind == NodeKind.Publisher)
         {
-            conn.NodeAsOf = await presence.HeartbeatIfCurrentAsync(conn.ConnectionId, StableGatewayId)
-                ?? throw new RpcException(new Status(StatusCode.FailedPrecondition, "Publisher registration changed."));
+            var (place, seenAt) = await PublisherOf(conn).HeartbeatPublisherAsync(conn.ConnectionId, StableGatewayId, conn.LastSeenAt,
+                // One heartbeat does not give back the right to work for employees.
+                resume: conn.PublisherRegistration is null);
+            if (place == PublisherPlace.ConnectAgain)
+                throw new RpcException(new Status(StatusCode.Unavailable, "Connect again"));
+            if (place == PublisherPlace.Current) conn.LastSeenAt = seenAt;
         }
-        else if (conn.NodeKind == NodeKind.Publisher)
-            conn.NodeAsOf = await PublisherOf(conn).HeartbeatPublisherAsync(conn.ConnectionId, StableGatewayId, conn.NodeAsOf)
-                ?? conn.NodeAsOf;
         else await clusterClient.GetGrain<INodeGrain>(attributedNodeId).HeartbeatAsync(StableGatewayId);
         await responseStream.WriteAsync(new GatewayToNodeMessage
         {
@@ -1026,6 +1043,12 @@ public sealed class NodeGatewayService(
         IServerStreamWriter<GatewayToNodeMessage> responseStream,
         CancellationToken cancellationToken)
     {
+        if (!await MayDeclareServersAsync(conn))
+        {
+            await DenyAsync(responseStream, AnotherProgramPublishes, publish.RequestId, cancellationToken);
+            return;
+        }
+
         // G8: reject publish when the node is not in the repository (not just fall back to "default").
         var node = await repository.GetNodeAsync(conn.NodeId, cancellationToken);
         if (node is null)
@@ -1176,6 +1199,12 @@ public sealed class NodeGatewayService(
         IServerStreamWriter<GatewayToNodeMessage> responseStream,
         CancellationToken cancellationToken)
     {
+        if (!await MayDeclareServersAsync(conn))
+        {
+            await DenyAsync(responseStream, AnotherProgramPublishes, cancellationToken: cancellationToken);
+            return;
+        }
+
         var node = await repository.GetNodeAsync(conn.NodeId, cancellationToken);
         if (node is null)
         {
@@ -1261,6 +1290,8 @@ public sealed class NodeGatewayService(
         ConnectionContext conn,
         CancellationToken cancellationToken)
     {
+        if (!await MayDeclareServersAsync(conn)) return;
+
         // ARCH-SAFE: resolve the space via the node record so a malicious node cannot
         // unpublish servers belonging to a different space.
         var node = await repository.GetNodeAsync(conn.NodeId, cancellationToken);
