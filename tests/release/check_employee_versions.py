@@ -12,6 +12,7 @@ import check_employee_processes as workers
 
 PREVIOUS = "45ceec5e29b020c868af1285edc4b509d73baad7"
 DIRECTIONS = ("OlderStartNewerRecovery", "NewerStartOlderRecovery")
+OVERLAP = "OlderAndNewerRecoveryWritesOverlap"
 BUILD_OUTPUT = Path("bin", "Korat.Auth.Tests", "debug")
 BUILD_OPTIONS = ["-p:EmployeeProcessRehearsal=true", "--disable-build-servers"]
 
@@ -56,9 +57,9 @@ def build(source: Path, artifacts: Path) -> None:
         env, f"Build {artifacts.name} employee test worker", 420)
 
 
-def verify_direction(method: str, artifacts: Path, postgres_bin: Path, current: str) -> None:
-    # The two directions use the same four recovery case names. No handshake,
-    # result or database from the first direction may satisfy the second one.
+def verify_scenario(method: str, artifacts: Path, postgres_bin: Path, current: str) -> None:
+    # All scenarios use the pending recovery case name. No handshake, result
+    # or database from an earlier scenario may satisfy a later one.
     target = artifacts.parent / method
     target.mkdir(mode=0o700)
     with workers.auth_postgres(postgres_bin) as database:
@@ -70,15 +71,22 @@ def verify_direction(method: str, artifacts: Path, postgres_bin: Path, current: 
              "--results-directory", str(target), "--logger", "trx;LogFileName=recovery.trx"],
             env, method, 300)
         workers.verify_report(target / "recovery.trx", method)
-        workers.verify_recovery_exit(pair)
-        # The supervisor records the revision of each actual process launch.
-        # Merely having both binaries on disk would also pass a same-version run.
-        writer, reader = (PREVIOUS, current) if method == "OlderStartNewerRecovery" else (current, PREVIOUS)
-        for role, revision in (("exit", writer), ("resume", reader)):
-            workers.verify_exit_receipts(pair, f"revision-recovery-{role}", {
-                case: revision.encode("ascii") for case in ("pending", "skipped", "held-pending", "held-skipped")
-            })
-    print(f"Verified {method} with all four recovery outcomes", flush=True)
+        if method == OVERLAP:
+            workers.verify_exit_receipts(pair, "revision-recovery-exit", {"pending": current.encode("ascii")})
+            workers.verify_exit_receipts(pair, "revision-recovery-resume", {"pending": PREVIOUS.encode("ascii")})
+            workers.verify_exit_receipts(pair, "recovery-overlap", {"pending": b"late-write-rejected"})
+            outcome = "overlapping pending recovery writes"
+        else:
+            workers.verify_recovery_exit(pair)
+            # The supervisor records the revision of each actual process launch.
+            # Merely having both binaries on disk would also pass a same-version run.
+            writer, reader = (PREVIOUS, current) if method == "OlderStartNewerRecovery" else (current, PREVIOUS)
+            for role, revision in (("exit", writer), ("resume", reader)):
+                workers.verify_exit_receipts(pair, f"revision-recovery-{role}", {
+                    case: revision.encode("ascii") for case in ("pending", "skipped", "held-pending", "held-skipped")
+                })
+            outcome = "all four recovery outcomes"
+    print(f"Verified {method} with {outcome}", flush=True)
 
 
 def rehearse(previous: Path, postgres_bin: Path) -> None:
@@ -94,8 +102,8 @@ def rehearse(previous: Path, postgres_bin: Path) -> None:
         # Keep dependency resolution private to each test worker. Only this
         # fixed sibling directory is visible to the version tests.
         (baseline / BUILD_OUTPUT).rename(candidate / BUILD_OUTPUT / "previous-worker")
-        for method in DIRECTIONS:
-            verify_direction(method, candidate, postgres_bin, current)
+        for method in (*DIRECTIONS, OVERLAP):
+            verify_scenario(method, candidate, postgres_bin, current)
 
 
 if __name__ == "__main__":

@@ -147,6 +147,21 @@ expires. The check matches each launch to its source revision, compares
 the queue and schedule across the migration, and verifies that the audit
 chain retains every original event. Both directions must report success.
 
+The third test uses a separate database and a pending action. The candidate
+saves a checkpoint and releases its claim. The previous worker then claims
+the same withdrawal. The test holds its confirmation write while the
+candidate tries to save a late decision under the earlier claim. PostgreSQL
+must show both writes waiting in the same chain before the test releases
+the first write. Two consecutive saves cannot pass this check.
+
+The previous worker must record that confirmation is still needed. The
+test checks that the observation, progress and schedule rows still belong
+to the transaction seen waiting. The late save must fail before the first
+claim's original deadline, with the action still pending, one start counted,
+no action output and the owner's audit history unchanged.
+The runner requires a separate test result and matching process versions
+for this case as well as the eight handover cases above.
+
 Only forward migrations run. Returning to an older worker keeps the
 candidate schema. This exercise does not certify a schema downgrade,
 simultaneous mixed-version servers, installed clients or a deployed release.
