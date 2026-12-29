@@ -19,7 +19,7 @@ public class WindowsStringBuildingTests
         var action = Definition(program).Descendants(Task + "Exec").Single();
 
         Assert.Equal(program, action.Element(Task + "Command")!.Value);
-        Assert.Equal("service run", action.Element(Task + "Arguments")!.Value);
+        Assert.Equal("service run --background", action.Element(Task + "Arguments")!.Value);
     }
 
     [Fact]

@@ -37,6 +37,9 @@ public static class ServiceCommand
     private static Command CreateRunCommand()
     {
         var run = new Command("run", "Start the publisher runtime daemon (invoked by the OS unit)");
+        if (OperatingSystem.IsWindows()) // Program.cs acts on it before the command line is parsed
+            run.AddOption(new Option<bool>("--background",
+                $"Without a window, and with the messages in {ServiceLog.DefaultFile} (used by the installed service)"));
         run.SetHandler(RunDaemonAsync);
         return run;
     }
