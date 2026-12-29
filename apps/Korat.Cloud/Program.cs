@@ -134,7 +134,8 @@ var requireEncryptedBroker = builder.Configuration.GetValue<bool>("Korat:Relay:R
 var natsOpts = NatsUrl.ForRelay(natsUrl, "korat-cloud", natsNkeySeed, requireEncryptedBroker);
 if (natsOpts is not null)
 {
-    builder.Services.AddSingleton<INatsConnection>(_ => new NatsConnection(natsOpts));
+    builder.Services.AddSingleton<INatsConnection>(services => NatsMessageLimit.Watch(
+        new NatsConnection(natsOpts), services.GetRequiredService<ILogger<NatsRelayBackplane>>()));
     builder.Services.AddSingleton<IRelayBackplane, NatsRelayBackplane>();
 }
 else

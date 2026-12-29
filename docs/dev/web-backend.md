@@ -160,6 +160,11 @@ max_payload: 17MB
 max_pending: 64MB
 ```
 
+The hub compares the two limits whenever it connects or reconnects. If the
+server's limit is too small, it logs a warning with both numbers, and
+`GET /health/components`, which only admins can open, reports `nats` as
+`degraded` with `message_limit_ok: false`.
+
 Migration execution is explicit on Fly:
 
 ```bash
