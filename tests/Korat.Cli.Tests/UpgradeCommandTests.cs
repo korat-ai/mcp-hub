@@ -132,8 +132,7 @@ public class UpgradeCommandTests
     {
         // Elsewhere DetectPlatform calls Environment.Exit, which would end the test run.
         var isSupported =
-            (RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ||
-             RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) &&
+            (OperatingSystem.IsMacOS() || OperatingSystem.IsLinux() || OperatingSystem.IsWindows()) &&
             RuntimeInformation.OSArchitecture is Architecture.X64 or Architecture.Arm64;
 
         Skip.IfNot(isSupported, "`korat upgrade` does not support this system");
@@ -141,7 +140,7 @@ public class UpgradeCommandTests
         var platform = UpgradeCommand.DetectPlatform();
 
         // Expected shape: "<os>-<arch>"  e.g. "darwin-arm64", "linux-x64"
-        Assert.Matches(@"^(darwin|linux)-(arm64|x64)$", platform);
+        Assert.Matches(OperatingSystem.IsWindows() ? "^win-x64$" : "^(darwin|linux)-(arm64|x64)$", platform);
     }
 
     // ──────────────────────────────────────────────────────────────────────────

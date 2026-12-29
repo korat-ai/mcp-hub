@@ -726,14 +726,17 @@ flowchart TD
     D -->|yes| E["print 'Already on latest'"]
     D -->|no| F["print upgrade notice"]
     F --> G{"--yes?"}
-    G -->|no| H["read /dev/tty → y/N"]
+    G -->|no| H["read the answer from the terminal → y/N"]
     H -->|cancelled| END
-    G -->|yes| I["DetectPlatform()\nos=darwin/linux arch=arm64/x64"]
+    G -->|yes| I["DetectPlatform()\nos=darwin/linux/win arch=arm64/x64"]
     H -->|confirmed| I
-    I --> J["Download korat-cli-&lt;ver&gt;-&lt;platform&gt;.tar.gz + SHA256SUMS\nfrom GitHub releases"]
+    I --> J["Download korat-cli-&lt;ver&gt;-&lt;platform&gt;.tar.gz (Windows: .zip) + SHA256SUMS\nfrom GitHub releases"]
     J --> K["SHA256.HashData(assetBytes)\ncompare vs ParseSha256Sums(sumsContent, assetName)"]
     K -->|mismatch| FAIL["exit 1 SHA-256 mismatch"]
-    K -->|match| L{"isHomebrew?"}
+    K -->|match| W{"Windows?"}
+    W -->|yes| X["ProgramExchange.Replace\nrefused: exit 1, the old program stays"]
+    X --> O
+    W -->|no| L{"isHomebrew?"}
     L -->|yes| BREW["print 'brew upgrade korat'  exit 1"]
     L -->|no| M["Extract Korat.Cli from tar.gz → Environment.ProcessPath.new"]
     M --> N["File.Move(.new, processPath, overwrite:true)\nchmod 755 (macOS/Linux)\nxattr -d com.apple.quarantine (macOS only)"]
@@ -747,12 +750,13 @@ Key implementation details:
 - **Atomic replace**: the binary is extracted to `<dir>/korat.new` in the same directory as the running binary, then renamed over the final path with `File.Move(..., overwrite: true)`. On POSIX, rename is atomic at the filesystem level.
 - **While korat runs**: a released korat is one file, and .NET reads each part of the program from it when the part is first needed. After the replacement it would look for the rest in the new file and not find it. `service run`, `up` and `connect` therefore load the whole program when they start (`Util/ProgramFile.cs`, some 40 ms). They go on with the old version, also when an installer or a package manager replaces the file.
 - **Background service**: if it is installed, `korat upgrade` and the installers say that it is still the version before, if it runs, and that `korat service reinstall` starts the new one. They do not restart it, because that ends the sessions that are open.
+- **Back to an earlier version**: a pinned installation (`KORAT_VERSION`) can also install an older korat. On Windows the installed service is then started with an option that versions before `--background` do not know. It does not start again until `korat service reinstall`, which ends the sessions that are open.
 - **macOS quarantine**: after extraction, `xattr -d com.apple.quarantine` removes the Gatekeeper quarantine attribute set by `curl`. Non-zero exit is silently ignored (attribute may not exist on a re-downloaded file).
 - **Confirmation**: without `--yes`, the CLI opens `/dev/tty` directly (not stdin) on macOS/Linux so the prompt works even when stdin is redirected. On Windows, `Console.ReadLine()` is used (interactive terminal); stdin-redirected invocations must pass `--yes`.
-- **Windows**: `korat upgrade` is not yet implemented on Windows — `DetectPlatform()` exits 1 and directs the user to `irm https://get.korat.ai/install.ps1 | iex` for re-installing the latest version.
+- **Windows**: a program that runs can be neither overwritten nor removed there. `ProgramExchange` writes the new one beside it as `korat.exe.<id>.new`, gives the old one the second name `korat.exe.<id>.old`, and then moves the name `korat.exe` to the new one in a single step, as `install.ps1` does. If it is stopped before that step, `korat.exe` is still the old program. If Windows refuses a step, for example because a virus scanner holds the file, the old program stays and the exit code is 1. The `.old` file stays as long as a korat runs from it, at first the update itself. The next `korat upgrade` removes it, also when there is nothing newer, and so does the next installation.
 - **Version normalization**: version comparison strips a leading `v` and build metadata after `+`. `v0.1.2+abc1234` compares equal to `v0.1.2+xyz9999`.
 
-`DetectPlatform()` returns one of `darwin-arm64`, `darwin-x64`, `linux-arm64`, or `linux-x64`. Windows and unsupported OSes cause `Environment.Exit(1)` with a descriptive message.
+`DetectPlatform()` returns one of `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, or `win-x64`, which Windows on ARM runs as well. Unsupported OSes cause `Environment.Exit(1)` with a descriptive message.
 
 ---
 
@@ -914,7 +918,7 @@ dotnet test tests/Korat.Cli.Tests/ \
 
 `LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does.
 
-`UpdateTests` is skipped there too. [`tests/update/check_update.sh`](../../tests/update/check_update.sh) builds two versions as they are released and runs it, together with the update of an app in `ConnectorSetupTests`. The installers and `korat upgrade` keep their addresses. A proxy that only these tests know leads them to a made-up release on the same machine (`MadeUpRelease`). On Windows `install.ps1` changes the `PATH` of the user, so run it there only on a machine that is thrown away. The update of the installed service is in the service checks.
+`UpdateTests` is skipped there too. [`tests/update/check_update.sh`](../../tests/update/check_update.sh) builds two versions as they are released and runs it, together with the update of an app in `ConnectorSetupTests`. The installers and `korat upgrade` keep their addresses. A proxy that only these tests know leads them to a made-up release on the same machine (`MadeUpRelease`). On Windows `install.ps1` changes the `PATH` of the user, and the machine trusts the certificate of the made-up release during a step, so run it there only on a machine that is thrown away, as an administrator. The update of the installed service is in the service checks.
 
 `LauncherTests` needs `npx`, `uvx` and the two small servers from `tests/launchers`, and is skipped without them. The [workflow](../../.github/workflows/test-launchers.yml) pins the versions. To run it yourself:
 

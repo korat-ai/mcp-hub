@@ -44,11 +44,14 @@ internal sealed class MadeUpRelease : IAsyncDisposable
     private readonly string _certificate = Path.GetTempFileName();
     private readonly TcpListener _proxy = new(IPAddress.Loopback, 0);
     private readonly WebApplication _github;
+    private readonly X509Certificate2 _publicCertificate;
+    private bool _isTrusted;
     private IPEndPoint _githubAddress = null!;
 
     private MadeUpRelease(string program, IEnumerable<KeyValuePair<string, string?>> variables, X509Certificate2 certificate)
     {
         (_program, _variables) = (program, variables);
+        _publicCertificate = X509CertificateLoader.LoadCertificate(certificate.Export(X509ContentType.Cert));
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
@@ -56,8 +59,11 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         _github.Run(AnswerAsync);
     }
 
+    /// <summary>What runs the installer of this system.</summary>
+    public static string[] Installers => OperatingSystem.IsWindows() ? ["powershell.exe", "pwsh.exe"] : ["install.sh"];
+
     /// <summary>The ways to update on this system.</summary>
-    public static string[] Ways => OperatingSystem.IsWindows() ? ["powershell.exe", "pwsh.exe"] : ["install.sh", "korat upgrade"];
+    public static string[] Ways => [.. Installers, "korat upgrade"];
 
     /// <summary>The lines of the installer from the unpacked program to the installed one.</summary>
     public static IEnumerable<int> InstallingLines()
@@ -146,7 +152,7 @@ internal sealed class MadeUpRelease : IAsyncDisposable
             run = $"Set-PSBreakpoint -Script '{file}' -Line {stopBefore} " +
                 $"-Action {{ [Diagnostics.Process]::GetCurrentProcess().Kill() }} | Out-Null; & '{file}'";
         }
-        var proxy = $"http://{_proxy.LocalEndpoint}";
+        var proxy = Proxy;
         var start = way switch
         {
             "install.sh" => new ProcessStartInfo("sh", ["-c", "cat \"$0\" | sh", Script]),
@@ -163,6 +169,23 @@ internal sealed class MadeUpRelease : IAsyncDisposable
                 """]),
         };
         (start.RedirectStandardOutput, start.RedirectStandardError) = (true, true);
+        return Begin(start);
+    }
+
+    /// <summary><c>korat upgrade</c> as a person types it. Windows: in a terminal of its own, which does not show.</summary>
+    /// <param name="canAnswer">False: it reads an input that nobody has typed.</param>
+    public Process BeginAsking(bool canAnswer = true) => Begin(new ProcessStartInfo(_program, ["upgrade"])
+    {
+        CreateNoWindow = true, RedirectStandardInput = !canAnswer,
+        RedirectStandardOutput = !canAnswer, RedirectStandardError = !canAnswer,
+    });
+
+    private string Proxy => $"http://{_proxy.LocalEndpoint}";
+
+    private Process Begin(ProcessStartInfo start)
+    {
+        // Windows PowerShell and pwsh are told to accept the certificate. korat asks Windows about it.
+        if (OperatingSystem.IsWindows() && start.FileName == _program && !_isTrusted) Trust(true);
         foreach (var name in start.Environment.Keys.Where(name =>
                      name.StartsWith("KORAT_", StringComparison.OrdinalIgnoreCase)).ToArray())
             start.Environment.Remove(name);
@@ -172,8 +195,18 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         start.Environment["CURL_CA_BUNDLE"] = start.Environment["SSL_CERT_FILE"] = _certificate;
         start.Environment.Remove("https_proxy");
         start.Environment.Remove("PSModulePath"); // PowerShell 7 leaves one that Windows PowerShell cannot use
-        start.Environment["HTTPS_PROXY"] = proxy;
+        start.Environment["HTTPS_PROXY"] = Proxy;
         return Process.Start(start)!;
+    }
+
+    /// <summary>For the whole machine. For one user alone Windows would ask that user in a window.</summary>
+    private void Trust(bool trust)
+    {
+        using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+        store.Open(OpenFlags.ReadWrite);
+        if (trust) store.Add(_publicCertificate);
+        else store.Remove(_publicCertificate);
+        _isTrusted = trust;
     }
 
     public async ValueTask DisposeAsync()
@@ -183,6 +216,8 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         now.Cancel();
         try { await _github.StopAsync(now.Token); } catch (OperationCanceledException) { }
         await _github.DisposeAsync();
+        if (_isTrusted) Trust(false);
+        _publicCertificate.Dispose();
         File.Delete(_certificate);
         File.Delete(Path.ChangeExtension(_certificate, ".ps1"));
     }

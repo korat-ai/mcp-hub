@@ -11,6 +11,9 @@ if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
 if (args is ["read-console", var owner] && OperatingSystem.IsWindows())
     return Terminal.Read(uint.Parse(owner, CultureInfo.InvariantCulture));
 
+if (args is ["type", var answer, var asking] && OperatingSystem.IsWindows())
+    return Terminal.Type(answer + "\r", uint.Parse(asking, CultureInfo.InvariantCulture));
+
 if (args is ["hold-exit", var held] && OperatingSystem.IsWindows())
     return Debugger.HoldExit(uint.Parse(held, CultureInfo.InvariantCulture));
 
@@ -159,16 +162,34 @@ internal static class Debugger
     private static extern bool ContinueDebugEvent(uint process, uint thread, uint status);
 }
 
-/// <summary>Prints what is in the console of another program. Error 6 means that it has none, and so no window.</summary>
+/// <summary>The console of another program, as a person in front of it has it.</summary>
 internal static class Terminal
 {
+    private const uint ReadAndWrite = 0xC0000000, Share = 3, Existing = 3;
+
+    public static int Type(string text, uint process)
+    {
+        FreeConsole();
+        if (!AttachConsole(process)) return Marshal.GetLastPInvokeError();
+        const int numbers = 10; // INPUT_RECORD
+        var keys = new ushort[text.Length * numbers];
+        for (var i = 0; i < text.Length; i++)
+        {
+            var key = keys.AsSpan(i * numbers);
+            (key[0], key[2], key[4]) = (1, 1, 1); // a key, pressed, once
+            (key[5], key[7]) = (char.ToUpperInvariant(text[i]), text[i]);
+        }
+        var input = CreateFileW("CONIN$", ReadAndWrite, Share, 0, Existing, 0, 0);
+        return WriteConsoleInputW(input, keys, (uint)text.Length, out _) ? 0 : Marshal.GetLastPInvokeError();
+    }
+
+    /// <summary>Prints what is in it. Error 6 means that the program has none, and so no window.</summary>
     public static int Read(uint process)
     {
         var output = Console.Out; // a pipe, before the console changes
         FreeConsole();
         if (!AttachConsole(process)) return Marshal.GetLastPInvokeError();
-        const uint readAndWrite = 0xC0000000, share = 3, existing = 3;
-        var screen = CreateFileW("CONOUT$", readAndWrite, share, 0, existing, 0, 0);
+        var screen = CreateFileW("CONOUT$", ReadAndWrite, Share, 0, Existing, 0, 0);
         var info = new short[11]; // CONSOLE_SCREEN_BUFFER_INFO: width and height, then the column and row of the cursor
         if (!GetConsoleScreenBufferInfo(screen, info)) return Marshal.GetLastPInvokeError();
         var text = new char[info[0] * (info[3] + 1)];
@@ -186,6 +207,9 @@ internal static class Terminal
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern nint CreateFileW(string name, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool WriteConsoleInputW(nint input, ushort[] records, uint count, out uint written);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetConsoleScreenBufferInfo(nint screen, [Out] short[] info);
