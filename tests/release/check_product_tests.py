@@ -170,6 +170,7 @@ PRODUCT_CASES = {
               "RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding",
               "RegisteredActionHttpCancellationAtDispatchNeverBecomesAServerError",
               "RegisteredActionHttpPeerAppKeepsItsOwnResponseAfterTargetedRevocation",
+              "RegisteredActionHttpReceiverRejectsRestoredDecisionBeforeHttp",
           ) for telemetry in (False, True)),
         *((method, f"telemetry: {telemetry}, originalFirst: {first}")
           for method in (

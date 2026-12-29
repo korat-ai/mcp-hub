@@ -15,7 +15,8 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     private static Task WithActionHttpEntryAsync(bool telemetry, Func<ActionHttpEntry, Task> run,
-        bool enabled = true, IInterceptor? readerObserver = null, Action<WebApplication>? beforeReaderEntry = null)
+        bool enabled = true, IInterceptor? readerObserver = null, Action<WebApplication>? beforeReaderEntry = null,
+        string? brokerUrl = null)
     {
         var routes = new RegisteredRunbookRoutes();
         var output = new ActionHttpOutputProbe();
@@ -98,7 +99,8 @@ public sealed partial class OrganizationPublicationWebTests
                 // The registered initializer supplies the actual handle. Keep the
                 // real observed aggregator, FIFO worker and receipt receiver alive
                 // until all the registered POSTs have finished.
-                var ready = new TaskCompletionSource<InstalledConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var ready = new TaskCompletionSource<(InstalledConnection Source, ActionTransferNetwork? Network)>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
                 var finished = NewStopSignal();
                 Task? installation = null;
                 ActionHttpEntry? fixture = null;
@@ -106,19 +108,19 @@ public sealed partial class OrganizationPublicationWebTests
                 {
                     var handle = await routes.OpenAsync(transport, "/mcp", member.Tokens.Access!, member.Principal, async key =>
                     {
-                        installation = WithInstalledConnectionAsync(seed, async source =>
-                        {
-                            await source.AllowAsync();
-                            ConnectActionReceiver(source, source.Queue);
-                            ready.TrySetResult(source);
-                            await finished.Task.WaitAsync(ct);
-                            source.Queue.AssertNoOrdinaryReply();
-                        }, queuedReads: true, registeredHandle: key);
+                        installation = brokerUrl is null
+                            ? WithInstalledConnectionAsync(seed, async source =>
+                            {
+                                await source.AllowAsync();
+                                await HoldInstallationAsync(source, null);
+                            }, queuedReads: true, registeredHandle: key)
+                            : WithActionTransferConnectionAsync(brokerUrl, seed,
+                                (source, _, network) => HoldInstallationAsync(source, network), registeredHandle: key);
                         if (await Task.WhenAny(ready.Task, installation).WaitAsync(ct) == installation)
                             await installation;
-                        var installed = await ready.Task.WaitAsync(ct);
+                        var (installed, network) = await ready.Task.WaitAsync(ct);
                         fixture = new(writer, reader, member, peer, transport, key, peerHandle, installed, output,
-                            ReplaceAsync, WithPeerAppAsync, next => WithMemberAsync(member, transport, next));
+                            ReplaceAsync, WithPeerAppAsync, next => WithMemberAsync(member, transport, next), network);
                         return fixture.Aggregator;
                     }, ct);
                     var entry = Assert.IsType<ActionHttpEntry>(fixture);
@@ -129,6 +131,14 @@ public sealed partial class OrganizationPublicationWebTests
                 {
                     finished.TrySetResult();
                     if (installation is not null) await installation;
+                }
+
+                async Task HoldInstallationAsync(InstalledConnection source, ActionTransferNetwork? network)
+                {
+                    ConnectActionReceiver(source, source.Queue);
+                    ready.TrySetResult((source, network));
+                    await finished.Task.WaitAsync(ct);
+                    source.Queue.AssertNoOrdinaryReply();
                 }
             }
         }, dcr: false, memberHttpCoverage: true, configureStartup: settings =>
@@ -150,7 +160,7 @@ public sealed partial class OrganizationPublicationWebTests
         HttpClient client, string handle, string peerHandle, InstalledConnection source, ActionHttpOutputProbe output,
         Func<Func<Task>?, Func<ActionHttpEntry, Task>, Task> replace,
         Func<string, Func<ActionHttpEntry, Task>, Task> withPeerApp,
-        Func<Func<ActionHttpEntry, Task>, Task> withSameApproval)
+        Func<Func<ActionHttpEntry, Task>, Task> withSameApproval, ActionTransferNetwork? network)
     {
         internal WebApplication Writer => writer;
         internal WebApplication Reader => reader;
@@ -173,6 +183,7 @@ public sealed partial class OrganizationPublicationWebTests
         internal Action? BeforeCall { get; set; }
 
         internal ActionHttpOutputProbe Output => output;
+        internal ActionTransferNetwork? Network => network;
         internal Task WithSameApprovalAsync(Func<ActionHttpEntry, Task> check) => withSameApproval(check);
         internal Task WithPeerAppAsync(string clientId, Func<ActionHttpEntry, Task> check) => withPeerApp(clientId, check);
         internal Task WithReplacementAsync(Func<ActionHttpEntry, Task> check, Func<Task>? afterRevoke = null) =>

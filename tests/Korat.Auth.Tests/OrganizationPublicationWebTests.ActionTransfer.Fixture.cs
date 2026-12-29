@@ -24,7 +24,8 @@ public sealed partial class OrganizationPublicationWebTests
             reviewSeconds: 3600, restrictedEnrollment: true));
 
     private static async Task WithActionTransferConnectionAsync(string url, EmployeeListCard seed,
-        Func<InstalledConnection, QueuedReads, ActionTransferNetwork, Task> run, string replyTarget = "typed")
+        Func<InstalledConnection, QueuedReads, ActionTransferNetwork, Task> run, string replyTarget = "typed",
+        string? registeredHandle = null)
     {
         Assert.NotSame(seed.ReaderServices, seed.WriterServices);
         var sourceDb = seed.ReaderServices.GetRequiredService<IDbContextFactory<KoratDbContext>>();
@@ -49,7 +50,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             await source.AllowAsync();
             await run(source, source.Queue, network);
-        }, queuedReads: true, replyTarget: replyTarget, network: network);
+        }, queuedReads: true, replyTarget: replyTarget, network: network, registeredHandle: registeredHandle);
     }
 
     private sealed class ActionTransferNetwork(NatsConnection publisher, NatsConnection receiver, NatsConnection tap,
