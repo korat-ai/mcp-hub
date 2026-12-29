@@ -1,10 +1,6 @@
-using System.Diagnostics;
-using System.Text.Json;
 using Korat.Cloud.Mcp.Space;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Npgsql;
 
 namespace Korat.Auth.Tests;
 
@@ -21,66 +17,20 @@ public sealed partial class OrganizationPublicationWebTests
         {
             foreach (var mode in new[] { "off", "on" })
             {
-                await CheckStoppedWriterAsync(stage, mode);
+                await CheckProcessExitAsync<WriterExitReady, WriterHistory>(
+                    WriterReadyFile(stage, mode), ["writer-exit", stage, mode],
+                    (ready, db, factory, ct) => ReadStoppedWriterAsync(ready, stage, db, factory, ct));
                 Signal($"writer-exit.{stage}.{mode}", receipt);
             }
-        }
-    }
-
-    private static async Task CheckStoppedWriterAsync(string stage, string mode)
-    {
-        var launch = new ProcessStartInfo("dotnet")
-        {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-            ArgumentList = { typeof(OrganizationPublicationWebTests).Assembly.Location, "writer-exit", stage, mode }
-        };
-        using var writer = Process.Start(launch) ?? throw new InvalidOperationException("Writer did not start.");
-        var stdout = writer.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-        var stderr = writer.StandardError.BaseStream.CopyToAsync(Stream.Null);
-        var exit = writer.WaitForExitAsync();
-        try
-        {
-            var signal = AwaitSignalAsync(WriterReadyFile(stage, mode), 60);
-            if (await Task.WhenAny(signal, exit) == exit)
-                throw new InvalidOperationException($"Writer exited before {stage} ({mode}).");
-            var ready = JsonSerializer.Deserialize<WriterExitReady>(await signal)!;
-            Assert.Equal(writer.Id, ready.Pid);
-            Assert.NotEqual(Environment.ProcessId, ready.Pid);
-            Assert.Matches("^korat_orleans_[0-9a-f]{32}$", ready.Database);
-            var before = await ReadStoppedWriterAsync(ready, stage);
-            Assert.False(writer.HasExited);
-            writer.Kill();
-            await exit.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(137, writer.ExitCode); // Unix SIGKILL, not a test exception or a normal return.
-            // Open a new, non-pooled provider after the OS has confirmed exit.
-            Assert.Equal(before, await ReadStoppedWriterAsync(ready, stage));
-        }
-        finally
-        {
-            if (!writer.HasExited) writer.Kill();
-            await exit;
-            await Task.WhenAll(stdout, stderr);
         }
     }
 
     private sealed record WriterHistory(DateTimeOffset Initialized, DateTimeOffset Reserved,
         DateTimeOffset Invoked, DateTimeOffset? Returned, DateTimeOffset? Confirmed);
 
-    private static async Task<WriterHistory> ReadStoppedWriterAsync(WriterExitReady ready, string stage)
+    private static async Task<WriterHistory> ReadStoppedWriterAsync(WriterExitReady ready, string stage,
+        KoratDbContext db, IDbContextFactory<KoratDbContext> factory, CancellationToken ct)
     {
-        var address = new NpgsqlConnectionStringBuilder(RequireProcessFixture())
-        {
-            Database = ready.Database, Pooling = false, Options = "-c default_transaction_read_only=on"
-        };
-        await using var host = new ServiceCollection()
-            .AddDbContextFactory<KoratDbContext>(options => options.UseNpgsql(address.ConnectionString))
-            .BuildServiceProvider();
-        var factory = host.GetRequiredService<IDbContextFactory<KoratDbContext>>();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var ct = deadline.Token;
-        await using var db = await factory.CreateDbContextAsync(ct);
-        Assert.Equal("on", await db.Database.SqlQueryRaw<string>(
-            """SELECT current_setting('transaction_read_only') AS "Value" """).SingleAsync(ct));
         var start = await db.Set<MemberActionStart>().AsNoTracking().SingleAsync(a => a.AttemptId == ready.Attempt, ct);
         Assert.Equal("started", start.State);
         Assert.NotNull(start.FinishedAt);

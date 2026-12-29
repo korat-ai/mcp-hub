@@ -8,7 +8,8 @@ public sealed partial class OrganizationPublicationWebTests
 {
     // Only the disposable cluster and the test processes share this rendezvous.
     // Resolve the original grant and opening inside the database, never in a file.
-    private sealed record WriterExitReady(int Pid, string Database, Guid Attempt, Guid Write, Guid Initializer);
+    private sealed record WriterExitReady(int Pid, string Database, Guid Attempt, Guid Write, Guid Initializer)
+        : IExitCheckpoint;
 
     private static string WriterReadyFile(string stage, string mode) => $"writer-exit.{stage}.{mode}.ready";
 

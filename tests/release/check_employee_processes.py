@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -187,20 +188,41 @@ def verify_capacity(pair: Path) -> None:
         raise RuntimeError(f"Missing observation confirmation for {name}") from None
 
 
+def verify_exit_receipts(pair: Path, prefix: str, receipts: dict[str, bytes]) -> None:
+    description = prefix.replace("-", " ")
+    for name, expected in receipts.items():
+        try:
+            path = pair / f"{prefix}.{name}"
+            metadata = path.lstat()
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise OSError("Expected a separate receipt")
+            with path.open("rb") as receipt:
+                outcome = receipt.read(len(expected) + 1)
+        except OSError:
+            raise RuntimeError(f"Missing {description} confirmation for {name}") from None
+        if outcome != expected:
+            raise RuntimeError(f"Unexpected {description} confirmation for {name}")
+
+
 def verify_writer_exit(pair: Path) -> None:
-    receipts = {
+    stages = {
         "invoked": b"progress-not-recorded",
         "returned": b"returned-pending",
         "confirmed": b"returned-confirmed",
     }
-    try:
-        for stage, expected in receipts.items():
-            for mode in ("off", "on"):
-                name = f"{stage}.{mode}"
-                if (pair / f"writer-exit.{name}").read_bytes() != expected:
-                    raise RuntimeError(f"Unexpected writer exit confirmation for {name}")
-    except OSError:
-        raise RuntimeError(f"Missing writer exit confirmation for {name}") from None
+    verify_exit_receipts(pair, "writer-exit", {
+        f"{stage}.{mode}": expected
+        for stage, expected in stages.items() for mode in ("off", "on")
+    })
+
+
+def verify_start_exit(pair: Path) -> None:
+    verify_exit_receipts(pair, "start-exit", {
+        "reserved": b"pending-before-invocation",
+        "invoked": b"pending-after-invocation",
+        "committed": b"started-without-ack",
+        "reconfirmed": b"started-one-call",
+    })
 
 
 def verify_reservation_order(pair: Path) -> None:
@@ -239,6 +261,7 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
                 verify_budget(pair)
                 verify_capacity(pair)
                 verify_writer_exit(pair)
+                verify_start_exit(pair)
             verify_reservation_order(pair)
             discovery = verify_discovery(pair, rounds=64 if measure_discovery else 3)
     print("Verified both organizations during overlapping reservations", file=sys.stderr)
@@ -247,6 +270,7 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
         print("Verified both organization budget orders and both shared table controls", file=sys.stderr)
         print("Verified both observation workers, four capacity orders and stopped worker recovery", file=sys.stderr)
         print("Verified HTTP writer exit at three checkpoints with telemetry off and on", file=sys.stderr)
+        print("Verified three action worker exits and one lost acknowledgement without a repeated call", file=sys.stderr)
     print(json.dumps(discovery, sort_keys=True, separators=(",", ":")))
 
 

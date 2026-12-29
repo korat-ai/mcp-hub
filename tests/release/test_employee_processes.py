@@ -40,6 +40,16 @@ def writer_exit_fixture(pair):
         (pair / f"writer-exit.{name}").write_bytes(expected)
 
 
+def start_exit_fixture(pair):
+    for name, expected in {
+        "reserved": b"pending-before-invocation",
+        "invoked": b"pending-after-invocation",
+        "committed": b"started-without-ack",
+        "reconfirmed": b"started-one-call",
+    }.items():
+        (pair / f"start-exit.{name}").write_bytes(expected)
+
+
 def discovery_fixture(rounds):
     result = {"rounds": rounds}
     for mode in ("off", "on"):
@@ -148,6 +158,48 @@ class EmployeeProcessTests(unittest.TestCase):
                             runner.verify_writer_exit(pair)
                     item.write_bytes(expected)
             runner.verify_writer_exit(pair)
+
+    def test_start_exit_requires_a_distinct_exact_receipt_for_every_stage(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            start_exit_fixture(pair)
+            receipts = {item: item.read_bytes() for item in pair.iterdir()}
+            runner.verify_start_exit(pair)
+            for item, expected in receipts.items():
+                with self.subTest(receipt=item.name):
+                    state = item.name.removeprefix("start-exit.")
+                    missing = f"^Missing start exit confirmation for {state}$"
+                    unexpected = f"^Unexpected start exit confirmation for {state}$"
+                    item.unlink()
+                    ready = pair / f"{item.name}.ready"
+                    ready.write_bytes(expected)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    # A link to a correct value still cannot substitute for the receipt.
+                    item.symlink_to(ready)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    item.unlink()
+                    os.link(ready, item)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    item.unlink()
+                    ready.unlink()
+                    item.mkdir()
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    item.rmdir()
+                    os.mkfifo(item)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    item.unlink()
+                    other_states = sorted(set(receipts.values()) - {expected})
+                    for invalid in (b"", expected + b"\n", b"error", b"\xff", *other_states):
+                        item.write_bytes(invalid)
+                        with self.assertRaisesRegex(RuntimeError, unexpected):
+                            runner.verify_start_exit(pair)
+                    item.write_bytes(expected)
+            runner.verify_start_exit(pair)
 
     def test_report_requires_exactly_one_passing_expected_method(self):
         method = runner.METHODS[0]
@@ -365,6 +417,7 @@ class EmployeeProcessTests(unittest.TestCase):
                 receipt.write_text(json.dumps(expected))
                 if not measure_discovery:
                     writer_exit_fixture(pair)
+                    start_exit_fixture(pair)
                 build = Mock()
                 build.wait.return_value = 0
                 output = io.StringIO()
@@ -377,6 +430,7 @@ class EmployeeProcessTests(unittest.TestCase):
                         patch.object(runner, "verify_budget") as budget, \
                         patch.object(runner, "verify_capacity") as capacity, \
                         patch.object(runner, "verify_writer_exit", wraps=runner.verify_writer_exit) as writer_exit, \
+                        patch.object(runner, "verify_start_exit", wraps=runner.verify_start_exit) as start_exit, \
                         patch.object(runner, "verify_reservation_order") as reserved, \
                         patch.object(runner, "verify_discovery", return_value=expected) as discovery, \
                         redirect_stdout(output), redirect_stderr(errors):
@@ -386,39 +440,58 @@ class EmployeeProcessTests(unittest.TestCase):
                 self.assertEqual(capacity.call_count, int(not measure_discovery))
                 if measure_discovery:
                     writer_exit.assert_not_called()
+                    start_exit.assert_not_called()
+                    self.assertNotIn("Verified three action worker exits", errors.getvalue())
                     self.assertNotIn("Verified HTTP writer exit", errors.getvalue())
                 else:
                     writer_exit.assert_called_once_with(pair)
+                    start_exit.assert_called_once_with(pair)
+                    self.assertIn("Verified three action worker exits and one lost acknowledgement without a repeated call\n", errors.getvalue())
                     self.assertIn("Verified HTTP writer exit at three checkpoints with telemetry off and on\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
                 self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
 
+    def assert_rehearsal_rejects_receipt(self, pair, message):
+        build = Mock()
+        build.wait.return_value = 0
+        output = io.StringIO()
+        errors = io.StringIO()
+        with patch.object(runner, "validate_postgres"), patch.object(runner.os, "geteuid", return_value=1000), \
+                patch.object(runner, "start", return_value=build), \
+                patch.object(runner, "auth_postgres", return_value=nullcontext("database")), \
+                patch.object(runner, "private_pair", return_value=pair), \
+                patch.object(runner, "run_tests") as run, \
+                patch.object(runner, "verify_budget"), patch.object(runner, "verify_capacity"), \
+                patch.object(runner, "verify_reservation_order") as reserved, \
+                patch.object(runner, "verify_discovery") as discovery, \
+                redirect_stdout(output), redirect_stderr(errors):
+            with self.assertRaisesRegex(RuntimeError, message):
+                runner.rehearse(Path("/bin"))
+        run.assert_called_once()
+        reserved.assert_not_called()
+        discovery.assert_not_called()
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(errors.getvalue(), "")
+
     def test_rehearsal_with_missing_writer_exit_receipt_emits_no_success(self):
         with TemporaryDirectory() as directory:
             pair = Path(directory)
             writer_exit_fixture(pair)
+            start_exit_fixture(pair)
             (pair / "writer-exit.confirmed.on").unlink()
-            build = Mock()
-            build.wait.return_value = 0
-            output = io.StringIO()
-            errors = io.StringIO()
-            with patch.object(runner, "validate_postgres"), patch.object(runner.os, "geteuid", return_value=1000), \
-                    patch.object(runner, "start", return_value=build), \
-                    patch.object(runner, "auth_postgres", return_value=nullcontext("database")), \
-                    patch.object(runner, "private_pair", return_value=pair), \
-                    patch.object(runner, "run_tests") as run, \
-                    patch.object(runner, "verify_budget"), patch.object(runner, "verify_capacity"), \
-                    patch.object(runner, "verify_reservation_order") as reserved, \
-                    patch.object(runner, "verify_discovery") as discovery, \
-                    redirect_stdout(output), redirect_stderr(errors):
-                with self.assertRaisesRegex(RuntimeError, r"^Missing writer exit confirmation for confirmed\.on$"):
-                    runner.rehearse(Path("/bin"))
-            run.assert_called_once()
-            reserved.assert_not_called()
-            discovery.assert_not_called()
-            self.assertEqual(output.getvalue(), "")
-            self.assertEqual(errors.getvalue(), "")
+            self.assert_rehearsal_rejects_receipt(pair, r"^Missing writer exit confirmation for confirmed\.on$")
+
+    def test_rehearsal_with_invalid_start_exit_receipt_emits_no_success(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            start_exit_fixture(pair)
+            receipt = pair / "start-exit.committed"
+            receipt.unlink()
+            self.assert_rehearsal_rejects_receipt(pair, "^Missing start exit confirmation for committed$")
+            receipt.write_bytes(b"started-one-call")
+            self.assert_rehearsal_rejects_receipt(pair, "^Unexpected start exit confirmation for committed$")
 
     def test_failure_cleans_both_processes_without_waiting(self):
         failed = Mock()
