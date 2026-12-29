@@ -200,8 +200,9 @@ internal sealed class Connector(
                 continue;
             }
             if (!_waiting.TryDequeue(out var sent)) break;
-            if (NoteFromApp(sent.Line) is { } current) await SendAnsweringAsync(current);
-            opening = _initialized; // when it was in this line
+            var current = NoteFromApp(sent.Line);
+            opening = _initialized; // when it was in this line, and not in one that comes while this one is sent
+            if (current is not null) await SendAnsweringAsync(current);
         }
         while (await _fromApp.Reader.WaitToReadAsync(ct))
             while (_fromApp.Reader.TryRead(out var sent))

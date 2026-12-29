@@ -328,6 +328,43 @@ public sealed class ConnectorTests
         Assert.Contains($"\"id\":{last},\"result\"", await run.HearAsync());
     }
 
+    /// <summary>
+    /// The session was lost before the app had said that it is ready. It says so while the new server takes
+    /// long over an earlier request.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_new_server_hears_that_the_app_is_ready_even_if_it_says_so_during_the_handover(bool inTime)
+    {
+        await using var run = new Run(patience: inTime ? null : TimeSpan.FromSeconds(2));
+        var first = await run.NextServerAsync();
+        await run.SayAsync(Initialize);
+        await first.HearAsync();
+        first.Say(InitializeAnswer);
+        await run.HearAsync();
+        first.End("offline");
+        var second = await run.NextServerAsync();
+        Assert.Equal(Initialize, await second.HearAsync());
+        var taken = new TaskCompletionSource();
+        second.Hold(taken.Task, "ping");
+        await run.SayAsync("""{"jsonrpc":"2.0","id":6,"method":"ping"}""");
+        second.Say(InitializeAnswer);
+        Assert.Contains("\"id\":6", await second.HearAsync());
+        await run.SayAsync(Initialized);
+        await run.SayAsync("""{"jsonrpc":"2.0","id":7,"method":"tools/list"}""");
+        if (inTime)
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
+        else
+            Assert.Contains("\"id\":7,\"error\"", await run.HearAsync());
+
+        taken.SetResult();
+        Assert.Equal(Initialized, await second.HearAsync());
+        if (inTime) Assert.Contains("\"id\":7", await second.HearAsync());
+        await run.SayAsync("""{"jsonrpc":"2.0","id":9,"method":"tools/list"}""");
+        Assert.Contains("\"id\":9", await second.HearAsync());
+    }
+
     [Fact]
     public async Task An_app_that_sends_and_does_not_read_is_held_up()
     {
