@@ -2,9 +2,9 @@ $ErrorActionPreference = 'Stop'
 $env:KORAT_TELEMETRY = '0'
 [Environment]::SetEnvironmentVariable('KORAT_TELEMETRY', '0', 'Machine')
 $place = 'C:\try it'
+dotnet publish apps/Korat.Cli -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -p:Version=0.0.1 -p:InformationalVersion=0.0.1 -o "$place\korat" | Select-Object -Last 1
+Rename-Item "$place\korat\Korat.Cli.exe" korat.exe
 dotnet publish tests/try -c Release -o "$place\plain" | Select-Object -Last 1
-Remove-Item tests/try/obj, tests/try/bin -Recurse -Force
-dotnet publish tests/try -c Release -p:Detached=true -o "$place\detached" | Select-Object -Last 1
 $korat = "$place\korat\korat.exe"; $watch = "$place\plain\try.exe"
 
 function Section($text) { Write-Host "`n=== $text" }
@@ -46,32 +46,42 @@ Write-Host "session $((Get-Process -Id $PID).SessionId), explorer: $((Get-Proces
 Get-ItemProperty 'HKCU:\Console\%%Startup' -ErrorAction SilentlyContinue | Select-Object Delegation* | Out-String | Write-Host
 & $watch list
 
-$log = "$env:USERPROFILE\self.txt"
-foreach ($kind in 'plain', 'detached') {
-  foreach ($what in 'ask', 'leave') {
-    Section "$kind $what, started by the Task Scheduler"
-    Watching 5 { Task "$place\$kind\try.exe" "self $what `"$log`"" }
-    Say; EndAll
-    Section "$kind $what, started by the shell"
-    Watching 5 { Start-Process "$place\$kind\try.exe" -ArgumentList "self $what `"$log`"" }
-    Say; EndAll
-    Section "$kind $what, started by the shell, hidden"
-    Watching 5 { Start-Process "$place\$kind\try.exe" -ArgumentList "self $what `"$log`"" -WindowStyle Hidden }
-    Say; EndAll
-    foreach ($flags in @(0x8, 'DETACHED_PROCESS'), @(0x08000000, 'CREATE_NO_WINDOW'), @(0x10, 'CREATE_NEW_CONSOLE')) {
-      Section "$kind $what, created with $($flags[1])"
-      Watching 5 { & $watch start $flags[0] "$place\$kind\try.exe" self $what $log }
-      Say; EndAll
-    }
-    Section "$kind $what, in a terminal"
-    Watching 5 { Start-Process cmd.exe -ArgumentList "/d /k `"`"$place\$kind\try.exe`" self $what `"$log`"`"" }
-    Say; EndAll
-    Get-Process cmd -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
-    Section "$kind $what, output redirected, without a window"
-    $i = New-Object Diagnostics.ProcessStartInfo "$place\$kind\try.exe", "self $what `"$log`""
-    $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true; $i.CreateNoWindow = $true; $i.UseShellExecute = $false
-    $p = [Diagnostics.Process]::Start($i); Start-Sleep 2; Write-Host "  read: $($p.StandardOutput.ReadLine())"
-    Say; EndAll
-  }
-}
-Unregister-ScheduledTask TryWindow -Confirm:$false
+$log = "$env:USERPROFILE\.korat\logs\service.log"
+Section 'korat, started by the Task Scheduler (service install)'
+Watching 8 { & $korat service install | Out-Host }
+& $watch list
+& $korat service status | Out-Host
+Picture 'task'
+Section 'the same after a crash'
+Stop-Process -Name korat -Force
+Watching 65 { }
+Write-Host "runtimes after a minute: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
+& $watch list
+Section 'ended by the Task Scheduler'
+Stop-ScheduledTask KoratNode; Start-Sleep 3
+Write-Host "runtimes left: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
+& $korat service uninstall | Out-Host
+Say; EndAll
+
+Section 'korat, as from the registry at sign-in (the shell starts it)'
+Watching 6 { Start-Process $korat -ArgumentList 'service run' }
+& $watch list
+EndAll; Say
+Section 'korat, as the installation starts the fallback (hidden)'
+Watching 6 { Start-Process $korat -ArgumentList 'service run' -WindowStyle Hidden }
+& $watch list
+EndAll; Say
+Section 'korat, by hand in a terminal'
+Watching 6 { Start-Process cmd.exe -ArgumentList "/d /k `"`"$korat`" service run`"" }
+& $watch list
+Picture 'terminal'
+EndAll; Say
+Get-Process cmd -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+Section 'another command, started by the shell without a terminal'
+Watching 6 { Start-Process $korat -ArgumentList 'version' }
+Section 'another command, in a terminal'
+Watching 6 { Start-Process cmd.exe -ArgumentList "/d /k `"`"$korat`" version`"" }
+Picture 'version'
+Get-Process cmd -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+Section 'another command, its output read'
+Write-Host "read: $(& $korat version)"
