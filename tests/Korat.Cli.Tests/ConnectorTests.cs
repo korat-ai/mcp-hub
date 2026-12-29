@@ -255,8 +255,7 @@ public sealed class ConnectorTests
     [Fact]
     public async Task An_app_that_is_slow_to_read_holds_up_neither_the_next_session_nor_the_clock()
     {
-        // The new server answers 1.5 seconds after the time of the first two and as long before that of the third.
-        await using var run = new Run(patience: TimeSpan.FromSeconds(4), appReadsAtOnce: false);
+        await using var run = new Run(patience: TimeSpan.FromSeconds(6), appReadsAtOnce: false);
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         first.End("offline");
@@ -264,11 +263,15 @@ public sealed class ConnectorTests
         Assert.Equal(Initialize, await second.HearAsync());
         var read = new TaskCompletionSource();
         run.HoldLog(read.Task); // as on Linux while a line for the app is being written
-        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
-        await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        // Together, so their time also ends together.
+        await run.SayAsync("""
+            {"jsonrpc":"2.0","id":1,"method":"ping"}
+            {"jsonrpc":"2.0","id":2,"method":"ping"}
+            """);
+        await run.UnreadAsync();
+        // The time of the third one begins only now, so a slow computer does not use it up.
         await run.SayAsync("""{"jsonrpc":"2.0","id":3,"method":"ping"}""");
-        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        await Task.Delay(TimeSpan.FromSeconds(1));
         const string note = """{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"ready"}}""";
         second.Say(note);
         second.Say(InitializeAnswer);
@@ -727,6 +730,14 @@ public sealed class ConnectorTests
         public Task<Server> NextServerAsync() => _servers.Reader.ReadAsync().AsTask().WaitAsync(Deadline);
         public async Task SayAsync(string line) => await _toConnector.Writer.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"));
         public async Task<string> HearAsync() => (await _heard.ReadLineAsync().WaitAsync(Deadline))!;
+
+        /// <summary>Waits until there is a line for the app, and leaves it unread.</summary>
+        public async Task UnreadAsync()
+        {
+            var line = await _toApp.Reader.ReadAsync().AsTask().WaitAsync(Deadline);
+            _toApp.Reader.AdvanceTo(line.Buffer.Start, line.Buffer.Start);
+        }
+
         public async Task CloseAppAsync() => await _toConnector.Writer.CompleteAsync();
         public void Stop() => _stop.Cancel();
         public Task<int> ExitAsync() => _running.WaitAsync(Deadline);
