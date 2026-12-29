@@ -242,13 +242,14 @@ python3 tests/versions/check_versions.py ../older .
 [`check_restart.py`](../../tests/versions/check_restart.py) uses the same programs in one version. It ends
 the hub while a publisher and an app with end-to-end encryption are connected, and starts it again with
 the same database: once the hub stops by itself, once it is killed. A request that was under way gets an
-error and is not repeated. Then the same `korat connect` goes on without a new sign-in, approval or key.
-If the owner withdraws the approval before the app is back, nothing reaches the server.
+error and is not repeated. Then the same `korat connect` goes on without a new sign-in, approval or key,
+with the first request after the publisher has returned as well. If the owner withdraws the approval before
+the app is back, nothing reaches the server. After a new approval the next request works.
 
 A hub that is asked to stop has five seconds, also while the computer of the app sleeps and while an app
 at `/mcp` listens for events and waits for a server of a computer and for a remote one. Afterwards the
 console lists none of its sessions as active. The remote server needs port 8443. All of it takes about
-seven minutes, mostly the waits between two attempts to connect.
+four minutes, mostly the waits between two attempts of the publisher to connect.
 
 ```bash
 for app in Korat.Cloud Korat.Cli; do dotnet build "apps/$app"; done

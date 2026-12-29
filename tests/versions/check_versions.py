@@ -88,6 +88,12 @@ class Program:
     def exit_code(self) -> int | None:
         return self._process.poll()
 
+    def pause(self) -> None:
+        self._process.send_signal(signal.SIGSTOP)
+
+    def resume(self) -> None:
+        self._process.send_signal(signal.SIGCONT)
+
     def stop(self, seconds: float = 10) -> None:
         if self._process.poll() is None:
             self._process.terminate()

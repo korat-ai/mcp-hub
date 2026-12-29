@@ -15,15 +15,17 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
-from check_versions import PROTOCOL_ERROR, REFUSED, THE_NOTE, WORKS
+from check_versions import PROTOCOL_ERROR, REFUSED, WORKS
 from check_versions import Answer, App, Computer, Connector, Database, Report, Stage
 from check_versions import expect, expect_call, run, set_up_encryption, wait_for
 from surroundings import RemoteServer
 
 # `korat connect` keeps a request for 20 seconds in case the hub returns. MCP SDKs give up after a minute.
 APP_WAITS = 25.0
-# Both the publisher and the app wait for up to 30 seconds between two attempts. The app may be the
-# first to return, and then needs one more.
+# As soon as everything is there again, the next request works. The connector lets three seconds pass
+# between two attempts, and the server has to start.
+SOON = 10.0
+# The publisher waits for up to 30 seconds between two attempts, and one of them can just miss the hub.
 RETURN = 90.0
 
 
@@ -85,9 +87,6 @@ def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report
             return None
         wait_for(what, attempt, RETURN)
 
-    def ask_until_it_works(connector: Connector) -> None:
-        ask_until(connector, "the note in the app", lambda answer: answer == THE_NOTE)
-
     with app.connect("diary") as connector:
         expect_call(connector.read_note())
         [approval], renewals, profile = stage.owner.approvals(), stage.provider.renewals, app.profile
@@ -107,10 +106,19 @@ def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report
         report.check(WORKS, "without the hub, the app gets an error that says so", away)
 
         def back() -> None:
-            stage.start_hub()
-            if end_hub is by_itself:
-                expect_closed(stage, in_use)
-            ask_until_it_works(connector)
+            published = times_published()
+            up.pause()  # the computer with the server returns later than the hub
+            try:
+                stage.start_hub()
+                if end_hub is by_itself:
+                    expect_closed(stage, in_use)
+                answer = connector.read_note(APP_WAITS)
+                expect(answer.kind == PROTOCOL_ERROR and "Cannot reach the hub" not in answer.text,
+                       f"Without the publisher, the app got {answer}.")
+            finally:
+                up.resume()
+            wait_for("the publisher", lambda: times_published() > published or None, RETURN)
+            expect_call(connector.read_note(SOON))
             events = publisher.events("diary")
             expect(events[3:] == ["started", "called"], f"A request was repeated: {events}")
             expect(stage.owner.approvals() == [approval] and not stage.owner.get("/api/access-requests"),
@@ -134,7 +142,7 @@ def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report
         def approved_again() -> None:
             events = publisher.events("diary")
             wait_for("a new request", lambda: stage.owner.approve_pending("diary") or None)
-            ask_until_it_works(connector)
+            expect_call(connector.read_note(SOON))
             expect(publisher.events("diary") == [*events, "started", "called"], f"{publisher.events('diary')}")
         report.check(WORKS, "after a new approval the same app calls the tool", approved_again)
 
