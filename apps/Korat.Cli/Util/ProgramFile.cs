@@ -10,6 +10,15 @@ namespace Korat.Cli.Util;
 internal static class ProgramFile
 {
     /// <summary>
+    /// Where korat runs from, when it is a program of its own. <see langword="null"/>: .NET has started it from
+    /// a .dll, and neither the program at <paramref name="processPath"/> nor the files beside it belong to korat.
+    /// </summary>
+    /// <param name="processPath"><see cref="Environment.ProcessPath"/>, which on Windows has the case that somebody typed.</param>
+    public static string? Own(string? processPath) =>
+        string.IsNullOrEmpty(processPath) ||
+        string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase) ? null : processPath;
+
+    /// <summary>
     /// Loads the whole program now. An update replaces the file while korat runs, and the parts that
     /// are still missing then would not be found in the new one.
     /// </summary>

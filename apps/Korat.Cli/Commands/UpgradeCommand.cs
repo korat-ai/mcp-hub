@@ -1,7 +1,9 @@
 using System.CommandLine;
+using System.ComponentModel;
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using Korat.Cli.Util;
@@ -22,7 +24,7 @@ public static class UpgradeCommand
     {
         /// <summary>Installed via <c>brew install korat</c>.</summary>
         Homebrew,
-        /// <summary>Running on Windows (self-upgrade not yet implemented).</summary>
+        /// <summary>Installed via install.ps1, or an unknown path on Windows.</summary>
         Windows,
         /// <summary>Installed via install.sh into ~/.korat/bin, or an unknown path.</summary>
         SelfManaged,
@@ -85,18 +87,6 @@ public static class UpgradeCommand
         Console.Error.WriteLine($"Upgrade command: {upgradeCommand}");
         Console.Error.WriteLine();
 
-        // #103: Windows self-replace is not yet implemented. This is informational,
-        // not an error — the user did nothing wrong, so exit 0.
-        if (installMethod == InstallMethod.Windows)
-        {
-            Console.WriteLine(
-                "Automatic in-place upgrade is not yet supported on Windows.\n" +
-                "To upgrade, run the PowerShell one-liner above, or download the latest\n" +
-                "win-x64 .zip from:\n" +
-                "  " + MirrorReleases + "/latest");
-            return; // exit 0 — informational
-        }
-
         // #101: Homebrew installs must be upgraded via brew to keep the package manifest
         // consistent. Exit with code 1 (action required) after printing guidance.
         if (installMethod == InstallMethod.Homebrew)
@@ -123,11 +113,21 @@ public static class UpgradeCommand
         // Normalise: strip build metadata for comparison, add "v" prefix if missing
         var currentVersion = CliVersion.Bare();
         var latestClean = latestVersion.TrimStart('v');
+        // Everything below that changes files uses this path.
+        var processPath = ProgramFile.Own(Environment.ProcessPath);
 
         if (currentVersion == latestClean)
         {
             Console.WriteLine($"Already on latest ({latestVersion})");
+            if (OperatingSystem.IsWindows() && processPath is not null) ProgramExchange.RemoveLeftovers(processPath);
             return;
+        }
+
+        if (processPath is null)
+        {
+            Console.Error.WriteLine("korat does not run as a program of its own, for example because .NET has started it. Upgrade aborted.");
+            Environment.Exit(1);
+            return; // unreachable
         }
 
         // Step 3: print upgrade notice to stderr
@@ -179,7 +179,7 @@ public static class UpgradeCommand
         var platform = DetectPlatform();
 
         // Build URLs
-        var assetName = $"korat-cli-{latestVersion}-{platform}.tar.gz";
+        var assetName = $"korat-cli-{latestVersion}-{platform}" + (OperatingSystem.IsWindows() ? ".zip" : ".tar.gz");
         var baseUrl = $"{MirrorReleases}/download/{latestVersion}";
         var assetUrl = $"{baseUrl}/{assetName}";
         var sumsUrl = $"{baseUrl}/SHA256SUMS";
@@ -188,7 +188,8 @@ public static class UpgradeCommand
         // Explicit status checks so a mirror/CDN outage (get.korat.ai 522, a 404, a transient
         // GitHub-releases 5xx) fails LOUDLY with the URL + HTTP status + a retry hint — not the
         // opaque "status code does not indicate success" with no context that #336 reported.
-        using var httpDl = new HttpClient();
+        // The time limit is for the whole download, and the usual 100 seconds are too few for a slow line.
+        using var httpDl = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
 
         Console.Error.WriteLine($"Downloading {assetName}");
         Console.Error.WriteLine($"  from {assetUrl}");
@@ -215,13 +216,13 @@ public static class UpgradeCommand
             Environment.Exit(1);
         }
 
-        // Step 8: resolve the running executable and its install location.
-        // Environment.ProcessPath is the path of the current process on .NET 6+.
-        var processPath = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(processPath))
+        // Step 8: replace the running executable.
+        if (OperatingSystem.IsWindows())
         {
-            Console.Error.WriteLine("Cannot determine the running executable path. Upgrade aborted.");
-            Environment.Exit(1);
+            if (!ReplaceOnWindows(processPath, assetBytes)) Environment.Exit(1);
+            Console.WriteLine($"Upgraded to {latestVersion} (checksum verified). Run `korat version` to confirm.");
+            await SayWhenServiceIsInstalledAsync();
+            return;
         }
 
         // Homebrew installs are under a Cellar or the Homebrew prefix — self-replacing
@@ -280,7 +281,7 @@ public static class UpgradeCommand
         // Do every page-faulting step now, on `newPath`; make File.Move the LAST filesystem op and
         // exit immediately so no further code is paged in.
 
-        // Step 9: chmod +x on the replacement (macOS/Linux only — Windows not supported by upgrade).
+        // Step 9: chmod +x on the replacement.
         if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX) || RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
         {
 #pragma warning disable CA1416 // platform guard is explicit above
@@ -319,13 +320,45 @@ public static class UpgradeCommand
         // SIGBUS on macOS. The SHA-256 check above already proves the replacement's integrity, so a
         // post-swap `korat version` would add risk without adding assurance.
         Console.WriteLine($"Upgraded to {latestVersion} (checksum verified). Run `korat version` to confirm.");
-        if (await ServiceCommand.IsInstalledAsync())
-            Console.WriteLine("The background service is installed. If it runs, it is still the version before. Start the new one with:\n" +
-                              "  korat service reinstall   (ends the sessions that are open)");
+        await SayWhenServiceIsInstalledAsync();
 
         // Step 11: atomic self-replace — the LAST filesystem op — then exit immediately (#91).
         File.Move(newPath, finalPath, overwrite: true);
         Environment.Exit(0);
+    }
+
+    private static async Task SayWhenServiceIsInstalledAsync()
+    {
+        if (await ServiceCommand.IsInstalledAsync())
+            Console.WriteLine("The background service is installed. If it runs, it is still the version before. Start the new one with:\n" +
+                              "  korat service reinstall   (ends the sessions that are open)");
+    }
+
+    /// <summary>False when korat is still the version before. The reason has been printed then.</summary>
+    [SupportedOSPlatform("windows")]
+    private static bool ReplaceOnWindows(string program, byte[] archive)
+    {
+        using var zip = new ZipArchive(new MemoryStream(archive));
+        if (zip.GetEntry("Korat.Cli.exe") is not { } entry)
+        {
+            Console.Error.WriteLine("Archive did not contain expected 'Korat.Cli.exe' entry.");
+            return false;
+        }
+
+        ProgramFile.LoadAll(); // this process also goes on after the replacement
+        try
+        {
+            using var content = entry.Open();
+            ProgramExchange.Replace(program, content);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            Console.Error.WriteLine("korat was not updated, and the version before is still there. " +
+                                    $"End every other korat that runs and try again. Windows says: {ex.Message}");
+            return false;
+        }
+        ProgramExchange.RemoveLeftovers(program);
+        return true;
     }
 
     /// <summary>
@@ -395,19 +428,19 @@ public static class UpgradeCommand
                     $"Failed to download the {what}: HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}\n" +
                     $"  url: {url}\n" +
                     "The release mirror may be temporarily unavailable. Re-run `korat upgrade` in a few\n" +
-                    "minutes, or install manually: curl -fsSL https://get.korat.ai/install.sh | sh");
+                    $"minutes, or install manually: {GetInstallInfo().UpgradeCommand}");
                 Environment.Exit(1);
             }
 
             return await resp.Content.ReadAsByteArrayAsync();
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
             Console.Error.WriteLine(
                 $"Failed to download the {what}: {ex.Message}\n" +
                 $"  url: {url}\n" +
                 "Check your network connection, then re-run `korat upgrade`, or install manually:\n" +
-                "  curl -fsSL https://get.korat.ai/install.sh | sh");
+                $"  {GetInstallInfo().UpgradeCommand}");
             Environment.Exit(1);
             return []; // unreachable — Environment.Exit(1) does not return
         }
@@ -419,30 +452,16 @@ public static class UpgradeCommand
         bool isLinux = RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
         bool isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
 
-        if (isWindows)
-        {
-            // Windows self-upgrade via korat upgrade is not yet implemented.
-            // The win-x64 .zip is available on the GitHub releases page; download
-            // and extract Korat.Cli.exe manually, or use the PowerShell one-liner:
-            //   irm https://get.korat.ai/install.ps1 | iex
-            Console.Error.WriteLine(
-                "Automatic upgrade is not yet supported on Windows.\n" +
-                "To upgrade, run the PowerShell one-liner:\n" +
-                "  irm https://get.korat.ai/install.ps1 | iex\n" +
-                "Or download the latest win-x64 .zip from:\n" +
-                "  " + MirrorReleases + "/latest");
-            Environment.Exit(1);
-        }
-
-        var os = isMac ? "darwin" : isLinux ? "linux" : null;
+        var os = isMac ? "darwin" : isLinux ? "linux" : isWindows ? "win" : null;
         if (os is null)
         {
-            Console.Error.WriteLine("Unsupported OS. Only macOS and Linux are supported by `korat upgrade`.");
+            Console.Error.WriteLine("Unsupported OS. Only macOS, Linux and Windows are supported by `korat upgrade`.");
             Environment.Exit(1);
         }
 
         var arch = RuntimeInformation.OSArchitecture switch
         {
+            Architecture.Arm64 when isWindows => "x64", // Windows runs it there as well, and no other is released
             Architecture.Arm64 => "arm64",
             Architecture.X64 => "x64",
             _ => null,

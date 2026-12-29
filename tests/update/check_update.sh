@@ -3,18 +3,19 @@
 # steps are in tests/Korat.Cli.Tests/UpdateTests.cs and ConnectorSetupTests.cs.
 #
 # Every step has a home directory of its own. On Windows install.ps1 also writes that directory to the
-# PATH of the user, so run it there only on a machine that is thrown away. It needs a .NET SDK.
+# PATH of the user, and the machine trusts the certificate of the release during a step. So run it
+# there only on a machine that is thrown away, as an administrator. It needs a .NET SDK.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 case "$(uname -s)/$(uname -m)" in
-  Linux/x86_64) platform=linux-x64 program=Korat.Cli steps=18 ;;
-  Linux/aarch64) platform=linux-arm64 program=Korat.Cli steps=18 ;;
-  MINGW64*/x86_64) platform=win-x64 program=Korat.Cli.exe steps=22 ;;
+  Linux/x86_64) platform=linux-x64 program=Korat.Cli steps=24 ;;
+  Linux/aarch64) platform=linux-arm64 program=Korat.Cli steps=24 ;;
+  MINGW64*/x86_64) platform=win-x64 program=Korat.Cli.exe steps=43 ;;
   *) echo "Not for this system." >&2; exit 2 ;;
 esac
 if [ "$platform" = win-x64 ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${1:-}" != --throw-away-machine ]; then
-  echo "This changes the PATH of the user. On a machine that is thrown away: $0 --throw-away-machine" >&2
+  echo "This changes the PATH of the user and the certificates of the machine. On a machine that is thrown away: $0 --throw-away-machine" >&2
   exit 2
 fi
 

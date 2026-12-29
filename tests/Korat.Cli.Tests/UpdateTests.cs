@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Korat.Cli.Commands;
 
@@ -13,6 +14,7 @@ public sealed class UpdateTests : IAsyncLifetime
     private readonly KoratHome _home = new();
 
     public static TheoryData<string> Ways => [.. MadeUpRelease.Ways];
+    public static TheoryData<string> Installers => [.. MadeUpRelease.Installers];
     public static TheoryData<string, string> WaysAndRuntimes => Each(MadeUpRelease.Ways, "service run", "up");
     public static TheoryData<string, string> WaysAndProblems => Each(MadeUpRelease.Ways,
         "another checksum", "no checksum for it", "no checksums", "half of the program");
@@ -98,7 +100,7 @@ public sealed class UpdateTests : IAsyncLifetime
 
         var update = await release.UpdateAsync(way);
 
-        Assert.True(update.ExitCode != 0, update.ToString());
+        Assert.True(HasFailed(update, way), update.ToString());
         Assert.Matches(problem switch
         {
             "another checksum" => "SHA-256 mismatch",
@@ -109,6 +111,47 @@ public sealed class UpdateTests : IAsyncLifetime
         Assert.True(problem != "half of the program" || release.Sent.Task.IsCompleted, update.ToString());
         Assert.Equal(before, Contents());
         await AssertVersionAsync(MadeUpRelease.OldVersion);
+    }
+
+    [SkippableTheory]
+    [InlineData("n", MadeUpRelease.OldVersion)]
+    [InlineData("", MadeUpRelease.OldVersion)]
+    [InlineData("y", MadeUpRelease.NewVersion)]
+    public async Task It_asks_first(string answer, string version)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "types into a console of Windows");
+        await using var release = await MadeUpRelease.StartAsync(_home);
+        var before = Contents();
+
+        using var upgrade = release.BeginAsking();
+        for (var waited = Stopwatch.StartNew(); !(await ChildAsync("read-console", $"{upgrade.Id}")).Contains("Continue? [y/N]"); await Task.Delay(100))
+            Assert.True(waited.Elapsed < FakeHub.Deadline && !upgrade.HasExited, "It did not ask.");
+        Assert.False(release.Sent.Task.IsCompleted);
+        Assert.Equal(before, Contents());
+        await ChildAsync("type", answer, $"{upgrade.Id}");
+
+        await upgrade.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        Assert.Equal(0, upgrade.ExitCode);
+        Assert.Equal(answer == "y", release.Sent.Task.IsCompleted);
+        if (answer != "y") Assert.Equal(before, Contents());
+        await AssertVersionAsync(version);
+    }
+
+    [SkippableFact]
+    public async Task Where_nobody_can_answer_it_changes_nothing()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "elsewhere it asks in the terminal of the person who runs this");
+        await using var release = await MadeUpRelease.StartAsync(_home);
+        var before = Contents();
+
+        using var upgrade = release.BeginAsking(canAnswer: false);
+        await upgrade.StandardInput.WriteLineAsync("y"); // from a script, and not from a person
+        var error = await upgrade.StandardError.ReadToEndAsync();
+
+        await upgrade.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        Assert.True(upgrade.ExitCode == 1 && error.Contains("Use --yes to skip confirmation."), error);
+        Assert.False(release.Sent.Task.IsCompleted);
+        Assert.Equal(before, Contents());
     }
 
     [SkippableTheory]
@@ -135,14 +178,16 @@ public sealed class UpdateTests : IAsyncLifetime
         // It was stopped before and after the replacement.
         Assert.Equal([$"korat {MadeUpRelease.OldVersion}", $"korat {MadeUpRelease.NewVersion}"], versions.Distinct());
 
+        // The next attempt updates, whatever the last stop has left.
+        await release.InstallOldAsync();
         var update = await release.UpdateAsync(way);
-        Assert.True(update.ExitCode == 0 || way == "korat upgrade", update.ToString());
+        Assert.True(update.ExitCode == 0 && release.Sent.Task.IsCompleted, update.ToString());
         await AssertVersionAsync(MadeUpRelease.NewVersion);
     }
 
     /// <summary>Between any two steps, and not only where a clock happens to stop it.</summary>
     [SkippableTheory]
-    [MemberData(nameof(Ways))]
+    [MemberData(nameof(Installers))]
     public async Task Stopped_before_any_of_its_steps_it_leaves_a_program_that_works(string way)
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "mv replaces a program in one step");
@@ -183,6 +228,59 @@ public sealed class UpdateTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// <c>korat upgrade</c> has no lines to stop at. It is stopped as soon as each of its files shows, and
+    /// what is left between its last two steps is also put there by hand.
+    /// </summary>
+    [SkippableFact]
+    public async Task Stopped_during_the_exchange_it_leaves_a_program_that_works()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "mv replaces a program in one step");
+        await using var release = await MadeUpRelease.StartAsync(_home);
+        var signs = new Func<string[], bool>[]
+        {
+            names => names.Any(IsNewProgram),
+            names => names.Any(IsOldProgram),
+            names => names.Any(IsOldProgram) && !names.Any(IsNewProgram),
+        };
+        var directory = Path.GetDirectoryName(_home.Program)!;
+        foreach (var sign in signs.SelectMany(sign => Enumerable.Repeat(sign, 5)))
+        {
+            await release.InstallOldAsync();
+            using var process = release.Begin("korat upgrade");
+            while (!sign([.. Directory.GetFiles(directory).Select(file => Path.GetFileName(file))]))
+                Assert.False(process.HasExited, "It ended before.");
+            process.Kill();
+            Assert.True(process.WaitForExit(FakeHub.Deadline));
+
+            var version = await _home.RunAsync("version");
+            Assert.True(version.ExitCode == 0, version.ToString());
+            foreach (var left in Directory.GetFiles(directory).Where(file => file != _home.Program)) await DeleteAsync(left);
+        }
+
+        await release.InstallOldAsync();
+        var unique = $"{_home.Program}.{Guid.NewGuid():N}";
+        File.Copy(_home.Program, unique + ".new");
+        using (var link = Process.Start("cmd.exe", $"/d /c mklink /H \"{unique}.old\" \"{_home.Program}\" >nul"))
+            await link.WaitForExitAsync();
+        Assert.Equal(3, Contents().Count);
+        await AssertVersionAsync(MadeUpRelease.OldVersion);
+        var update = await release.UpdateAsync("korat upgrade");
+        Assert.True(update.ExitCode == 0, update.ToString());
+        await AssertVersionAsync(MadeUpRelease.NewVersion);
+        // The program of the update itself was still running.
+        Assert.Single(Contents().Keys, IsOldProgram);
+        Assert.Equal(2, Contents().Count);
+
+        // Windows still finishes the last steps of a process that has ended.
+        static async Task DeleteAsync(string file)
+        {
+            for (var waited = Stopwatch.StartNew(); ; await Task.Delay(50))
+                try { File.Delete(file); return; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && waited.Elapsed < TimeSpan.FromSeconds(10)) { }
+        }
+    }
+
     [SkippableTheory]
     [MemberData(nameof(Ways))]
     public async Task When_Windows_refuses_the_replacement_the_old_program_stays(string way)
@@ -196,7 +294,7 @@ public sealed class UpdateTests : IAsyncLifetime
         using (new FileStream(_home.Program, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             var refused = await release.UpdateAsync(way);
-            Assert.True(refused.ExitCode != 0 && refused.Error.Contains("korat was not updated"), refused.ToString());
+            Assert.True(HasFailed(refused, way) && refused.Error.Contains("korat was not updated"), refused.ToString());
             await AssertVersionAsync(MadeUpRelease.OldVersion);
             Assert.DoesNotContain(Contents().Keys, IsNewProgram);
         }
@@ -206,6 +304,54 @@ public sealed class UpdateTests : IAsyncLifetime
         await AssertVersionAsync(MadeUpRelease.NewVersion);
         Assert.False(running.Process.HasExited);
         Assert.Single(Contents().Keys, IsOldProgram);
+    }
+
+    /// <summary>
+    /// When .NET runs korat from a .dll, the program of the process is the one of .NET, in the case that somebody
+    /// typed. Here korat itself has that name, so that no .NET of this computer is in danger.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("korat", MadeUpRelease.NewVersion)]
+    [InlineData("korat", MadeUpRelease.OldVersion)]
+    [InlineData("dotnet", MadeUpRelease.NewVersion)]
+    [InlineData("dotnet", MadeUpRelease.OldVersion)]
+    [InlineData("DotNet", MadeUpRelease.NewVersion)]
+    [InlineData("DotNet", MadeUpRelease.OldVersion)]
+    public async Task It_changes_nothing_that_belongs_to_NET(string name, string installed)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(_home.Directory, "my bin")).FullName;
+        _home.Program = Path.Combine(directory, name + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        await using var release = await MadeUpRelease.StartAsync(_home.Program, _home.Variables);
+        if (installed == MadeUpRelease.NewVersion) await release.InstallNewAsync();
+        string[] beside = [.. new[] { "old", "new" }.Select(kind => $"{_home.Program}.{Guid.NewGuid():N}.{kind}")];
+        foreach (var file in beside) await File.WriteAllTextAsync(file, "It looks like a file of an earlier update.");
+        var before = Contents();
+
+        var update = await release.UpdateAsync("korat upgrade");
+
+        var (isOwn, isLatest) = (name == "korat", installed == MadeUpRelease.NewVersion);
+        Assert.Equal(isOwn || isLatest ? 0 : 1, update.ExitCode);
+        Assert.Contains(isLatest ? "Already on latest" : isOwn ? "Upgraded to" : "Upgrade aborted", update.Output + update.Error);
+        Assert.Equal(isOwn && !isLatest, release.Sent.Task.IsCompleted);
+        if (!isOwn) Assert.Equal(before, Contents());
+        else if (OperatingSystem.IsWindows()) Assert.All(beside, file => Assert.False(File.Exists(file)));
+        await AssertVersionAsync(isOwn ? MadeUpRelease.NewVersion : installed);
+    }
+
+    /// <summary>An installer may also end with the code of a program that it has used.</summary>
+    private static bool HasFailed(KoratRun update, string way) => way == "korat upgrade" ? update.ExitCode == 1 : update.ExitCode != 0;
+
+    /// <summary>In the console of another process.</summary>
+    private static async Task<string> ChildAsync(params string[] arguments)
+    {
+        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "PublisherTestChild.exe"), arguments)
+        {
+            RedirectStandardOutput = true, CreateNoWindow = true,
+        };
+        using var child = Process.Start(start)!;
+        var output = await child.StandardOutput.ReadToEndAsync();
+        await child.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        return child.ExitCode == 0 ? output : $"error {child.ExitCode}";
     }
 
     private static bool IsOldProgram(string name) => Regex.IsMatch(name, @"^korat\.exe\.[0-9a-f]{32}\.old$");

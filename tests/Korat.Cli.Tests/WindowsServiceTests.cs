@@ -156,8 +156,10 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         Assert.False(File.Exists(Log));
     }
 
-    [SkippableFact]
-    public async Task Its_update_ends_no_session_and_names_the_reinstallation()
+    [SkippableTheory]
+    [InlineData("powershell.exe")]
+    [InlineData("korat upgrade")]
+    public async Task Its_update_ends_no_session_and_names_the_reinstallation(string way)
     {
         SkipWithoutThrowAwayMachine();
         await using var release = await MadeUpRelease.StartAsync(Korat!, []);
@@ -166,9 +168,9 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         var first = await ServeAsync();
         Assert.Equal(MadeUpRelease.OldVersion, _connection.Hello.CliVersion);
 
-        var update = await release.UpdateAsync("powershell.exe");
+        var update = await release.UpdateAsync(way);
 
-        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        MadeUpRelease.AssertNamesReinstallation(update);
         await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
         await _connection.SendFrameAsync("a", "practice", "after the update\n");
         await _connection.ReadUntilAsync("a", "heard after the update");
@@ -210,7 +212,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
         var update = await release.UpdateAsync("powershell.exe");
 
-        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        MadeUpRelease.AssertNamesReinstallation(update);
         Assert.Equal("after the update", (await AskAsync("after the update")).Received);
         Assert.All(processes, process => Assert.False(process.HasExited));
 
@@ -240,8 +242,10 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         }
     }
 
-    [SkippableFact]
-    public async Task Its_update_names_the_reinstallation_when_it_does_not_run()
+    [SkippableTheory]
+    [InlineData("powershell.exe")]
+    [InlineData("korat upgrade")]
+    public async Task Its_update_names_the_reinstallation_when_it_does_not_run(string way)
     {
         SkipWithoutThrowAwayMachine();
         await using var release = await MadeUpRelease.StartAsync(Korat!, []);
@@ -251,9 +255,9 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         await SchedulerAsync("/Change", "/DISABLE");
         foreach (var runtime in await RuntimesAsync()) Process.GetProcessById(runtime).Kill();
 
-        var update = await release.UpdateAsync("powershell.exe");
+        var update = await release.UpdateAsync(way);
 
-        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        MadeUpRelease.AssertNamesReinstallation(update);
         Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
         Assert.Empty(await RuntimesAsync());
     }
