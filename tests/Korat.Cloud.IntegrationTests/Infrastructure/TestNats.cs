@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 
@@ -16,22 +17,33 @@ internal sealed class TestNats : IAsyncDisposable
     // NATS 2.10.29, the series of NatsAuthzTests. The digest fixes what is downloaded.
     private const string Image = "nats:2.10.29@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";
 
-    private readonly Func<Task> _stop;
+    private Func<Task>? _stop;
 
     private TestNats(string port, Func<Task> stop) => (Url, _stop) = ($"nats://127.0.0.1:{port}", stop);
 
     public string Url { get; }
 
-    public static Task<TestNats> StartAsync() =>
-        Environment.GetEnvironmentVariable(Program) is { } program ? StartProgramAsync(program) : StartContainerAsync();
+    /// <param name="maxPayload">As in the server's settings. Without it, the server has its own default.</param>
+    public static Task<TestNats> StartAsync(string? maxPayload = null)
+    {
+        var settings = maxPayload is null ? "" : $"max_payload: {maxPayload}\n";
+        return Environment.GetEnvironmentVariable(Program) is { } program
+            ? StartProgramAsync(program, settings) : StartContainerAsync(settings);
+    }
 
-    public async ValueTask DisposeAsync() => await _stop();
+    /// <summary>Stops the server. A test may do it earlier than at its end.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _stop, null) is { } stop) await stop();
+    }
 
-    private static async Task<TestNats> StartProgramAsync(string program)
+    private static async Task<TestNats> StartProgramAsync(string program, string settings)
     {
         if (!Path.IsPathFullyQualified(program) || !File.Exists(program))
             throw new InvalidOperationException($"{Program} must be the full path of a NATS server.");
-        var process = Process.Start(new ProcessStartInfo(program, ["-a", "127.0.0.1", "-p", "-1"]) { RedirectStandardError = true })!;
+        var file = Path.GetTempFileName();
+        await File.WriteAllTextAsync(file, settings);
+        var process = Process.Start(new ProcessStartInfo(program, ["-a", "127.0.0.1", "-p", "-1", "-c", file]) { RedirectStandardError = true })!;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -56,12 +68,14 @@ internal sealed class TestNats : IAsyncDisposable
             process.Kill();
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             process.Dispose();
+            File.Delete(file);
         }
     }
 
-    private static async Task<TestNats> StartContainerAsync()
+    private static async Task<TestNats> StartContainerAsync(string settings)
     {
         var container = new ContainerBuilder(Image)
+            .WithResourceMapping(Encoding.UTF8.GetBytes(settings), "/test-nats.conf").WithCommand("-c", "/test-nats.conf")
             .WithPortBinding(4222, assignRandomHostPort: true)
             .WithCreateParameterModifier(create =>
             {
