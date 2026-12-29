@@ -136,6 +136,8 @@ public sealed partial class OrganizationPublicationWebTests
         Signal("budget.operator", "verified");
         foreach (var order in CapacityOrders) await RunCapacityOperatorAsync(order);
         Signal("capacity.operator", "verified");
+        await CheckStartExitAsync();
+        await CheckRecoveryExitAsync();
     }
 
     // A private third process exits after the UPDATE and before COMMIT. The
@@ -163,7 +165,16 @@ public sealed partial class OrganizationPublicationWebTests
     {
         // This entry point is compiled only in the alternate test artifact.
         RequireProcessFixture();
+        if (args is ["recovery-exit" or "recovery-resume", var name] &&
+            RecoveryCases.SingleOrDefault(sample => sample.Name == name) is { } recovery)
+            return await ObserveChildAsync(args, () => args[0] == "recovery-exit"
+                ? PrepareRecoveryExitAsync(recovery)
+                : RunRecoveryResumeAsync(recovery));
         if (args is ["capacity-exit"]) return await RunCapacityExitChildAsync();
+        if (args is ["start-exit", "reserved" or "invoked" or "committed"])
+            return await ObserveChildAsync(args, () => RunStartExitChildAsync(args[1]));
+        if (args is ["writer-exit", "invoked" or "returned" or "confirmed", "on" or "off"])
+            return await ObserveChildAsync(args, () => RunWriterExitChildAsync(args[1], args[2]));
         if (args.Length != 0) return 2;
         var plan = JsonSerializer.Deserialize<Plan>(await AwaitSignalAsync("exit.plan"))!;
         var interruption = new StopAfterUpdate();
