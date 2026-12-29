@@ -456,7 +456,7 @@ esac""")
         self.assertFalse(any(s.get("continue-on-error") for s in JOBS["product_tests"]["steps"]))
         product = JOBS["product_tests"]
         self.assertEqual(product["runs-on"], "ubuntu-24.04")
-        self.assertEqual(product["timeout-minutes"], 50)
+        self.assertEqual(product["timeout-minutes"], 70)
         backend = next(s["run"] for s in product["steps"] if s["name"] == "Test sharing, catalog and persistence")
         self.assertIn("--partition-auth", backend)
         self.assertIn("--auth-postgres-bin /usr/lib/postgresql/16/bin", backend)

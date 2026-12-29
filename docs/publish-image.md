@@ -26,15 +26,19 @@ A repository maintainer can publish a reviewed `main` revision of `korat-ai/mcp-
 
 ## Product checks
 
-The [HTTP consumer PR](../.github/workflows/test-http-consumer.yml) exercises
-the full product job without publishing an image. A [workflow test](../tests/release/test_employee_workflow.py)
-compares its definition with [publication](../.github/workflows/publish-image.yml).
-Only publication waits for the reviewed main revision guard. The downstream
-deployment check requires four successful jobs in one attempt (`guard`, `build`,
-`product_tests`, `publish`). Keep all five Auth processes inside `product_tests`.
+The [HTTP consumer PR workflow](../.github/workflows/test-http-consumer.yml)
+runs two independent checks of the same revision. `product_tests` has 70 minutes
+for the .NET suites. `frontend_tests` has 15 minutes to install dependencies,
+build the console and run its tests. Both must pass for `http_consumer` to pass.
+A slow backend run cannot use up the time reserved for the console.
 
-This one Linux job has 50 minutes for setup, six .NET suites, the frontend build
-and the frontend suite. Only the Auth suite runs in five parallel parts. Each
+[Publication](../.github/workflows/publish-image.yml) runs both sets of steps in
+one 70-minute `product_tests` job after the reviewed revision passes `guard`.
+The deployment check requires four successful jobs in the same attempt
+(`guard`, `build`, `product_tests`, `publish`). A [workflow test](../tests/release/test_employee_workflow.py)
+compares checkout, setup and test steps across the two workflows.
+
+Of the six .NET suites, only Auth runs in five parallel parts. Each
 process has its own temporary PostgreSQL 16 cluster on a private Unix socket.
 Broker tests start their own instances on test-local ports. Persistence uses a
 separate PostgreSQL fixture. Every selected .NET class must appear in the TRX
