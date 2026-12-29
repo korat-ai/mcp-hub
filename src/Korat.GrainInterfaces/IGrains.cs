@@ -624,11 +624,22 @@ public interface IPublisherSessionGrain : IGrainWithStringKey
 // Implemented by NodeGrain so an ordinary reconnect invalidates this too.
 public interface IPublisherRegistrationGrain : IGrainWithStringKey
 {
+    /// <summary>
+    /// The node's <see cref="Node.UpdatedAt"/> in the answer is later than that of any earlier
+    /// connection, whatever the clocks say. So it tells which of two connections is the newer one.
+    /// </summary>
     Task<Node> ConnectPublisherAsync(ConnectionId connection, SpaceId space, string displayName, GatewayId gateway,
         IReadOnlyList<string>? capabilities, string? hostname, string? os, string? arch, string? version);
     Task<bool> IsCurrentAsync(ConnectionId connection);
     Task<bool> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway);
     Task<bool> DisconnectIfCurrentAsync(ConnectionId connection);
+
+    /// <summary>
+    /// Marks the node offline and returns true, unless another connection has replaced this one. Unlike
+    /// <see cref="DisconnectIfCurrentAsync"/>, it also does so when a restart has made the grain forget
+    /// its connection: otherwise a node that has left would stay online.
+    /// </summary>
+    Task<bool> DisconnectUnlessReplacedAsync(ConnectionId connection);
 }
 
 /// <summary>

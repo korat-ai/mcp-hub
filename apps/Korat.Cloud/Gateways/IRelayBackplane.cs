@@ -1,3 +1,4 @@
+using System.Globalization;
 using Korat.Relay.V1;
 using Korat.Domain;
 
@@ -19,7 +20,18 @@ internal interface IMemberBackplane
 internal interface IPublisherAnnouncements
 {
     /// <summary>Returns false when it was not sent.</summary>
-    Task<bool> AnnouncePublisherAsync(NodeId publisher, Guid epoch, CancellationToken ct);
+    Task<bool> AnnouncePublisherAsync(NodeId publisher, PublisherOrder stream, CancellationToken ct);
+}
+
+/// <summary>
+/// Tells which of two streams of a publisher is the newer one. The time comes from the publisher's
+/// grain, which gives every connection a later one than the last. So all machines agree, in
+/// whatever order the announcements reach them.
+/// </summary>
+internal readonly record struct PublisherOrder(long ConnectedAt, Guid Epoch)
+{
+    public bool IsNewerThan(PublisherOrder other) =>
+        (ConnectedAt, Epoch).CompareTo((other.ConnectedAt, other.Epoch)) > 0;
 }
 
 /// <summary>
@@ -29,12 +41,24 @@ internal interface IPublisherAnnouncements
 /// </summary>
 internal static class PublisherAnnouncement
 {
-    internal const string Reason = "publisher-connected";
+    private const string Reason = "publisher-connected";
 
-    internal static GatewayToNodeMessage Create(Guid epoch) => new()
+    internal static GatewayToNodeMessage Create(PublisherOrder stream) => new()
     {
-        CloseSession = new CloseSession { SessionId = epoch.ToString("N"), Reason = Reason }
+        CloseSession = new CloseSession { SessionId = $"{stream.ConnectedAt:x16}{stream.Epoch:N}", Reason = Reason }
     };
+
+    /// <summary>False when the message is not an announcement.</summary>
+    internal static bool TryRead(GatewayToNodeMessage message, out PublisherOrder stream)
+    {
+        stream = default;
+        if (message.CloseSession is not { Reason: Reason, SessionId: { Length: 48 } id }
+            || !long.TryParse(id.AsSpan(0, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var connectedAt)
+            || !Guid.TryParseExact(id.AsSpan(16), "N", out var epoch))
+            return false;
+        stream = new(connectedAt, epoch);
+        return true;
+    }
 }
 
 /// <summary>

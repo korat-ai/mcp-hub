@@ -55,8 +55,8 @@ public sealed class NatsRelayBackplane(INatsConnection nats, ILogger<NatsRelayBa
         }
     }
 
-    Task<bool> IPublisherAnnouncements.AnnouncePublisherAsync(NodeId publisher, Guid epoch, CancellationToken ct) =>
-        PublishToNodeAsync(publisher, PublisherAnnouncement.Create(epoch), ct);
+    Task<bool> IPublisherAnnouncements.AnnouncePublisherAsync(NodeId publisher, PublisherOrder stream, CancellationToken ct) =>
+        PublishToNodeAsync(publisher, PublisherAnnouncement.Create(stream), ct);
 
     async Task<IAsyncDisposable> IMemberBackplane.SubscribeMemberAsync(NodeId publisher,
         Func<MemberForward, CancellationToken, Task> receive, CancellationToken ct)

@@ -190,6 +190,15 @@ backplane to the other instances. The sessions of the earlier stream end, and
 their apps hear it: the publisher has stopped the servers of those sessions and
 cannot go on with them. A request that was under way is never sent again.
 
+The node's grain decides which stream is the newest: it gives every connection a
+later time than the last one, and the announcement carries that time. So the
+order in which the announcements arrive does not matter. NATS delivers a message
+at most once, so the announcement goes out again with every heartbeat of the
+publisher. An instance that missed it stops using the earlier stream after 25
+seconds at the latest. When a stream ends, its cleanup ends the sessions of this
+stream only, and the grain marks the node offline only if no newer connection
+has replaced it.
+
 Sessions of `korat connect` are end-to-end encrypted with keys from an ECDH
 exchange that the publisher signs. HTTP and Space-MCP legs terminate at the Cloud
 and are intentionally not described as end-to-end encrypted.

@@ -94,12 +94,13 @@ def check(stage: Stage, checkout: Path, report: Report) -> None:
                 wait_for(f"the request at '{server}'", lambda: publisher.events(server)[2:] == ["called"] or None)
             network.go_silent()
             wait_for("the publisher", lambda: up.text.count("published: 'notes'") == 2 or None, RETURN)
-            back = time.monotonic()
+            deadline = time.monotonic() + SOON  # one for both
             answer = connector.answer(through_connect, SOON)
             expect(answer.kind == PROTOCOL_ERROR, f"`korat connect` got {answer}.")
-            answer = at_the_hub.result(SOON)
+            answer = at_the_hub.result(max(deadline - time.monotonic(), 0))
             expect(answer.kind != RESULT, f"The app at the hub got {answer}.")
-            print(f"  both heard it {time.monotonic() - back:.1f} s after the publisher was back", flush=True)
+            print(f"  both had heard it {time.monotonic() - deadline + SOON:.1f} s after the publisher was back, "
+                  f"of {SOON:.0f} s allowed", flush=True)
         report.check(WORKS, "the network goes silent under a request of each: both get an error, not silence", lost)
 
         def back() -> None:

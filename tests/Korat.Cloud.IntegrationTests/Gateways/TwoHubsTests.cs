@@ -8,6 +8,8 @@ using Korat.Cloud.IntegrationTests.Auth;
 using Korat.Cloud.Web.Auth.Services;
 using Korat.Domain;
 using Korat.Domain.Auth;
+using Korat.Domain.Entities;
+using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Korat.Protocol;
@@ -41,6 +43,8 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
     private readonly ConcurrentQueue<(string Subject, GatewayToNodeMessage Message)> _overNats = new();
     private TestNats _nats = null!;
     private WebApplicationFactory<Program> _publisherHub = null!, _appHub = null!;
+    private HeldRemoval? _heldRemoval;
+    private volatile bool _losesAnnouncements;
 
     public async Task InitializeAsync()
     {
@@ -152,8 +156,82 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         silent.Dispose();
         await Task.Delay(500);
         await next.CallAsync("later");
+        Assert.Equal(NodeStatus.Online, await PublisherStatusAsync(people));
+    }
+
+    /// <summary>
+    /// The earlier stream has ended, and its hub takes long to clean up. Meanwhile the publisher
+    /// connects anew and an app uses it. The cleanup belongs to the earlier stream only.
+    /// </summary>
+    [Theory]
+    [InlineData(PublisherHub, false)]
+    [InlineData(PublisherHub, true)]
+    [InlineData(AppHub, false)]
+    [InlineData(AppHub, true)]
+    public async Task WhileAHubCleansUpAfterAPublisher_ANewStreamKeepsItsSessionsAndStaysOnline(string hub, bool publisherChecks)
+    {
+        using var publisherHub = CreateHub(PublisherHub, publisherChecks);
+        using var appHub = CreateHub(AppHub, publisherChecks);
+        var newHub = hub == AppHub ? appHub : publisherHub;
+        foreach (var started in new[] { publisherHub, appHub })
+            Assert.Equal(publisherChecks, started.Services.GetRequiredService<IMetadataRepository>()
+                is IMemberPublisherAuthority { PublisherChecksEnabled: true });
+        // This app is at the hub that cleans up, so that one knows the new session, too.
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1), publisherHub, publisherHub, PublisherHub);
+        using var before = await OpenAsync(people);
+        await before.CallAsync("before");
+        var held = _heldRemoval = new(NatsSubjects.Frame(people.PublisherNode));
+
+        people.Publisher.Dispose();
+        await held.Begun.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        using var publisher = await ConnectAsync(newHub, hub, "first", "publisher", people.PublisherNode);
+        using var next = await OpenAsync(people with { Publisher = publisher });
+        await next.CallAsync("during the cleanup");
+        held.MayEnd.SetResult();
+
+        await AssertClosesAsync(people.App, before.Id);
+        await AssertClosesAsync(publisher, before.Id); // it does not know the session and ignores that
+        await Task.Delay(500);
+        await next.CallAsync("after the cleanup");
+        Assert.Equal(NodeStatus.Online, await PublisherStatusAsync(people));
+
+        // When this one leaves, too, everything ends.
+        publisher.Dispose();
+        await AssertClosesAsync(people.App, next.Id);
+        for (var waited = Stopwatch.StartNew(); await PublisherStatusAsync(people) != NodeStatus.Offline; await Task.Delay(50))
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(10), "The node stayed online.");
+    }
+
+    /// <summary>
+    /// NATS delivers at most once. The hub of the earlier stream has missed that the publisher connected
+    /// to another hub, so it goes on. The next heartbeat of the publisher tells it.
+    /// </summary>
+    [Fact]
+    public async Task WhenAHubMissesTheNewConnection_TheNextHeartbeatEndsTheEarlierSessions()
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        using var silent = people.Publisher;
+        using var before = await OpenAsync(people);
+        await before.CallAsync("before");
+        _losesAnnouncements = true;
+        using var publisher = await ConnectAsync(_appHub, AppHub, "first", "publisher", people.PublisherNode);
+        await publisher.RequestStream.WriteAsync(new() { Heartbeat = new() { NodeId = people.PublisherNode.Value } });
+        Assert.Equal(Payload.HeartbeatAck, (await NextAsync(publisher)).PayloadCase); // so its stream is registered
+        _losesAnnouncements = false;
+
+        await publisher.RequestStream.WriteAsync(new() { Heartbeat = new() { NodeId = people.PublisherNode.Value } });
+
+        Assert.Equal(Payload.HeartbeatAck, (await NextAsync(publisher)).PayloadCase);
+        await AssertClosesAsync(people.App, before.Id);
+        await AssertClosesAsync(publisher, before.Id);
+        using var next = await OpenAsync(people with { Publisher = publisher });
+        await next.CallAsync("after");
+    }
+
+    private async Task<NodeStatus> PublisherStatusAsync(Both people)
+    {
         var nodes = await fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value).ListNodesAsync();
-        Assert.Equal(NodeStatus.Online, Assert.Single(nodes, node => node.Id == people.PublisherNode).Status);
+        return Assert.Single(nodes, node => node.Id == people.PublisherNode).Status;
     }
 
     /// <summary>The app is at another hub and has sent the first message of its session. Nobody has answered it.</summary>
@@ -213,13 +291,70 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         return connection;
     }
 
-    private WebApplicationFactory<Program> CreateHub(string name) =>
+    /// <summary>The first removal of this inbox has done its work, but its call does not return yet.</summary>
+    private sealed record HeldRemoval(string Subject)
+    {
+        public TaskCompletionSource Begun { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource MayEnd { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>
+    /// NATS as it is, except that <see cref="_heldRemoval"/> may hold the end of an inbox and that
+    /// announcements may get lost.
+    /// </summary>
+    private sealed class Backplane(NatsRelayBackplane nats, TwoHubsTests test) : IRelayBackplane, IMemberBackplane, IPublisherAnnouncements
+    {
+        public async Task<IAsyncDisposable> SubscribeNodeAsync(NodeId nodeId,
+            Func<GatewayToNodeMessage, CancellationToken, Task> onMessage, CancellationToken cancellationToken) =>
+            new Inbox(NatsSubjects.Frame(nodeId), await nats.SubscribeNodeAsync(nodeId, onMessage, cancellationToken), test);
+
+        public Task<IAsyncDisposable> SubscribeConnectionAsync(ConnectionId connectionId,
+            Func<GatewayToNodeMessage, CancellationToken, Task> onMessage, CancellationToken cancellationToken) =>
+            nats.SubscribeConnectionAsync(connectionId, onMessage, cancellationToken);
+
+        public Task<bool> PublishToNodeAsync(NodeId target, GatewayToNodeMessage message, CancellationToken cancellationToken) =>
+            nats.PublishToNodeAsync(target, message, cancellationToken);
+
+        public Task<bool> PublishToConnectionAsync(ConnectionId target, GatewayToNodeMessage message, CancellationToken cancellationToken) =>
+            nats.PublishToConnectionAsync(target, message, cancellationToken);
+
+        public Task<IAsyncDisposable> SubscribeMemberAsync(NodeId publisher, Func<MemberForward, CancellationToken, Task> receive,
+            CancellationToken ct) => ((IMemberBackplane)nats).SubscribeMemberAsync(publisher, receive, ct);
+
+        public Task<bool> AnnouncePublisherAsync(NodeId publisher, PublisherOrder stream, CancellationToken ct) =>
+            test._losesAnnouncements ? Task.FromResult(true) : ((IPublisherAnnouncements)nats).AnnouncePublisherAsync(publisher, stream, ct);
+
+        private sealed class Inbox(string subject, IAsyncDisposable inbox, TwoHubsTests test) : IAsyncDisposable
+        {
+            public async ValueTask DisposeAsync()
+            {
+                await inbox.DisposeAsync();
+                if (test._heldRemoval is not { } held || held.Subject != subject) return;
+                test._heldRemoval = null;
+                held.Begun.SetResult();
+                await held.MayEnd.Task;
+            }
+        }
+    }
+
+    /// <summary>Turns the publisher checks on. No employee is in these tests.</summary>
+    private sealed class NoEmployees : IMemberSessionAuthority
+    {
+        public Task<Func<bool>?> CheckAsync(KoratDbContext db, RelaySession session, bool opening, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public Task<Func<bool>?> CheckPublisherAsync(KoratDbContext db, RelaySession session, CancellationToken ct) =>
+            throw new NotSupportedException();
+    }
+
+    private WebApplicationFactory<Program> CreateHub(string name, bool publisherChecks = false) =>
         fixture.Factory.WithWebHostBuilder(host => host.UseSetting("Korat:Cloud:GatewayId", name).ConfigureTestServices(services =>
         {
             services.AddSingleton<ISsoTokenValidator>(_provider);
             services.RemoveAll<IRelayBackplane>();
-            services.AddSingleton<IRelayBackplane>(hub =>
-                new NatsRelayBackplane(Connect(name), hub.GetRequiredService<ILogger<NatsRelayBackplane>>()));
+            services.AddSingleton<IRelayBackplane>(hub => new Backplane(
+                new NatsRelayBackplane(Connect(name), hub.GetRequiredService<ILogger<NatsRelayBackplane>>()), this));
+            if (publisherChecks) services.AddSingleton<IMemberSessionAuthority, NoEmployees>();
         }));
 
     // ── a session as an owner's own runtime and app open it ───────────────────
@@ -234,7 +369,11 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
     }
 
     /// <summary>A publisher and an app that may use its server.</summary>
-    private async Task<Both> ConnectBothAsync(DateTimeOffset signInExpires)
+    private Task<Both> ConnectBothAsync(DateTimeOffset signInExpires) =>
+        ConnectBothAsync(signInExpires, _publisherHub, _appHub, AppHub);
+
+    private async Task<Both> ConnectBothAsync(DateTimeOffset signInExpires,
+        WebApplicationFactory<Program> publisherHub, WebApplicationFactory<Program> appHub, string appHubName)
     {
         var subject = _provider.Subject("me");
         var user = await fixture.SeedUserAsync($"{subject}@example.com", "Two hubs");
@@ -250,8 +389,8 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         }
         _provider.Issue("first", "me", signInExpires);
         var (publisherNode, appNode, consumer) = (NodeId.New(), NodeId.New(), ConsumerId.New());
-        var publisher = await ConnectAsync(_publisherHub, PublisherHub, "first", "publisher", publisherNode);
-        var app = await ConnectAsync(_appHub, AppHub, await fixture.IssueCliTokenAsync(user.UserId), "agent", appNode);
+        var publisher = await ConnectAsync(publisherHub, PublisherHub, "first", "publisher", publisherNode);
+        var app = await ConnectAsync(appHub, appHubName, await fixture.IssueCliTokenAsync(user.UserId), "agent", appNode);
         var toApp = NatsSubjects.Conn(new ConnectionId(app.ResponseStream.Current.Hello.ConnectionId));
 
         var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(user.SpaceId);

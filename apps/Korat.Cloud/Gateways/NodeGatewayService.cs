@@ -54,7 +54,10 @@ internal sealed class ConnectionContext
     /// so we need a stable per-stream id that survives the full lifetime of the gRPC stream.
     /// </summary>
     public ConnectionId ConnectionId { get; set; }
+    /// <summary>Set only where publisher checks are on.</summary>
     public IPublisherRegistrationGrain? PublisherRegistration { get; set; }
+    /// <summary>When the publisher connected, by the clock of its grain. Later for each new connection.</summary>
+    public DateTimeOffset ConnectedAt { get; set; }
 
     /// <summary>
     /// 022: role of this node (Agent / Publisher), parsed from Hello.NodeKind in HandleHelloAsync.
@@ -171,13 +174,7 @@ public sealed class NodeGatewayService(
         // gRPC allows one write at a time per stream. Replies written here (Hello, heartbeat,
         // publish and session acks) and frames written by the routing table share this lock; two
         // writes at once fail the stream and drop every session on it.
-        using var streamEnded = new CancellationTokenSource();
-        void EndStream()
-        {
-            // The caller may hold locks of the stream, so the teardown must not run on this thread.
-            try { _ = streamEnded.CancelAsync(); }
-            catch (ObjectDisposedException) { } // the stream has ended by itself meanwhile
-        }
+        using var peerStalled = new CancellationTokenSource();
         // The stream outlives the check of its credential below by days, so it ends when that does.
         using var credentialLost = new CancellationTokenSource();
         using var signInExpired = new CancellationTokenSource();
@@ -187,7 +184,9 @@ public sealed class NodeGatewayService(
         var writer = new PublisherWriter(responseStream, () =>
         {
             logger.LogWarning("Peer stopped reading; ending its stream node={NodeId}", conn.NodeId.Value);
-            EndStream();
+            // The writer still holds its locks here, so the teardown must not run on this thread.
+            try { _ = peerStalled.CancelAsync(); }
+            catch (ObjectDisposedException) { } // the stream has ended by itself meanwhile
         }, callOver: callOver.Token);
         responseStream = writer;
 
@@ -218,7 +217,7 @@ public sealed class NodeGatewayService(
         conn.BearerPresentButInvalid = bearerResult.Outcome == BearerOutcome.Invalid;
 
         using var streamLifetime = CancellationTokenSource.CreateLinkedTokenSource(
-            context.CancellationToken, callOver.Token, streamEnded.Token);
+            context.CancellationToken, callOver.Token, peerStalled.Token);
         var streamToken = streamLifetime.Token;
         if (bearerResult.SsoAcceptedUntil is { } acceptedUntil)
             EndWithSignIn(signInExpired, acceptedUntil);
@@ -289,7 +288,7 @@ public sealed class NodeGatewayService(
                                 streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
                                     streamToken, registration,
                                     ended => sessionTerminator.TerminateSessionsAsync(ended, SessionCloseReason.Completed),
-                                    EndStream);
+                                    conn.ConnectedAt);
                                 if (registration is not null)
                                     memberInbox = new MemberPublisherInbox(routingTable, conn.NodeId, streamEpoch, registration,
                                         (notice, ct) => HandleCloseSessionAsync(notice, conn, routingTable,
@@ -318,6 +317,9 @@ public sealed class NodeGatewayService(
                         // ARCH-HIGH-1: bind heartbeat attribution to the Hello-authenticated
                         // NodeId on this stream — ignore whatever the wire payload claims.
                         await HandleHeartbeatAsync(message.Heartbeat, conn, responseStream, streamToken);
+                        // Not awaited: a slow NATS server must not hold up what the publisher sends.
+                        if (conn.NodeKind == NodeKind.Publisher)
+                            _ = routingTable.AnnounceAgainAsync(conn.NodeId, streamEpoch, streamToken);
                         break;
                     case NodeToGatewayMessage.PayloadOneofCase.RenewSignIn:
                         if (await RenewSignInAsync(
@@ -501,84 +503,16 @@ public sealed class NodeGatewayService(
                 }
                 else
                 {
-                    // Publisher path: epoch compare-and-remove (unchanged from pre-022).
-                    // 005-mvp-relay-minimal: drop this node's stream-writer entry so subsequent
-                    // ForwardFrame calls targeting it return "undeliverable" instead of writing
-                    // to a closed stream.
-                    //
-                    // Reconnect safety (fix #1): pass the epoch so UnregisterStreamAsync performs
-                    // a compare-and-remove — if the node has already reconnected under the same
-                    // NodeId and registered a new stream, the new stream's entry is left intact.
-                    // Returns true when THIS stream was the active one (epoch matched), false when
-                    // a newer stream has taken over.
-                    var wasActiveStream = await routingTable.UnregisterStreamAsync(conn.NodeId, streamEpoch);
-                    if (wasActiveStream && conn.PublisherRegistration is { } presence)
-                    {
-                        // A replacement can be on another gateway. A local
-                        // unregister is insufficient authority to close it.
-                        try
-                        {
-                            wasActiveStream = await presence.DisconnectIfCurrentAsync(conn.ConnectionId)
-                                .WaitAsync(TimeSpan.FromSeconds(2));
-                        }
-                        catch (Exception ex)
-                        {
-                            wasActiveStream = false;
-                            logger.LogWarning("Publisher disconnect unconfirmed errorType={Type}", ex.GetType().Name);
-                        }
-                    }
+                    // Publisher path: epoch compare-and-remove. It ends the sessions of this stream and no
+                    // others. The publisher may have connected again meanwhile, here or on another machine.
+                    var wasLast = await routingTable.UnregisterStreamAsync(conn.NodeId, streamEpoch);
 
-                    // ARCH-CRITICAL-1: evict any sessions in which this publisher node participates
-                    // so SessionRoutingTable._routes does not grow monotonically. Close the
-                    // corresponding SessionGrain best-effort. Only do session cleanup when this
-                    // stream was the authoritative one: the sessions that remain belong to the
-                    // newer stream, and this one's ended when it was replaced.
-                    if (wasActiveStream)
-                    {
-                        foreach (var sessionId in routingTable.FindSessionsForNode(conn.NodeId))
-                        {
-                            // Notify the agent connection through the cluster-wide terminator,
-                            // not just the local session grain. Space-MCP aggregators use this
-                            // close to evict the dead relay session while retaining its catalog for
-                            // a lazy reopen. This is also required when the aggregator lives on a
-                            // different silo from the publisher's gRPC stream.
-                            try
-                            {
-                                await sessionTerminator.TerminateSessionAsync(
-                                    sessionId, SessionCloseReason.Completed, CancellationToken.None);
-                            }
-                            catch (Exception ex)
-                            {
-                                // Repository/control-plane failure must not abort cleanup for the
-                                // publisher's remaining sessions or skip MarkOffline below.
-                                routingTable.CloseSession(sessionId);
-                                logger.LogWarning(
-                                    "Session termination on publisher teardown failed session={SessionId} errorType={ErrorType}",
-                                    sessionId.Value, ex.GetType().Name);
-                            }
-                        }
-                    }
-
-                    // Presence TOCTOU fix (fix #2): only MarkOffline when THIS stream was the
-                    // active registration (UnregisterStreamAsync returned true). If the node has
-                    // already reconnected and issued a new epoch, the online mark set by the new
-                    // Hello must not be overwritten by this old stream's teardown.
-                    if (wasActiveStream && conn.PublisherRegistration is null)
-                    {
-                        try
-                        {
-                            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                            await clusterClient.GetGrain<INodeGrain>(conn.NodeId.Value)
-                                .MarkOfflineAsync()
-                                .WaitAsync(cts.Token);
-                        }
-                        catch (Exception ex)
-                        {
-                            // Swallow — best-effort offline mark; the stale threshold will handle the rest.
-                            logger.LogWarning("MarkOffline failed node={NodeId} errorType={ErrorType}",
-                                conn.NodeId.Value, ex.GetType().Name);
-                        }
-                    }
+                    // Sessions that no stream has had a message of. They are for a newer stream, if there
+                    // is one, and nobody else ends them. A session opened after this line can be one that
+                    // a newer stream serves.
+                    var unused = routingTable.FindSessionsForNode(conn.NodeId);
+                    if (wasLast && await PublisherLeftAsync(conn))
+                        await sessionTerminator.TerminateSessionsAsync(unused, SessionCloseReason.Completed);
                 }
             }
         }
@@ -592,7 +526,7 @@ public sealed class NodeGatewayService(
             throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid node auth token"));
         }
         // Trailers would wait behind the data the peer does not read. A reset does not.
-        if (streamEnded.IsCancellationRequested)
+        if (peerStalled.IsCancellationRequested)
             context.GetHttpContext().Abort();
         else if (hub.ApplicationStopping.IsCancellationRequested)
             throw new RpcException(new Status(StatusCode.Unavailable, "The hub is stopping"));
@@ -924,13 +858,16 @@ public sealed class NodeGatewayService(
         var version = NormalizeHostMetadata(hello.CliVersion);
         // Every publisher replaces the prior registration, including
         // legacy clients which cannot accept employee work.
-        if (nodeKind == NodeKind.Publisher && repository is IMemberPublisherAuthority { PublisherChecksEnabled: true })
-            conn.PublisherRegistration = clusterClient.GetGrain<IPublisherRegistrationGrain>(hello.NodeId);
-        var node = conn.PublisherRegistration is { } presence
+        var presence = nodeKind == NodeKind.Publisher
+            ? clusterClient.GetGrain<IPublisherRegistrationGrain>(hello.NodeId) : null;
+        if (repository is IMemberPublisherAuthority { PublisherChecksEnabled: true })
+            conn.PublisherRegistration = presence;
+        var node = presence is not null
             ? await presence.ConnectPublisherAsync(conn.ConnectionId, conn.SpaceId, hello.DisplayName,
                 gatewayId, capabilities, host, os, arch, version)
             : await nodeGrain.ConnectAsync(conn.SpaceId, hello.DisplayName, gatewayId, nodeKind,
                 capabilities, host, os, arch, version);
+        conn.ConnectedAt = node.UpdatedAt;
         // Use conn.SpaceId (authoritative) rather than hello.SpaceId: for Bearer callers
         // hello.SpaceId may be empty, and conn.SpaceId was resolved server-side above.
         var spaceGrain = clusterClient.GetGrain<ISpaceGrain>(conn.SpaceId.Value);
@@ -968,6 +905,28 @@ public sealed class NodeGatewayService(
             }
         }, cancellationToken);
         return true;
+    }
+
+    /// <summary>
+    /// The publisher's stream has ended. Marks the node offline, unless a newer connection has replaced
+    /// this one: it can be on another machine, so only the node's grain knows.
+    /// </summary>
+    private async Task<bool> PublisherLeftAsync(ConnectionContext conn)
+    {
+        try
+        {
+            var left = conn.PublisherRegistration is { } presence
+                ? presence.DisconnectIfCurrentAsync(conn.ConnectionId)
+                : clusterClient.GetGrain<IPublisherRegistrationGrain>(conn.NodeId.Value)
+                    .DisconnectUnlessReplacedAsync(conn.ConnectionId);
+            return await left.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Publisher disconnect unconfirmed node={NodeId} errorType={ErrorType}",
+                conn.NodeId.Value, ex.GetType().Name);
+            return false;
+        }
     }
 
     private async Task HandleHeartbeatAsync(

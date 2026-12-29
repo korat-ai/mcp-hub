@@ -93,7 +93,6 @@ public partial class SessionRoutingTableTests
         Assert.True(await earlierHub.SendAsync("app-at-the-earlier-hub"));
         Assert.True(await thirdHub.SendAsync("app-at-a-third-hub"));
         await before.WaitForAsync(2);
-        await Task.Delay(600); // the streams do not begin at the same moment
 
         await laterHub.RegisterAsync(Publisher, after);
 
@@ -111,7 +110,6 @@ public partial class SessionRoutingTableTests
         // announcement itself, so this would hang if that had waited for its own end.
         Assert.False(await earlierHub.Table.UnregisterStreamAsync(Publisher, first).WaitAsync(Deadline));
         Assert.Equal(1, bus.Inboxes); // that of the later stream
-        Assert.False(before.CallEnded);
         Assert.Equal(2, earlierHub.Ended.Count);
         Assert.Empty(laterHub.Ended);
         Assert.True(await earlierHub.SendAsync("new-at-the-earlier-hub"));
@@ -120,32 +118,28 @@ public partial class SessionRoutingTableTests
 
     /// <summary>
     /// The publisher gives up an attempt to connect and makes another one, and both reach their hubs
-    /// at the same moment. NATS keeps the order of one sender only, so the two streams may disagree
-    /// about which is the newer one. In the end the live publisher serves every app.
+    /// at the same moment. NATS keeps the order of one sender only, and an announcement may be late.
+    /// The live publisher serves every app all the same.
     /// </summary>
     [Theory]
-    [InlineData(null)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task WhenAPublisherConnectsToTwoHubsAtOnce_TheLiveStreamServes(bool? ownAnnouncementFirst)
+    [InlineData(Meeting.AsItComes)]
+    [InlineData(Meeting.OwnFirst)]
+    [InlineData(Meeting.OwnLast)]
+    [InlineData(Meeting.OthersLate)]
+    public async Task WhenAPublisherConnectsToTwoHubsAtOnce_TheLiveStreamServes(Meeting meeting)
     {
         for (var round = 0; round < 50; round++)
         {
-            var bus = new Bus { OwnFirst = ownAnnouncementFirst };
+            var bus = new Bus { Meeting = meeting };
             await using var one = new Hub(bus);
             await using var two = new Hub(bus);
             await using var third = new Hub(bus);
             var (dead, live) = (new Inbox(), new Inbox());
+            var (given, taken) = (Hub.Connect(), Hub.Connect());
             var epochs = await Task.WhenAll(
-                Task.Run(() => one.RegisterAsync(Publisher, dead)),
-                Task.Run(() => two.RegisterAsync(Publisher, live)));
+                Task.Run(() => one.RegisterAsync(Publisher, dead, given)),
+                Task.Run(() => two.RegisterAsync(Publisher, live, taken)));
             await bus.SettleAsync();
-            if (live.CallEnded)
-            {
-                await two.Table.UnregisterStreamAsync(Publisher, epochs[1]);
-                await two.RegisterAsync(Publisher, live = new Inbox());
-                await bus.SettleAsync();
-            }
 
             foreach (var (hub, session) in new[] { (one, "at-one"), (two, "at-two"), (third, "at-a-third") })
                 Assert.True(await hub.SendAsync(session));
@@ -154,6 +148,72 @@ public partial class SessionRoutingTableTests
             Assert.Empty(dead.Sessions);
             Assert.False(await one.Table.UnregisterStreamAsync(Publisher, epochs[0]));
         }
+    }
+
+    /// <summary>
+    /// The attempt that the publisher gave up is slow: its hub registers it after the newer stream has
+    /// announced itself, so it has not heard of that one.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEarlierPublisherStreamThatWasSlow_DoesNotTakeOver(bool sameHub)
+    {
+        var bus = new Bus();
+        await using var one = new Hub(bus);
+        await using var two = new Hub(bus);
+        var (dead, live) = (new Inbox(), new Inbox());
+        var given = Hub.Connect();
+        await two.RegisterAsync(Publisher, live);
+        Assert.True(await two.SendAsync("before"));
+
+        var late = sameHub ? two : one;
+        var epoch = await late.RegisterAsync(Publisher, dead, given);
+        await bus.SettleAsync();
+
+        Assert.True(await one.SendAsync("at-one"));
+        Assert.True(await two.SendAsync("at-two"));
+        Assert.True(await two.SendAsync("before"));
+        await bus.SettleAsync();
+        Assert.Equal(["at-one", "at-two", "before", "before"], live.Sessions.Order());
+        Assert.Empty(dead.Sessions);
+        Assert.Empty(two.Ended);
+        Assert.False(await late.Table.UnregisterStreamAsync(Publisher, epoch));
+        Assert.True(await two.SendAsync("before"));
+        Assert.Equal(1, bus.Inboxes);
+    }
+
+    /// <summary>
+    /// The hub is still removing the inbox of a stream that has ended when the publisher connects anew
+    /// and an app uses it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhileAPublisherStreamIsRemoved_ANewerOneKeepsItsSessions(bool sameHub)
+    {
+        var bus = new Bus();
+        await using var one = new Hub(bus);
+        await using var two = new Hub(bus);
+        var first = await one.RegisterAsync(Publisher, new Inbox());
+        Assert.True(await one.SendAsync("before"));
+        one.Open("not-used-yet");
+        var removal = bus.HoldNextRemoval();
+        var end = one.Table.UnregisterStreamAsync(Publisher, first);
+        await removal.Begun.Task.WaitAsync(Deadline);
+
+        var after = new Inbox();
+        await (sameHub ? one : two).RegisterAsync(Publisher, after);
+        Assert.True(await one.SendAsync("after"));
+        await after.WaitForAsync(1);
+        removal.MayEnd.SetResult();
+        await end.WaitAsync(Deadline);
+
+        Assert.Equal(["before"], one.Ended);
+        Assert.Empty(two.Ended);
+        Assert.True(await one.SendAsync("after"));
+        Assert.True(await one.SendAsync("not-used-yet"));
+        await after.WaitForAsync(3);
     }
 
     /// <summary>
@@ -220,16 +280,59 @@ public partial class SessionRoutingTableTests
         await stream.WaitForAsync(1);
     }
 
+    /// <summary>
+    /// NATS delivers at most once. A hub that has missed the announcement goes on with the earlier
+    /// stream, until the publisher's next heartbeat.
+    /// </summary>
+    [Fact]
+    public async Task AHubThatMissedTheAnnouncement_HearsTheNextOne()
+    {
+        var bus = new Bus();
+        await using var earlierHub = new Hub(bus);
+        await using var laterHub = new Hub(bus);
+        await using var thirdHub = new Hub(bus);
+        var (before, after) = (new Inbox(), new Inbox());
+        var first = await earlierHub.RegisterAsync(Publisher, before);
+        bus.LosesAnnouncements = true;
+        var second = await laterHub.RegisterAsync(Publisher, after).WaitAsync(Deadline);
+        Assert.True(await earlierHub.SendAsync("at-the-earlier-hub"));
+        Assert.True(await thirdHub.SendAsync("at-a-third-hub"));
+        await bus.SettleAsync();
+        bus.LosesAnnouncements = false;
+
+        await laterHub.Table.AnnounceAgainAsync(Publisher, second, default);
+
+        await earlierHub.WaitForEndedAsync(2); // also the session that both streams had a message of
+        Assert.Equal(["at-a-third-hub", "at-the-earlier-hub"], earlierHub.Ended.Order());
+        var served = after.Sessions.Count;
+        Assert.True(await earlierHub.SendAsync("new-at-the-earlier-hub"));
+        Assert.True(await thirdHub.SendAsync("new-at-a-third-hub"));
+        await after.WaitForAsync(served + 2);
+        Assert.Equal(2, before.Sessions.Count);
+
+        // A stream that is no longer in use keeps silent, whatever its publisher still sends.
+        await earlierHub.Table.AnnounceAgainAsync(Publisher, first, default);
+        await bus.SettleAsync();
+        Assert.True(await thirdHub.SendAsync("new-at-a-third-hub"));
+        await after.WaitForAsync(served + 3);
+        Assert.Empty(laterHub.Ended);
+    }
+
     /// <summary>A hub of the version before the announcement hands it to its publisher, so it has to be harmless.</summary>
     [Fact]
     public void TheAnnouncement_ClosesASessionThatNeverExisted()
     {
-        var epoch = Guid.NewGuid();
-        var message = PublisherAnnouncement.Create(epoch);
+        var stream = new PublisherOrder(DateTimeOffset.UtcNow.UtcTicks, Guid.NewGuid());
+        var message = PublisherAnnouncement.Create(stream);
 
         Assert.Equal(GatewayToNodeMessage.PayloadOneofCase.CloseSession, message.PayloadCase);
-        Assert.Equal(epoch.ToString("N"), message.CloseSession.SessionId);
+        Assert.True(PublisherAnnouncement.TryRead(message, out var read));
+        Assert.Equal(stream, read);
+        Assert.False(PublisherAnnouncement.TryRead(new() { CloseSession = new() { SessionId = SessionId.New().Value } }, out _));
     }
+
+    /// <summary>How two announcements that are sent at the same moment reach the inboxes.</summary>
+    public enum Meeting { AsItComes, OwnFirst, OwnLast, OthersLate }
 
     private sealed class Hub : IAsyncDisposable
     {
@@ -243,12 +346,17 @@ public partial class SessionRoutingTableTests
         public SessionRoutingTable Table { get; }
         public IReadOnlyCollection<string> Ended => _ended;
 
-        public Task<Guid> RegisterAsync(NodeId node, Inbox stream) =>
+        private static long _clock;
+
+        /// <summary>What the publisher's grain says when a stream says hello: every time is a later one.</summary>
+        public static DateTimeOffset Connect() => new(Interlocked.Increment(ref _clock), TimeSpan.Zero);
+
+        public Task<Guid> RegisterAsync(NodeId node, Inbox stream, DateTimeOffset? connectedAt = null) =>
             Table.RegisterStreamAsync(node, stream, default, null, sessions =>
             {
                 foreach (var session in sessions) _ended.Enqueue(session.Value);
                 return Task.CompletedTask;
-            }, () => stream.CallEnded = true);
+            }, connectedAt ?? Connect());
 
         public void Open(string session, NodeId? publisher = null) =>
             Table.OpenSession(new SessionId(session), Agent, publisher ?? Publisher, Server, Space);
@@ -277,7 +385,6 @@ public partial class SessionRoutingTableTests
     {
         private readonly ConcurrentQueue<GatewayToNodeMessage> _written = new();
         public WriteOptions? WriteOptions { get; set; }
-        public volatile bool CallEnded;
 
         /// <summary>The session of each frame.</summary>
         public IReadOnlyCollection<string> Sessions =>
@@ -303,14 +410,28 @@ public partial class SessionRoutingTableTests
     {
         private readonly Lock _gate = new();
         private readonly List<Subscription> _subscriptions = [];
-        private readonly List<(Guid Epoch, Connection Sender)> _together = [];
+        private readonly List<(PublisherOrder Stream, Connection Sender)> _together = [];
+        private readonly Queue<Action> _overdue = [];
+        private Removal? _held;
 
-        public bool LosesAnnouncements { get; init; }
+        public bool LosesAnnouncements { get; set; }
         /// <summary>Senders pass each other now and then.</summary>
         public bool Mixes { get; init; }
-        /// <summary>Two announcements come at once, and every inbox gets that of its own hub first, or last.</summary>
-        public bool? OwnFirst { get; set; }
+        /// <summary>For the first two announcements.</summary>
+        public Meeting Meeting { get; set; }
         public int Inboxes { get { lock (_gate) return _subscriptions.Count; } }
+
+        /// <summary>The next inbox that is disposed is gone, but the call does not return yet.</summary>
+        public Removal HoldNextRemoval()
+        {
+            lock (_gate) return _held = new Removal();
+        }
+
+        public sealed class Removal
+        {
+            public TaskCompletionSource Begun { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource MayEnd { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
 
         /// <summary>Until every inbox has handled everything that was sent.</summary>
         public async Task SettleAsync()
@@ -320,6 +441,7 @@ public partial class SessionRoutingTableTests
             {
                 lock (_gate)
                 {
+                    while (_overdue.TryDequeue(out var arrives)) arrives();
                     foreach (var inbox in _subscriptions) inbox.Release();
                     if (_subscriptions.All(inbox => inbox.Waiting == 0)) return;
                 }
@@ -338,19 +460,23 @@ public partial class SessionRoutingTableTests
                 return Task.FromResult(true);
             }
 
-            public Task<bool> AnnouncePublisherAsync(NodeId publisher, Guid epoch, CancellationToken ct)
+            public Task<bool> AnnouncePublisherAsync(NodeId publisher, PublisherOrder stream, CancellationToken ct)
             {
                 if (bus.LosesAnnouncements) return Task.FromResult(true);
                 lock (bus._gate)
                 {
-                    if (bus.OwnFirst is not { } ownFirst)
-                        return PublishToNodeAsync(publisher, PublisherAnnouncement.Create(epoch), ct);
-                    bus._together.Add((epoch, this));
+                    if (bus.Meeting == Meeting.AsItComes)
+                        return PublishToNodeAsync(publisher, PublisherAnnouncement.Create(stream), ct);
+                    bus._together.Add((stream, this));
                     if (bus._together.Count < 2) return Task.FromResult(true);
-                    bus.OwnFirst = null;
                     foreach (var inbox in bus._subscriptions)
-                        foreach (var sent in bus._together.OrderBy(sent => sent.Sender == inbox.Owner != ownFirst))
-                            inbox.Accept(sent.Sender, PublisherAnnouncement.Create(sent.Epoch));
+                        foreach (var sent in bus._together.OrderBy(sent => sent.Sender == inbox.Owner != (bus.Meeting != Meeting.OwnLast)))
+                        {
+                            void Arrives() => inbox.Accept(sent.Sender, PublisherAnnouncement.Create(sent.Stream));
+                            if (bus.Meeting == Meeting.OthersLate && sent.Sender != inbox.Owner) bus._overdue.Enqueue(Arrives);
+                            else Arrives();
+                        }
+                    bus.Meeting = Meeting.AsItComes;
                 }
                 return Task.FromResult(true);
             }
@@ -424,10 +550,18 @@ public partial class SessionRoutingTableTests
 
             public async ValueTask DisposeAsync()
             {
-                lock (_bus._gate) _bus._subscriptions.Remove(this);
+                Removal? held;
+                lock (_bus._gate)
+                {
+                    _bus._subscriptions.Remove(this);
+                    (held, _bus._held) = (_bus._held, null);
+                }
                 await _over.CancelAsync();
                 try { await _loop; }
                 catch (OperationCanceledException) { /* its usual end */ }
+                if (held is null) return;
+                held.Begun.SetResult();
+                await held.MayEnd.Task;
             }
         }
     }

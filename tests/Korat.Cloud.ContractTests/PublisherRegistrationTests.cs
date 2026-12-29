@@ -1,10 +1,12 @@
 using Korat.Domain;
+using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans;
+using Orleans.Runtime;
 using Orleans.Serialization;
 using Orleans.TestingHost;
 
@@ -67,6 +69,70 @@ public sealed class PublisherRegistrationTests : IAsyncLifetime
         Assert.Equal(legacyGateway, afterLegacyReconnect.CurrentGatewayId);
         Assert.Equal(NodeStatus.Online, afterLegacyReconnect.Status);
     }
+
+    [Fact]
+    public async Task ALatePublisherDisconnectLeavesTheNewerConnectionOnline()
+    {
+        var nodeId = NodeId.New();
+        var (first, second) = (ConnectionId.New(), ConnectionId.New());
+        var node = _cluster.Client.GetGrain<INodeGrain>(nodeId.Value);
+        var publisher = _cluster.Client.GetGrain<IPublisherRegistrationGrain>(nodeId.Value);
+        await ConnectAsync(publisher, first);
+        await ConnectAsync(publisher, second);
+
+        Assert.False(await publisher.DisconnectUnlessReplacedAsync(first));
+        Assert.Equal(NodeStatus.Online, (await node.GetAsync()).Status);
+        Assert.True(await publisher.IsCurrentAsync(second));
+
+        Assert.True(await publisher.DisconnectUnlessReplacedAsync(second));
+        Assert.Equal(NodeStatus.Offline, (await node.GetAsync()).Status);
+
+        // After a restart of the grain nobody knows the connection, and yet the node must not stay online.
+        await ConnectAsync(publisher, first);
+        await _cluster.Client.GetGrain<IManagementGrain>(0).ForceActivationCollection(TimeSpan.Zero);
+        Assert.False(await publisher.IsCurrentAsync(first));
+        Assert.Equal(NodeStatus.Online, (await node.GetAsync()).Status);
+        Assert.True(await publisher.DisconnectUnlessReplacedAsync(first));
+        Assert.Equal(NodeStatus.Offline, (await node.GetAsync()).Status);
+    }
+
+    [Fact]
+    public async Task ADisconnectDoesNotCreateANodeThatIsNotThere()
+    {
+        var nodeId = NodeId.New();
+
+        Assert.True(await _cluster.Client.GetGrain<IPublisherRegistrationGrain>(nodeId.Value)
+            .DisconnectUnlessReplacedAsync(ConnectionId.New()));
+
+        Assert.Null(await Repository.GetNodeAsync(nodeId));
+    }
+
+    /// <summary>The hubs tell by this time which of two connections is the newer one.</summary>
+    [Fact]
+    public async Task EveryPublisherConnectionHasALaterTime_EvenWhenTheClockGoesBack()
+    {
+        var nodeId = NodeId.New();
+        var ahead = DateTimeOffset.UtcNow.AddHours(1); // the last machine's clock
+        await Repository.UpsertNodeAsync(new Node
+        {
+            Id = nodeId, SpaceId = SpaceId.New(), DisplayName = "Publisher", CreatedAt = ahead, UpdatedAt = ahead,
+        });
+        var publisher = _cluster.Client.GetGrain<IPublisherRegistrationGrain>(nodeId.Value);
+
+        var last = ahead;
+        for (var i = 0; i < 20; i++)
+        {
+            var node = await ConnectAsync(publisher, ConnectionId.New());
+            Assert.True(node.UpdatedAt > last, $"{node.UpdatedAt:O} is not after {last:O}.");
+            Assert.True(node.LastSeenAt < ahead); // that is the real time
+            last = node.UpdatedAt;
+        }
+    }
+
+    private IMetadataRepository Repository => _cluster.Silos[0].ServiceProvider.GetRequiredService<IMetadataRepository>();
+
+    private static Task<Node> ConnectAsync(IPublisherRegistrationGrain publisher, ConnectionId connection) =>
+        publisher.ConnectPublisherAsync(connection, SpaceId.New(), "Publisher", GatewayId.New(), null, null, null, null, null);
 
     [Fact]
     public async Task LegacySessionIsVisibleToPublisherOnlyWhileActiveAndCannotClaimFrames()
