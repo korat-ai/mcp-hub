@@ -48,13 +48,24 @@ At `as_of` (UTC), each pair counts retained rows and their logical field bytes.
 | `outputs` | `output_bytes` | One per recorded local, publication, receiver or HTTP stage |
 | `transfers` | `transfer_bytes` | The transfer linked to the original start and publication reservations |
 | `http_writes` | `http_write_bytes` | The HTTP write on the original opening for that stage's reservation, including unconfirmed writes |
+| `other_http_writes` | `other_http_write_bytes` | All other retained HTTP writes on the organization's original openings, including openings with no action starts |
 
 The query follows the original request, grant and retained opening even
-after revocation or a new approval. It excludes ordinary transfers and
-writes. One action can have several stages. A write record alone proves
-neither a successful return nor receipt by an application.
+after revocation or a new approval. It excludes ordinary transfers.
+One action can have several stages. A write record alone proves neither
+a successful return nor receipt by an application.
 
-For each snapshot add the four byte columns. Subtract the earlier total
+An opening can record initialization, an ordinary reply or a refusal even
+when no new action starts. These writes have no matching HTTP action
+reservation on that opening. The last two columns count them separately.
+The records do not identify which were refusals. A flat start count can
+therefore coincide with growing storage. Check both sets of writes before
+estimating headroom.
+
+The first ten columns retain their earlier meaning and order. Readers that
+expect a fixed column count must accept two additional columns. Use the
+first four byte columns for the action history alone. Add
+`other_http_write_bytes` for the broader estimate. Subtract the earlier total
 from the later one for the same organization, database, schema and report
 version. Divide by elapsed time to estimate net growth over that interval.
 Rows can change size when a timestamp or confirmation arrives even if the

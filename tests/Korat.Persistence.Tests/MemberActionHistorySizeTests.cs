@@ -22,10 +22,24 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(new HistorySize(true), await ReadHistorySizeAsync(db, empty));
             Assert.Equal(new HistorySize(false), await ReadHistorySizeAsync(db, org));
 
-            var pending = await AddOutputStartAsync(db, execution, policy, 1, "pending");
-            var expected = new HistorySize(false, Starts: 1, StartBytes: FieldBytes(pending));
-            Assert.Equal(expected, await ReadHistorySizeAsync(db, org));
             var activation = await db.Set<MemberActivation>().SingleAsync();
+            var opening = await AddHistoryWriteOpeningAsync(db, activation, 'B');
+            Assert.False(await db.Set<MemberBackendIntent>().AnyAsync(b => b.Handle == opening.Handle));
+            Assert.False(await db.Set<MemberActionStart>().AnyAsync());
+            var ordinary = new MemberResponseWrite
+            {
+                Handle = opening.Handle, AttemptId = Guid.NewGuid(), ActivationId = opening.ActivationId,
+                ActivationVersion = opening.ActivationVersion, GrantId = opening.GrantId,
+                ConsumerId = opening.ConsumerId, Stamp = opening.Stamp, ReservedAt = Now
+            };
+            db.Add(ordinary);
+            await db.SaveChangesAsync();
+            var expected = new HistorySize(false, OtherHttpWrites: 1, OtherHttpWriteBytes: FieldBytes(ordinary));
+            Assert.Equal(expected, await ReadHistorySizeAsync(db, org));
+
+            var pending = await AddOutputStartAsync(db, execution, policy, 1, "pending");
+            expected = expected with { Starts = 1, StartBytes = FieldBytes(pending) };
+            Assert.Equal(expected, await ReadHistorySizeAsync(db, org));
             var grant = await db.Grants.SingleAsync();
             Revoke(activation, grant);
             activation.Version = Guid.NewGuid();
@@ -34,6 +48,16 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(expected, await ReadHistorySizeAsync(db, org));
             var replacement = AddActivation(db, "history-owner", organizationId: org);
             await SetInventoryLifetimeAsync(db, replacement.Activation);
+            Assert.Equal(expected, await ReadHistorySizeAsync(db, org));
+            Assert.Equal(1, await db.Database.ExecuteSqlAsync($"""
+                UPDATE "MemberResponseWrites" SET "ConfirmedAt" = {Now.AddMinutes(3)}
+                WHERE "Handle" = {ordinary.Handle} AND "AttemptId" = {ordinary.AttemptId}
+                """));
+            var confirmed = await db.Set<MemberResponseWrite>().AsNoTracking()
+                .SingleAsync(w => w.Handle == ordinary.Handle && w.AttemptId == ordinary.AttemptId);
+            Assert.NotNull(confirmed.ConfirmedAt);
+            Assert.Equal(8L, FieldBytes(confirmed) - FieldBytes(ordinary));
+            expected = expected with { OtherHttpWriteBytes = FieldBytes(confirmed) };
             Assert.Equal(expected, await ReadHistorySizeAsync(db, org));
             Assert.True(await MemberActionStart.HasPendingAsync(db, pending.ActivationId, pending.GrantId, default));
             Assert.Equal(new HistorySize(true), await ReadHistorySizeAsync(db, empty));
@@ -49,16 +73,8 @@ public sealed partial class MemberActivationStorageTests
             var org = route.Start.OrganizationId;
             AddInventoryOrganization(db, org);
             await db.SaveChangesAsync();
-            var other = HandleIntent(await db.Set<MemberActivation>().SingleAsync(), 'B');
-            await using (var opening = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable))
-            {
-                await db.Database.ExecuteSqlAsync($"""
-                    INSERT INTO "MemberResponseCoverages" ("Handle", "AttemptCount") VALUES ({other.Handle}, 0)
-                    """);
-                db.Add(other);
-                await db.SaveChangesAsync();
-                await opening.CommitAsync();
-            }
+            var other = await AddHistoryWriteOpeningAsync(db, await db.Set<MemberActivation>().SingleAsync(), 'B');
+            Assert.False(await db.Set<MemberBackendIntent>().AnyAsync(b => b.Handle == other.Handle));
 
             // The same opening also carries an ordinary transfer, with no action.
             await db.Database.ExecuteSqlAsync($"""
@@ -69,6 +85,7 @@ public sealed partial class MemberActivationStorageTests
             var pair = new HttpOutput(route, Guid.NewGuid());
             await CheckAsync(1, false);
             await ReachHttpAsync(pair);
+            await CheckAsync(3, true);
 
             // One unrelated write has the same ID. A second has the same handle and time.
             var elsewhere = pair with { Route = route with { Handle = other.Handle } };
@@ -76,7 +93,7 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(1, await db.Database.ExecuteSqlRawAsync(elsewhere.Write));
             Assert.Equal(1, await db.Database.ExecuteSqlRawAsync(ordinary.Write));
             Assert.Equal(3, await db.Set<MemberResponseWrite>().CountAsync());
-            await CheckAsync(3, true);
+            await CheckAsync(3, true, elsewhere, ordinary);
 
             // Both companies now have the same request number and all three stages.
             // Only the first company's HTTP reservation will be confirmed.
@@ -86,14 +103,27 @@ public sealed partial class MemberActivationStorageTests
             AddInventoryOrganization(db, peer.Start.OrganizationId);
             await db.SaveChangesAsync();
             await peer.PublishAsync(db);
-            await ReachHttpAsync(new HttpOutput(peer, Guid.NewGuid()));
-            var peerBefore = Assert.IsType<HistorySize>(await ReadHistorySizeAsync(db, peer.Start.OrganizationId));
-            Assert.Equal((1L, 3L, 1L, 1L), (peerBefore.Starts, peerBefore.Outputs, peerBefore.Transfers, peerBefore.HttpWrites));
-            await CheckAsync(3, true);
+            var peerPair = new HttpOutput(peer, Guid.NewGuid());
+            await ReachHttpAsync(peerPair);
+            var peerOrdinary = new HttpOutput(peer, pair.WriteId);
+            Assert.Equal(1, await db.Database.ExecuteSqlRawAsync(peerOrdinary.Write));
+            var peerStages = await db.Set<MemberActionOutput>().AsNoTracking()
+                .Where(o => o.AttemptId == peer.Start.AttemptId).ToArrayAsync();
+            var peerTransfer = await db.Set<MemberTransferAttempt>().AsNoTracking()
+                .SingleAsync(t => t.AttemptId == peer.Transfer);
+            Assert.Equal(3, peerStages.Length);
+            var peerBefore = new HistorySize(true, 1, FieldBytes(peer.Start), 3, peerStages.Sum(FieldBytes),
+                1, FieldBytes(peerTransfer), 1, await WriteBytesAsync(peerPair), 1, await WriteBytesAsync(peerOrdinary));
+            Assert.Equal(peerBefore, await ReadHistorySizeAsync(db, peer.Start.OrganizationId));
+            await CheckAsync(3, true, elsewhere, ordinary);
             await route.ProgressAsync(db, "http", "invoked");
             await route.ProgressAsync(db, "http", "returned");
             Assert.Equal(1, await db.Database.ExecuteSqlRawAsync(pair.Confirm));
-            await CheckAsync(3, true);
+            await CheckAsync(3, true, elsewhere, ordinary);
+            var beforeConfirmation = await WriteBytesAsync(elsewhere);
+            Assert.Equal(1, await db.Database.ExecuteSqlRawAsync(elsewhere.Confirm));
+            Assert.Equal(8L, await WriteBytesAsync(elsewhere) - beforeConfirmation);
+            await CheckAsync(3, true, elsewhere, ordinary);
             Assert.Equal(peerBefore, await ReadHistorySizeAsync(db, peer.Start.OrganizationId));
 
             async Task ReachHttpAsync(HttpOutput response)
@@ -109,17 +139,23 @@ public sealed partial class MemberActivationStorageTests
                 await response.ReserveAsync(db);
             }
 
-            async Task CheckAsync(int outputs, bool written)
+            async Task<long> WriteBytesAsync(HttpOutput response) => FieldBytes(await db.Set<MemberResponseWrite>()
+                .AsNoTracking().SingleAsync(w => w.Handle == response.Route.Handle && w.AttemptId == response.WriteId));
+
+            async Task CheckAsync(int outputs, bool written, params HttpOutput[] otherWrites)
             {
                 var stages = await db.Set<MemberActionOutput>().AsNoTracking()
                     .Where(o => o.AttemptId == route.Start.AttemptId).ToArrayAsync();
                 var transfer = await db.Set<MemberTransferAttempt>().AsNoTracking()
                     .SingleAsync(t => t.AttemptId == route.Transfer);
                 Assert.Equal(outputs, stages.Length);
-                var writeBytes = written ? FieldBytes(await db.Set<MemberResponseWrite>().AsNoTracking()
-                    .SingleAsync(w => w.Handle == route.Handle && w.AttemptId == pair.WriteId)) : 0;
+                var writeBytes = written ? await WriteBytesAsync(pair) : 0;
+                var otherBytes = 0L;
+                foreach (var response in otherWrites)
+                    otherBytes += await WriteBytesAsync(response);
                 Assert.Equal(new HistorySize(true, 1, FieldBytes(route.Start), outputs, stages.Sum(FieldBytes),
-                    1, FieldBytes(transfer), written ? 1 : 0, writeBytes), await ReadHistorySizeAsync(db, org));
+                    1, FieldBytes(transfer), written ? 1 : 0, writeBytes, otherWrites.LongLength, otherBytes),
+                    await ReadHistorySizeAsync(db, org));
             }
         });
 
@@ -159,6 +195,20 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(peerSize, await ReadHistorySizeAsync(db, peerPolicy.OrganizationId));
         });
 
+    private static async Task<MemberHandleIntent> AddHistoryWriteOpeningAsync(KoratDbContext db,
+        MemberActivation activation, char digit)
+    {
+        var opening = HandleIntent(activation, digit);
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "MemberResponseCoverages" ("Handle", "AttemptCount") VALUES ({opening.Handle}, 0)
+            """);
+        db.Add(opening);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+        return opening;
+    }
+
     // Count populated scalar fields in the fixtures independently of the SQL projection.
     private static long FieldBytes(object row) => row.GetType().GetProperties().Sum(p => p.GetValue(row) switch
     {
@@ -172,7 +222,7 @@ public sealed partial class MemberActivationStorageTests
 
     private sealed record HistorySize(bool Present, long Starts = 0, long StartBytes = 0,
         long Outputs = 0, long OutputBytes = 0, long Transfers = 0, long TransferBytes = 0,
-        long HttpWrites = 0, long HttpWriteBytes = 0);
+        long HttpWrites = 0, long HttpWriteBytes = 0, long OtherHttpWrites = 0, long OtherHttpWriteBytes = 0);
 
     private static async Task<HistorySize?> ReadHistorySizeAsync(KoratDbContext db, Guid org)
     {
@@ -195,13 +245,15 @@ public sealed partial class MemberActivationStorageTests
             command.Parameters.AddWithValue("org", org);
             await using var reader = await command.ExecuteReaderAsync();
             Assert.Equal(new[] { "as_of", "organization_present", "starts", "start_bytes", "outputs",
-                "output_bytes", "transfers", "transfer_bytes", "http_writes", "http_write_bytes" },
+                "output_bytes", "transfers", "transfer_bytes", "http_writes", "http_write_bytes",
+                "other_http_writes", "other_http_write_bytes" },
                 Enumerable.Range(0, reader.FieldCount).Select(reader.GetName));
             if (await reader.ReadAsync())
             {
                 Assert.True(reader.GetFieldValue<DateTimeOffset>(0) >= before);
                 result = new(reader.GetBoolean(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4),
-                    reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9));
+                    reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9),
+                    reader.GetInt64(10), reader.GetInt64(11));
                 Assert.False(await reader.ReadAsync());
             }
             Assert.False(await reader.NextResultAsync());
