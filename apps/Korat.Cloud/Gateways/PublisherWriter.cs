@@ -11,6 +11,9 @@ namespace Korat.Cloud.Gateways;
 /// whoever relays to it waits too: one stuck agent would stop its publisher's stream, and with it
 /// every other session of that publisher. After <paramref name="stallLimit"/> the write fails and
 /// <paramref name="onStalled"/> ends the stream.
+///
+/// A sender can cancel its message only until its turn comes. gRPC ends the whole call when a write
+/// is cancelled, so an app that leaves would take the peer's other sessions with it.
 /// </summary>
 internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> inner,
     Action? onStalled = null, TimeSpan? stallLimit = null)
@@ -25,7 +28,7 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
     public async Task WriteAsync(GatewayToNodeMessage message, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
-        try { await WriteOrFailAsync(message, ct); }
+        try { await WriteOrFailAsync(message); }
         finally { _gate.Release(); }
     }
 
@@ -35,19 +38,18 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
         try
         {
             if (!current()) return false;
-            // Cancelling a single member wait must not cancel the gRPC call.
-            await WriteOrFailAsync(message, default);
+            await WriteOrFailAsync(message);
             return true;
         }
         finally { _gate.Release(); }
     }
 
-    private async Task WriteOrFailAsync(GatewayToNodeMessage message, CancellationToken ct)
+    private async Task WriteOrFailAsync(GatewayToNodeMessage message)
     {
-        var write = inner.WriteAsync(message, ct);
+        var write = inner.WriteAsync(message);
         try
         {
-            await write.WaitAsync(stallLimit ?? DefaultStallLimit, CancellationToken.None);
+            await write.WaitAsync(stallLimit ?? DefaultStallLimit);
         }
         catch (TimeoutException) when (!write.IsCompleted)
         {
@@ -92,7 +94,7 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
             try
             {
                 if (!current() || !valid()) break;
-                await WriteOrFailAsync(reply(true), default);
+                await WriteOrFailAsync(reply(true));
                 return true;
             }
             finally { _gate.Release(); }
