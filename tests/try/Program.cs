@@ -38,6 +38,9 @@ switch (args)
             Native.PostMessageW(w.Handle, 0x10, 0, 0);
         }
         return 0;
+    case ["start", var flags, .. var command]:
+        Console.WriteLine($"  created: {Native.Create(string.Join(' ', command.Select(c => $"\"{c}\"")), uint.Parse(flags))}");
+        return 0;
     case ["list"]:
         foreach (var w in Native.Consoles()) Console.WriteLine($"  {w}");
         return 0;
@@ -45,6 +48,8 @@ switch (args)
     {
         var text = $"{Path.GetFileName(Environment.ProcessPath)} {what}: {Native.Describe()}";
         if (what == "free") text += $"; FreeConsole {Native.FreeConsole()} after {(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:F0} ms, then {Native.Describe()}";
+        if (what == "ask") { Korat.Cli.Util.ConsoleWindow.OpenAsUsual(); text += $"; OpenAsUsual, then {Native.Describe()}"; }
+        if (what == "leave") text += $"; Leave {Korat.Cli.Util.ConsoleWindow.Leave()} after {(DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds:F0} ms, then {Native.Describe()}";
         File.AppendAllText(file, text + Environment.NewLine);
         try { Console.WriteLine("this line goes to the console"); Console.Error.WriteLine("and this one"); Console.Out.Flush(); }
         catch (Exception ex) { File.AppendAllText(file, $"  WRITING FAILED {ex.GetType().Name}" + Environment.NewLine); }
@@ -97,6 +102,15 @@ internal static class Native
     }
 
     [DllImport("user32.dll")] public static extern bool PostMessageW(nint w, uint m, nint a, nint b);
+    /// <summary>With these flags, and without handles.</summary>
+    public static bool Create(string command, uint flags)
+    {
+        var start = new long[13]; // STARTUPINFOW, 104 bytes
+        start[0] = 104;
+        return CreateProcessW(null, new StringBuilder(command), 0, 0, false, flags, 0, null, start, new long[3]);
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcessW(string? program, StringBuilder command, nint a, nint b, bool inherit, uint flags, nint environment, string? directory, long[] start, long[] process);
     private delegate bool Each(nint window, nint more);
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] private static extern bool EnumWindows(Each each, nint more);

@@ -2,8 +2,6 @@ $ErrorActionPreference = 'Stop'
 $env:KORAT_TELEMETRY = '0'
 [Environment]::SetEnvironmentVariable('KORAT_TELEMETRY', '0', 'Machine')
 $place = 'C:\try it'
-dotnet publish apps/Korat.Cli -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -p:Version=0.0.1 -p:InformationalVersion=0.0.1 -o "$place\korat" | Select-Object -Last 1
-Rename-Item "$place\korat\Korat.Cli.exe" korat.exe
 dotnet publish tests/try -c Release -o "$place\plain" | Select-Object -Last 1
 Remove-Item tests/try/obj, tests/try/bin -Recurse -Force
 dotnet publish tests/try -c Release -p:Detached=true -o "$place\detached" | Select-Object -Last 1
@@ -48,60 +46,32 @@ Write-Host "session $((Get-Process -Id $PID).SessionId), explorer: $((Get-Proces
 Get-ItemProperty 'HKCU:\Console\%%Startup' -ErrorAction SilentlyContinue | Select-Object Delegation* | Out-String | Write-Host
 & $watch list
 
-Section 'korat of main, started by the Task Scheduler (service install)'
-Watching 8 { & $korat service install | Out-Host }
-& $watch list
-Picture 'task'
-Section 'the same, status'
-& $korat service status | Out-Host
-Section 'its window is closed'
-Write-Host "runtime $((Get-Process korat).Id), its own processes: $((Get-CimInstance Win32_Process -Filter "Name='korat.exe'").CommandLine)"
-& $watch close 'korat.exe'
-Start-Sleep 5
-Write-Host "runtimes left: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
-Watching 62 { }
-Write-Host "runtimes after a minute: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
-& $korat service uninstall | Out-Host
-EndAll
-
-Section 'korat of main, as from the registry at sign-in (the shell starts it)'
-Watching 6 { Start-Process $korat -ArgumentList 'service run' }
-& $watch list
-EndAll
-Section 'korat of main, as the installation starts the fallback (hidden)'
-Watching 6 { Start-Process $korat -ArgumentList 'service run' -WindowStyle Hidden }
-& $watch list
-EndAll
-Section 'korat of main, by hand in a terminal'
-Watching 6 { Start-Process cmd.exe -ArgumentList "/d /k `"`"$korat`" service run`"" }
-& $watch list
-EndAll
-Get-Process cmd -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
-
 $log = "$env:USERPROFILE\self.txt"
 foreach ($kind in 'plain', 'detached') {
-  foreach ($what in 'keep', 'free') {
+  foreach ($what in 'ask', 'leave') {
     Section "$kind $what, started by the Task Scheduler"
-    Watching 6 { Task "$place\$kind\try.exe" "self $what `"$log`"" }
+    Watching 5 { Task "$place\$kind\try.exe" "self $what `"$log`"" }
     Say; EndAll
     Section "$kind $what, started by the shell"
     Watching 5 { Start-Process "$place\$kind\try.exe" -ArgumentList "self $what `"$log`"" }
     Say; EndAll
+    Section "$kind $what, started by the shell, hidden"
+    Watching 5 { Start-Process "$place\$kind\try.exe" -ArgumentList "self $what `"$log`"" -WindowStyle Hidden }
+    Say; EndAll
+    foreach ($flags in @(0x8, 'DETACHED_PROCESS'), @(0x08000000, 'CREATE_NO_WINDOW'), @(0x10, 'CREATE_NEW_CONSOLE')) {
+      Section "$kind $what, created with $($flags[1])"
+      Watching 5 { & $watch start $flags[0] "$place\$kind\try.exe" self $what $log }
+      Say; EndAll
+    }
+    Section "$kind $what, in a terminal"
+    Watching 5 { Start-Process cmd.exe -ArgumentList "/d /k `"`"$place\$kind\try.exe`" self $what `"$log`"`"" }
+    Say; EndAll
+    Get-Process cmd -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
+    Section "$kind $what, output redirected, without a window"
+    $i = New-Object Diagnostics.ProcessStartInfo "$place\$kind\try.exe", "self $what `"$log`""
+    $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true; $i.CreateNoWindow = $true; $i.UseShellExecute = $false
+    $p = [Diagnostics.Process]::Start($i); Start-Sleep 2; Write-Host "  read: $($p.StandardOutput.ReadLine())"
+    Say; EndAll
   }
-  Section "$kind keep, in a terminal"
-  Watching 5 { Start-Process cmd.exe -ArgumentList "/d /k `"`"$place\$kind\try.exe`" self keep `"$log`"`"" }
-  Say; EndAll
-  Get-Process cmd -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
-  Section "$kind keep, output redirected, without a window"
-  $i = New-Object Diagnostics.ProcessStartInfo "$place\$kind\try.exe", "self keep `"$log`""
-  $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true; $i.CreateNoWindow = $true; $i.UseShellExecute = $false
-  $p = [Diagnostics.Process]::Start($i); Start-Sleep 3; Write-Host "  read: $($p.StandardOutput.ReadLine())"
-  Say; EndAll
 }
-Section 'plain keep behind conhost --headless, started by the Task Scheduler'
-Watching 6 { Task "$env:SystemRoot\System32\conhost.exe" "--headless `"$place\plain\try.exe`" self keep `"$log`"" }
-& $watch list
-Say
-Write-Host "  ended by the Task Scheduler:"; Stop-ScheduledTask TryWindow; Start-Sleep 2; Write-Host "  left: $((Get-Process try -ErrorAction SilentlyContinue | Measure-Object).Count)"
-EndAll
 Unregister-ScheduledTask TryWindow -Confirm:$false
