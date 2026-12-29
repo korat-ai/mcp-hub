@@ -28,6 +28,38 @@ def trx(method, *, outcome="Passed", total=1, extra_result=False):
     </TestRun>"""
 
 
+def writer_exit_fixture(pair):
+    for name, expected in {
+        "invoked.off": b"progress-not-recorded",
+        "invoked.on": b"progress-not-recorded",
+        "returned.off": b"returned-pending",
+        "returned.on": b"returned-pending",
+        "confirmed.off": b"returned-confirmed",
+        "confirmed.on": b"returned-confirmed",
+    }.items():
+        (pair / f"writer-exit.{name}").write_bytes(expected)
+
+
+def start_exit_fixture(pair):
+    for name, expected in {
+        "reserved": b"pending-before-invocation",
+        "invoked": b"pending-after-invocation",
+        "committed": b"started-without-ack",
+        "reconfirmed": b"started-one-call",
+    }.items():
+        (pair / f"start-exit.{name}").write_bytes(expected)
+
+
+def recovery_exit_fixture(pair):
+    for name, expected in {
+        "pending": b"confirmation-required",
+        "skipped": b"completed-once",
+        "held-pending": b"expired-confirmation-required",
+        "held-skipped": b"expired-completed-once",
+    }.items():
+        (pair / f"recovery-exit.{name}").write_bytes(expected)
+
+
 def discovery_fixture(rounds):
     result = {"rounds": rounds}
     for mode in ("off", "on"):
@@ -110,6 +142,116 @@ class EmployeeProcessTests(unittest.TestCase):
                             runner.verify_capacity(pair)
                     item.write_bytes(expected)
 
+    def test_writer_exit_requires_a_distinct_exact_receipt_for_each_stage_and_mode(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            receipts = {item: item.read_bytes() for item in pair.iterdir()}
+            runner.verify_writer_exit(pair)
+            for item, expected in receipts.items():
+                with self.subTest(receipt=item.name):
+                    state = item.name.removeprefix("writer-exit.").replace(".", r"\.")
+                    item.unlink()
+                    ready = pair / f"{item.name}.ready"
+                    ready.write_bytes(expected)
+                    with self.assertRaisesRegex(RuntimeError, f"^Missing writer exit confirmation for {state}$"):
+                        runner.verify_writer_exit(pair)
+                    ready.unlink()
+                    item.mkdir()
+                    with self.assertRaisesRegex(RuntimeError, f"^Missing writer exit confirmation for {state}$"):
+                        runner.verify_writer_exit(pair)
+                    item.rmdir()
+                    other_states = sorted(set(receipts.values()) - {expected})
+                    for invalid in (b"", expected + b"\n", b"error", b"\xff", *other_states):
+                        item.write_bytes(invalid)
+                        with self.assertRaisesRegex(RuntimeError, f"^Unexpected writer exit confirmation for {state}$"):
+                            runner.verify_writer_exit(pair)
+                    item.write_bytes(expected)
+            runner.verify_writer_exit(pair)
+
+    def test_start_exit_requires_a_distinct_exact_receipt_for_every_stage(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            start_exit_fixture(pair)
+            receipts = {item: item.read_bytes() for item in pair.iterdir()}
+            runner.verify_start_exit(pair)
+            for item, expected in receipts.items():
+                with self.subTest(receipt=item.name):
+                    state = item.name.removeprefix("start-exit.")
+                    missing = f"^Missing start exit confirmation for {state}$"
+                    unexpected = f"^Unexpected start exit confirmation for {state}$"
+                    item.unlink()
+                    ready = pair / f"{item.name}.ready"
+                    ready.write_bytes(expected)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    # A link to a correct value still cannot substitute for the receipt.
+                    item.symlink_to(ready)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    item.unlink()
+                    os.link(ready, item)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    item.unlink()
+                    ready.unlink()
+                    item.mkdir()
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    item.rmdir()
+                    os.mkfifo(item)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_start_exit(pair)
+                    item.unlink()
+                    other_states = sorted(set(receipts.values()) - {expected})
+                    for invalid in (b"", expected + b"\n", b"error", b"\xff", *other_states):
+                        item.write_bytes(invalid)
+                        with self.assertRaisesRegex(RuntimeError, unexpected):
+                            runner.verify_start_exit(pair)
+                    item.write_bytes(expected)
+            runner.verify_start_exit(pair)
+
+    def test_recovery_exit_requires_all_four_exact_receipts_from_restarted_processes(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            recovery_exit_fixture(pair)
+            receipts = {item: item.read_bytes() for item in pair.iterdir()}
+            runner.verify_recovery_exit(pair)
+            for item, expected in receipts.items():
+                with self.subTest(receipt=item.name):
+                    state = item.name.removeprefix("recovery-exit.")
+                    missing = f"^Missing recovery exit confirmation for {state}$"
+                    unexpected = f"^Unexpected recovery exit confirmation for {state}$"
+                    item.unlink()
+                    ready = pair / f"{item.name}.ready"
+                    ready.write_bytes(expected)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.symlink_to(ready)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.unlink()
+                    os.link(ready, item)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.unlink()
+                    ready.unlink()
+                    item.mkdir()
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.rmdir()
+                    os.mkfifo(item)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.unlink()
+                    other_states = sorted(set(receipts.values()) - {expected})
+                    for invalid in (b"", expected + b"\n", b"error", b"\xff", *other_states):
+                        item.write_bytes(invalid)
+                        with self.assertRaisesRegex(RuntimeError, unexpected):
+                            runner.verify_recovery_exit(pair)
+                    item.write_bytes(expected)
+            runner.verify_recovery_exit(pair)
+
     def test_report_requires_exactly_one_passing_expected_method(self):
         method = runner.METHODS[0]
         with TemporaryDirectory() as directory:
@@ -181,13 +323,15 @@ class EmployeeProcessTests(unittest.TestCase):
                     patch.object(runner, "verify_report") as verify, patch.object(runner, "stop") as stop:
                 runner.run_tests(Path(directory), {"PATH": "/bin"}, ["--artifacts-path", "/artifacts"])
             self.assertEqual(start.call_count, 2)
-            for call, method in zip(start.call_args_list, runner.METHODS):
+            methods = ("EmployeeProcessRecorder", "EmployeeProcessOperator")
+            self.assertEqual(runner.METHODS, methods)
+            for call, method in zip(start.call_args_list, methods):
                 command, env = call.args
                 self.assertEqual(command[:4], ["dotnet", "test", runner.PROJECT, "--no-build"])
                 self.assertIn(f"FullyQualifiedName={runner.PILOT_WEB_CLASS}.{method}", command)
                 self.assertIn("/artifacts", command)
                 self.assertEqual(env, {"PATH": "/bin"})
-            self.assertEqual([call.args[1] for call in verify.call_args_list], list(runner.METHODS))
+            self.assertEqual([call.args[1] for call in verify.call_args_list], list(methods))
             stop.assert_called_once_with([])
 
     def test_optional_measurement_uses_single_exact_method(self):
@@ -322,9 +466,14 @@ class EmployeeProcessTests(unittest.TestCase):
                 expected = discovery_fixture(rounds)
                 receipt = pair / "discovery.json"
                 receipt.write_text(json.dumps(expected))
+                if not measure_discovery:
+                    writer_exit_fixture(pair)
+                    start_exit_fixture(pair)
+                    recovery_exit_fixture(pair)
                 build = Mock()
                 build.wait.return_value = 0
                 output = io.StringIO()
+                errors = io.StringIO()
                 with patch.object(runner, "validate_postgres"), patch.object(runner.os, "geteuid", return_value=pair.stat().st_uid or 1000), \
                         patch.object(runner, "start", return_value=build), \
                         patch.object(runner, "auth_postgres", return_value=nullcontext("database")), \
@@ -332,16 +481,92 @@ class EmployeeProcessTests(unittest.TestCase):
                         patch.object(runner, "run_tests") as run, \
                         patch.object(runner, "verify_budget") as budget, \
                         patch.object(runner, "verify_capacity") as capacity, \
+                        patch.object(runner, "verify_writer_exit", wraps=runner.verify_writer_exit) as writer_exit, \
+                        patch.object(runner, "verify_start_exit", wraps=runner.verify_start_exit) as start_exit, \
+                        patch.object(runner, "verify_recovery_exit", wraps=runner.verify_recovery_exit) as recovery_exit, \
                         patch.object(runner, "verify_reservation_order") as reserved, \
                         patch.object(runner, "verify_discovery", return_value=expected) as discovery, \
-                        redirect_stdout(output), redirect_stderr(io.StringIO()):
+                        redirect_stdout(output), redirect_stderr(errors):
                     runner.rehearse(Path("/bin"), measure_discovery=measure_discovery)
                 self.assertEqual(run.call_args.kwargs, {"measure_discovery": measure_discovery})
                 self.assertEqual(budget.call_count, int(not measure_discovery))
                 self.assertEqual(capacity.call_count, int(not measure_discovery))
+                if measure_discovery:
+                    writer_exit.assert_not_called()
+                    start_exit.assert_not_called()
+                    recovery_exit.assert_not_called()
+                    self.assertNotIn("Verified three action worker exits", errors.getvalue())
+                    self.assertNotIn("Verified HTTP writer exit", errors.getvalue())
+                    self.assertNotIn("Verified recovery in a new process", errors.getvalue())
+                else:
+                    writer_exit.assert_called_once_with(pair)
+                    start_exit.assert_called_once_with(pair)
+                    recovery_exit.assert_called_once_with(pair)
+                    self.assertIn("Verified three action worker exits and one lost acknowledgement without a repeated call\n", errors.getvalue())
+                    self.assertIn("Verified HTTP writer exit at three checkpoints with telemetry off and on\n", errors.getvalue())
+                    self.assertIn("Verified recovery in a new process for pending and skipped actions with released and expired claims\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
                 self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
+
+    def assert_rehearsal_rejects_receipt(self, pair, message):
+        build = Mock()
+        build.wait.return_value = 0
+        output = io.StringIO()
+        errors = io.StringIO()
+        with patch.object(runner, "validate_postgres"), patch.object(runner.os, "geteuid", return_value=1000), \
+                patch.object(runner, "start", return_value=build), \
+                patch.object(runner, "auth_postgres", return_value=nullcontext("database")), \
+                patch.object(runner, "private_pair", return_value=pair), \
+                patch.object(runner, "run_tests") as run, \
+                patch.object(runner, "verify_budget"), patch.object(runner, "verify_capacity"), \
+                patch.object(runner, "verify_reservation_order") as reserved, \
+                patch.object(runner, "verify_discovery") as discovery, \
+                redirect_stdout(output), redirect_stderr(errors):
+            with self.assertRaisesRegex(RuntimeError, message):
+                runner.rehearse(Path("/bin"))
+        run.assert_called_once()
+        reserved.assert_not_called()
+        discovery.assert_not_called()
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(errors.getvalue(), "")
+
+    def test_rehearsal_with_missing_writer_exit_receipt_emits_no_success(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            start_exit_fixture(pair)
+            (pair / "writer-exit.confirmed.on").unlink()
+            self.assert_rehearsal_rejects_receipt(pair, r"^Missing writer exit confirmation for confirmed\.on$")
+
+    def test_rehearsal_with_invalid_start_exit_receipt_emits_no_success(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            start_exit_fixture(pair)
+            receipt = pair / "start-exit.committed"
+            receipt.unlink()
+            self.assert_rehearsal_rejects_receipt(pair, "^Missing start exit confirmation for committed$")
+            receipt.write_bytes(b"started-one-call")
+            self.assert_rehearsal_rejects_receipt(pair, "^Unexpected start exit confirmation for committed$")
+
+    def test_rehearsal_without_all_four_valid_recovery_exit_receipts_emits_no_success(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            start_exit_fixture(pair)
+            recovery_exit_fixture(pair)
+            receipts = {item: item.read_bytes() for item in pair.glob("recovery-exit.*")}
+            for item, expected in receipts.items():
+                with self.subTest(receipt=item.name):
+                    state = item.name.removeprefix("recovery-exit.")
+                    item.unlink()
+                    self.assert_rehearsal_rejects_receipt(pair, f"^Missing recovery exit confirmation for {state}$")
+                    other_states = sorted(set(receipts.values()) - {expected})
+                    for other_state in other_states:
+                        item.write_bytes(other_state)
+                        self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected recovery exit confirmation for {state}$")
+                    item.write_bytes(expected)
 
     def test_failure_cleans_both_processes_without_waiting(self):
         failed = Mock()
@@ -357,15 +582,69 @@ class EmployeeProcessTests(unittest.TestCase):
                 stop.assert_called_once_with([failed, waiting])
                 clock.sleep.assert_not_called()
 
+    def test_failed_process_names_the_checkpoint_without_forwarding_output(self):
+        failed = Mock()
+        failed.poll.return_value = 1
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            detail = "writer-exit.returned.on assertion WriterExitChild.cs:68"
+            (root / "failure.EmployeeProcessRecorder").write_text(detail)
+            (root / "checking.EmployeeProcessRecorder").write_text("writer-exit.returned.on incomplete unknown")
+            (root / "failure.EmployeeProcessOperator").write_text("private data")
+            with patch.object(runner, "start", side_effect=[failed, Mock()]), patch.object(runner, "stop"), \
+                    patch.object(runner, "time") as clock:
+                clock.monotonic.side_effect = [0, 480]
+                with self.assertRaises(RuntimeError) as error:
+                    runner.run_tests(root, {"LOCAL_PAIR_DIR": directory}, [])
+            self.assertEqual(str(error.exception), f"EmployeeProcessRecorder: employee process test failed ({detail})")
+
+    def test_child_failure_requires_bounded_checkpoint_and_location(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {"LOCAL_PAIR_DIR": directory}
+            method = "EmployeeProcessOperator"
+            path = root / f"failure.{method}"
+            for detail in (b"start-exit.invoked timeout StartExitChild.cs:9",
+                           b"recovery-exit.pending cancelled unknown",
+                           b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
+                path.write_bytes(detail)
+                self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
+            for invalid in (detail + b"\nprivate", b"private " + detail, detail + b"\xff",
+                            detail.replace(b"112", b"1" * 100), detail.replace(b"exception", b"private"),
+                            detail.replace(b"held-skipped", b"private"), detail.replace(b"Recovery", b"/tmp/Recovery")):
+                path.write_bytes(invalid)
+                self.assertEqual(runner.child_failure(env, method), "")
+            path.write_bytes(detail)
+            target = path.rename(root / "other")
+            path.symlink_to(target)
+            self.assertEqual(runner.child_failure(env, method), "")
+
+    def test_full_run_allows_slow_roles_but_still_stops_a_stalled_role(self):
+        done, waiting = Mock(), Mock()
+        done.poll.return_value = 0
+        waiting.poll.return_value = None
+        with TemporaryDirectory() as directory:
+            detail = "recovery-resume.held-pending incomplete unknown"
+            (Path(directory) / "checking.EmployeeProcessOperator").write_text(detail)
+            with patch.object(runner, "start", side_effect=[done, waiting]), patch.object(runner, "verify_report"), \
+                    patch.object(runner, "stop") as stop, patch.object(runner, "time") as clock:
+                clock.monotonic.side_effect = [0, 301, 480]
+                with self.assertRaises(TimeoutError) as error:
+                    runner.run_tests(Path(directory), {"LOCAL_PAIR_DIR": directory}, [])
+                self.assertTrue(str(error.exception).endswith(f"480s waiting for EmployeeProcessOperator ({detail})"))
+                stop.assert_called_once_with([waiting])
+                self.assertEqual(waiting.poll.call_count, 2)
+
     def test_timeout_and_launch_exception_clean_started_processes(self):
         process = Mock()
+        process.poll.return_value = None
         with TemporaryDirectory() as directory:
-            with patch.object(runner, "start", side_effect=[process, process]), \
+            with patch.object(runner, "start", return_value=process), \
                     patch.object(runner, "stop") as stop, patch.object(runner, "time") as clock:
                 clock.monotonic.side_effect = [0, 300]
                 with self.assertRaises(TimeoutError):
-                    runner.run_tests(Path(directory), {}, [])
-                stop.assert_called_once_with([process, process])
+                    runner.run_tests(Path(directory), {}, [], measure_discovery=True)
+                stop.assert_called_once_with([process])
         with TemporaryDirectory() as directory:
             with patch.object(runner, "start", side_effect=[process, OSError]), \
                     patch.object(runner, "stop") as stop:

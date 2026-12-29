@@ -169,6 +169,7 @@ PRODUCT_CASES = {
               "RegisteredActionHttpRemainsClosedWithoutDeliveryOptIn",
               "RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding",
               "RegisteredActionHttpCancellationAtDispatchNeverBecomesAServerError",
+              "RegisteredActionHttpPeerAppKeepsItsOwnResponseAfterTargetedRevocation",
           ) for telemetry in (False, True)),
         *(("RegisteredActionHttpReplacementGrantCannotInheritAReadyResponse",
            f"telemetry: {telemetry}, originalFirst: {first}")
@@ -281,6 +282,7 @@ PRODUCT_CASES = {
         "ActionTransferEarlyReceiptWaitsForPublicationInvocation",
         "ActionTransferWithdrawInsideCallbackDrainsOnlyOriginalRegistration",
         "ActionTransferASecondCompanyCanReturnWhileFirstReceiverWaits",
+        "ActionTransferOverflowKeepsMissingReplyPendingAfterDrain",
         *((method, f'stage: "{stage}"')
           for method in (
               "ActionTransferLostReturnLeavesOnlyTheOriginalObligation",
@@ -316,6 +318,7 @@ PRODUCT_CASES = {
         "QueuedActionLostHttpReplyCannotReplayTheAttemptOrReuseItsBackendId",
         "QueuedActionWorkerStopDrainsTheQueueWithoutStartingItOnReconnect",
         "QueuedActionAnotherEmployeeAppAndOrganizationProgressWhileAnnaWaits",
+        "QueuedActionOrganizationBurstPreservesEachAttemptAndIndependentReplies",
         "QueuedActionAReplacementGrantCannotInheritTheWithdrawnQueue",
         "MemberActionPolicyDecisionCommitsOnceAndRejectsStaleChoices",
         "MemberActionPolicyConcurrentEditorsHaveOneWinner",
@@ -705,6 +708,10 @@ PRODUCT_CASES = {
         "MemberCombinedLatestMigrationTargetMatchesSnapshot",
         "MemberCombinedUpgradePreservesActionHistoryAndSupportsBothFlags",
         "MemberCombinedUpgradePreservesExistingOwnerFlagsWhenAddingEarlierEmployeeMigrations",
+        "MemberCombinedRefusedRollbackKeepsOwnerDecisionsAndOriginalActionIdentities",
+        *(("MemberCombinedRollbackOrdersEachOwnerFlagBeforeDroppingColumns", f"server: {server}, session: {session}")
+          for server, session in ((True, False), (False, True), (False, False))),
+        "MemberCombinedRollbackRefusesAnOutdatedViewOfOwnerSettings",
         "MemberActionHttpOutputUpgradePreservesOrdinaryWritesAndLocalHistory",
         "MemberActionHttpOutputBindsOneWriteAndRollsBackMismatchesAndCoverage",
         "MemberActionHttpOutputRequiresReceiverInvocationAndNeverConfirmsSkipOrUncertainty",
@@ -741,6 +748,9 @@ PRODUCT_CASES = {
         "MemberActionInventoryScopesOriginalGrantAndDistinguishesEmptyFromUnknown",
         "MemberActionInventoryBindsConfirmationToOriginalOpening",
         "MemberActionInventoryKeepsUnconfirmedSkipSeparateFromUncertainOutput",
+        "MemberActionHistorySizeTracksOneOrganizationAcrossRevocation",
+        "MemberActionHistorySizeCountsOnlyLinkedTransfersAndHttpWrites",
+        "MemberActionHistorySizeMeasuresIndependentRequestGrowth",
         "MemberToolInventoryCountsSlotsAndEndedActivations",
         "MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown",
         "MemberToolInventoryTracksIndependentSlotAgesAcrossReadsAndScopes",

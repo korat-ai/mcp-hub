@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -23,6 +24,10 @@ ROOT = Path(__file__).resolve().parents[2]
 METHODS = ("EmployeeProcessRecorder", "EmployeeProcessOperator")
 MEASUREMENT_METHOD = "EmployeeDiscoveryMeasurement"
 PROJECT = f"tests/{AUTH_PROJECT}/{AUTH_PROJECT}.csproj"
+# The two roles run in parallel. They include sequential process starts and
+# two real lease expirations. Allow headroom beyond the observed 5m22 CI step.
+REHEARSAL_SECONDS = 480
+MEASUREMENT_SECONDS = 300
 
 
 def validate_postgres(bin_directory: Path) -> None:
@@ -109,11 +114,38 @@ def verify_report(report: Path, method: str) -> None:
         raise RuntimeError("Employee process result was missing or unsuccessful") from None
 
 
+def child_failure(env: dict[str, str], method: str) -> str:
+    # Only surface a bounded, structured checkpoint. Raw test output, TRX
+    # messages and assertion values can all contain application data.
+    if method not in METHODS or not env.get("LOCAL_PAIR_DIR"):
+        return ""
+    path = Path(env["LOCAL_PAIR_DIR"]) / f"failure.{method}"
+    try:
+        if not path.exists():
+            path = path.with_name(f"checking.{method}")
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > 120:
+            return ""
+        with path.open("rb") as stream:
+            line = stream.read(121)
+    except OSError:
+        return ""
+    if not re.fullmatch(
+        rb"(?:writer-exit\.(?:invoked|returned|confirmed)\.(?:on|off)|start-exit\.(?:reserved|invoked|committed)"
+        rb"|recovery-(?:exit|resume)\.(?:held-)?(?:pending|skipped)) "
+        rb"(?:assertion|timeout|cancelled|exception|incomplete) "
+        rb"(?:unknown|(?:Writer|Start|Recovery)ExitChild\.cs:[0-9]{1,6})", line,
+    ):
+        return ""
+    return f" ({line.decode('ascii')})"
+
+
 def run_tests(folder: Path, env: dict[str, str], properties: list[str], *,
               measure_discovery: bool = False) -> None:
     processes = []
     pending = {}
-    deadline = time.monotonic() + 300
+    seconds = MEASUREMENT_SECONDS if measure_discovery else REHEARSAL_SECONDS
+    deadline = time.monotonic() + seconds
     try:
         for method in (MEASUREMENT_METHOD,) if measure_discovery else METHODS:
             target = folder / method
@@ -126,14 +158,12 @@ def run_tests(folder: Path, env: dict[str, str], properties: list[str], *,
             processes.append(process)
             pending[method] = process
         while pending:
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Employee process rehearsal exceeded five minutes")
             for method, process in list(pending.items()):
                 status = process.poll()
                 if status is None:
                     continue
                 if status != 0:
-                    raise RuntimeError(f"{method}: employee process test failed")
+                    raise RuntimeError(f"{method}: employee process test failed{child_failure(env, method)}")
                 try:
                     verify_report(folder / method / "pair.trx", method)
                 except RuntimeError:
@@ -141,6 +171,9 @@ def run_tests(folder: Path, env: dict[str, str], properties: list[str], *,
                 processes.remove(process)
                 del pending[method]
             if pending:
+                if time.monotonic() >= deadline:
+                    waiting = ", ".join(method + child_failure(env, method) for method in pending)
+                    raise TimeoutError(f"Employee process rehearsal exceeded {seconds}s waiting for {waiting}")
                 time.sleep(0.1)
     finally:
         stop(processes)
@@ -187,6 +220,52 @@ def verify_capacity(pair: Path) -> None:
         raise RuntimeError(f"Missing observation confirmation for {name}") from None
 
 
+def verify_exit_receipts(pair: Path, prefix: str, receipts: dict[str, bytes]) -> None:
+    description = prefix.replace("-", " ")
+    for name, expected in receipts.items():
+        try:
+            path = pair / f"{prefix}.{name}"
+            metadata = path.lstat()
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise OSError("Expected a separate receipt")
+            with path.open("rb") as receipt:
+                outcome = receipt.read(len(expected) + 1)
+        except OSError:
+            raise RuntimeError(f"Missing {description} confirmation for {name}") from None
+        if outcome != expected:
+            raise RuntimeError(f"Unexpected {description} confirmation for {name}")
+
+
+def verify_writer_exit(pair: Path) -> None:
+    stages = {
+        "invoked": b"progress-not-recorded",
+        "returned": b"returned-pending",
+        "confirmed": b"returned-confirmed",
+    }
+    verify_exit_receipts(pair, "writer-exit", {
+        f"{stage}.{mode}": expected
+        for stage, expected in stages.items() for mode in ("off", "on")
+    })
+
+
+def verify_start_exit(pair: Path) -> None:
+    verify_exit_receipts(pair, "start-exit", {
+        "reserved": b"pending-before-invocation",
+        "invoked": b"pending-after-invocation",
+        "committed": b"started-without-ack",
+        "reconfirmed": b"started-one-call",
+    })
+
+
+def verify_recovery_exit(pair: Path) -> None:
+    verify_exit_receipts(pair, "recovery-exit", {
+        "pending": b"confirmation-required",
+        "skipped": b"completed-once",
+        "held-pending": b"expired-confirmation-required",
+        "held-skipped": b"expired-completed-once",
+    })
+
+
 def verify_reservation_order(pair: Path) -> None:
     try:
         if (pair / "reservation-order").read_bytes() != b"both-confirmed":
@@ -222,6 +301,9 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
             if not measure_discovery:
                 verify_budget(pair)
                 verify_capacity(pair)
+                verify_writer_exit(pair)
+                verify_start_exit(pair)
+                verify_recovery_exit(pair)
             verify_reservation_order(pair)
             discovery = verify_discovery(pair, rounds=64 if measure_discovery else 3)
     print("Verified both organizations during overlapping reservations", file=sys.stderr)
@@ -229,6 +311,9 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
         print("Verified both employee maintenance processes", file=sys.stderr)
         print("Verified both organization budget orders and both shared table controls", file=sys.stderr)
         print("Verified both observation workers, four capacity orders and stopped worker recovery", file=sys.stderr)
+        print("Verified HTTP writer exit at three checkpoints with telemetry off and on", file=sys.stderr)
+        print("Verified three action worker exits and one lost acknowledgement without a repeated call", file=sys.stderr)
+        print("Verified recovery in a new process for pending and skipped actions with released and expired claims", file=sys.stderr)
     print(json.dumps(discovery, sort_keys=True, separators=(",", ":")))
 
 
