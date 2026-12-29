@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../Korat.Persistence.Tests/MemberActionHistorySizeReader.cs" Link="MemberActionHistorySizeReader.cs" />
+    <EmbeddedResource Include="../../operations/employee/action-history-size.sql" LogicalName="Employee.action-history-size.sql" />
     <Compile Include="../release/EmployeeProcesses/*.cs"
              Condition="'$(EmployeeProcessRehearsal)' == 'true'" />
     <EmbeddedResource Include="../../operations/employee/observation-inventory.sql"
