@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Text;
@@ -188,7 +189,7 @@ public sealed class ConnectorTests
     public async Task A_request_ends_the_pause(bool late)
     {
         await using var run = new Run(patience: late ? TimeSpan.FromMilliseconds(500) : null,
-            earlierFailures: 5, shortestPause: TimeSpan.FromMilliseconds(100));
+            earlierFailures: 5, pauseWhenAsked: TimeSpan.FromMilliseconds(100));
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         run.Refuse(new ConnectorException("the owner has to allow it"));
@@ -214,39 +215,117 @@ public sealed class ConnectorTests
         Assert.Contains("\"id\":2", await second.HearAsync());
     }
 
-    [Fact]
-    public async Task A_request_does_not_get_the_outcome_of_an_attempt_that_began_before_it()
+    /// <summary>The time of a request begins when it comes, also when the attempt has been going on for longer.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // then the next attempt is for it
+    public async Task A_request_that_comes_during_a_long_attempt_has_its_own_time(bool attemptSucceeds)
     {
-        await using var run = new Run(patience: TimeSpan.FromSeconds(2), earlierFailures: 5,
-            shortestPause: TimeSpan.FromMilliseconds(100));
+        var patience = TimeSpan.FromSeconds(3);
+        await using var run = new Run(patience, pauseWhenAsked: TimeSpan.FromSeconds(1));
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
-        run.Refuse(new ConnectorException("the owner has to allow it"));
-        first.End("offline");
-        await run.LoggedAsync("offline");
-        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        if (!attemptSucceeds) run.Refuse(new ConnectorException("the owner has to allow it"));
         var hub = new TaskCompletionSource();
         run.Hold(hub.Task);
-        var attempts = run.Attempts;
-        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
-        await run.AttemptedAsync(attempts + 1);
+        first.End("offline");
+        await run.AttemptedAsync(2);
+        await Task.Delay(patience + TimeSpan.FromMilliseconds(200));
 
-        await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
-        await Task.Delay(TimeSpan.FromMilliseconds(300)); // until the connector has it
+        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+        await Task.Delay(TimeSpan.FromMilliseconds(200)); // until the connector has it
         hub.SetResult();
-        Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
-        run.Refuse(null);
+        if (!attemptSucceeds)
+        {
+            await run.LoggedAsync("the owner has to allow it");
+            run.Refuse(null);
+        }
 
         var second = await run.NextServerAsync();
         await run.ResumeAsync(second);
-        Assert.Contains("\"id\":2", await second.HearAsync());
+        Assert.Contains("\"id\":1", await second.HearAsync());
+        second.Say("""{"jsonrpc":"2.0","id":1,"result":{}}""");
+        Assert.Contains("\"id\":1,\"result\"", await run.HearAsync()); // and no error before
+    }
+
+    /// <summary>
+    /// While the app does not read the error of the first request, the time of the second one ends, and
+    /// then the hub is back.
+    /// </summary>
+    [Fact]
+    public async Task A_request_whose_time_is_up_is_never_sent_even_if_the_app_is_slow_to_read()
+    {
+        await using var run = new Run(patience: TimeSpan.FromSeconds(2), appReadsAtOnce: false);
+        var first = await run.NextServerAsync();
+        await run.StartMcpAsync(first);
+        var hub = new TaskCompletionSource();
+        run.Hold(hub.Task);
+        first.End("offline");
+        await run.LoggedAsync("offline"); // from now on, nothing is sent to the first server
+        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+        await Task.Delay(TimeSpan.FromMilliseconds(800));
+        await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
+        await Task.Delay(TimeSpan.FromMilliseconds(1600)); // now the first error waits for the app
+        await run.SayAsync("""{"jsonrpc":"2.0","id":3,"method":"ping"}""");
+        await Task.Delay(TimeSpan.FromMilliseconds(800)); // the time of the second one is up
+        hub.SetResult();
+        var second = await run.NextServerAsync();
+        await run.ResumeAsync(second);
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
+
+        Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
+        // The third one was in time. It does not wait until the app has read the second error.
+        Assert.Contains("\"id\":3", await second.HearAsync());
+        Assert.Contains("\"id\":2,\"error\"", await run.HearAsync());
+        second.Say("""{"jsonrpc":"2.0","id":3,"result":{}}""");
+        Assert.Contains("\"id\":3,\"result\"", await run.HearAsync());
+        await run.SayAsync("""{"jsonrpc":"2.0","id":4,"method":"ping"}""");
+        Assert.Contains("\"id\":4", await second.HearAsync());
+    }
+
+    [Fact]
+    public async Task What_is_not_a_request_waits_for_the_next_session()
+    {
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(200));
+        var first = await run.NextServerAsync();
+        await run.SayAsync(Initialize);
+        await first.HearAsync();
+        first.Say(InitializeAnswer);
+        await run.HearAsync();
+        var hub = new TaskCompletionSource();
+        run.Hold(hub.Task);
+        first.End("offline");
+        await run.LoggedAsync("offline"); // from now on, nothing is sent to the first server
+        await run.SayAsync(Initialized);
+        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+        Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
+        hub.SetResult();
+
+        var second = await run.NextServerAsync();
+        Assert.Equal(Initialize, await second.HearAsync());
+        second.Say(InitializeAnswer);
+        Assert.Equal(Initialized, await second.HearAsync());
+    }
+
+    [Fact]
+    public async Task Pauses_grow_and_a_waiting_request_shortens_the_long_ones()
+    {
+        await using var quiet = new Run(refusal: new("offline"));
+        await using var asked = new Run(refusal: new("offline"));
+        for (var id = 1; id <= 10; id++) await asked.SayAsync($$"""{"jsonrpc":"2.0","id":{{id}},"method":"ping"}""");
+        await Task.WhenAll(quiet.AttemptedAsync(4), asked.AttemptedAsync(5));
+
+        // Each pause lasts at least as long as here. An upper limit is only for the one that would be 8 seconds.
+        Assert.All(quiet.Gaps.Zip([1, 2, 4]), pause => Assert.True(pause.First.TotalSeconds >= pause.Second, $"{pause}"));
+        Assert.All(asked.Gaps.Zip([1, 2, 3, 3]), pause => Assert.True(pause.First.TotalSeconds >= pause.Second, $"{pause}"));
+        Assert.InRange(asked.Gaps[3].TotalSeconds, 3, 7);
     }
 
     [Fact]
     public async Task Many_requests_cause_few_attempts()
     {
         var shortest = TimeSpan.FromMilliseconds(300);
-        await using var run = new Run(patience: TimeSpan.FromSeconds(1), earlierFailures: 5, shortestPause: shortest);
+        await using var run = new Run(patience: TimeSpan.FromSeconds(1), earlierFailures: 5, pauseWhenAsked: shortest);
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         run.Refuse(new ConnectorException("no network"));
@@ -273,7 +352,7 @@ public sealed class ConnectorTests
     public async Task Before_the_first_session_a_slow_attempt_does_not_keep_requests_waiting_either(bool inTime)
     {
         await using var run = new Run(patience: inTime ? null : TimeSpan.FromMilliseconds(500), refusal: new("offline"),
-            earlierFailures: 2, shortestPause: TimeSpan.FromMilliseconds(100));
+            earlierFailures: 2, pauseWhenAsked: TimeSpan.FromMilliseconds(100));
         await run.LoggedAsync("offline");
         var hub = new TaskCompletionSource();
         run.Hold(hub.Task);
@@ -377,7 +456,7 @@ public sealed class ConnectorTests
     {
         var hub = new TaskCompletionSource();
         await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), refusal: new("Not allowed", final),
-            shortestPause: TimeSpan.FromMilliseconds(100), hold: hub.Task);
+            pauseWhenAsked: TimeSpan.FromMilliseconds(100), hold: hub.Task);
         await run.SayAsync(Initialize);
         await run.CloseAppAsync();
         await Task.Delay(TimeSpan.FromMilliseconds(200)); // the first attempt is not given up
@@ -403,23 +482,26 @@ public sealed class ConnectorTests
     private sealed class Run : IAsyncDisposable
     {
         private readonly Pipe _toConnector = new();
-        private readonly Pipe _toApp = new();
+        private readonly Pipe _toApp;
         private readonly StreamReader _heard;
         private readonly StringWriter _log = new();
         private readonly Channel<Server> _servers = Channel.CreateUnbounded<Server>();
         private readonly CancellationTokenSource _stop = new();
         private readonly Task<int> _running;
-        private int _attempts;
+        private readonly ConcurrentQueue<TimeSpan> _attempts = new();
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
         private volatile ConnectorException? _refusal;
         private volatile Task _hold;
 
         /// <param name="refusal">What the first attempt gets. It starts here, so a later <see cref="Refuse"/> can miss it.</param>
         /// <param name="earlierFailures">Make the pauses longer: after two the next takes 4 seconds, after five 30.</param>
-        /// <param name="shortestPause">How soon a request may bring about the next attempt.</param>
+        /// <param name="pauseWhenAsked">How soon a request may bring about the next attempt.</param>
         /// <param name="hold">Holds up the attempts, as <see cref="Hold"/> does.</param>
+        /// <param name="appReadsAtOnce">Otherwise a line is written only when the app has read the one before.</param>
         public Run(TimeSpan? patience = null, ConnectorException? refusal = null, int earlierFailures = 0,
-            TimeSpan? shortestPause = null, Task? hold = null)
+            TimeSpan? pauseWhenAsked = null, Task? hold = null, bool appReadsAtOnce = true)
         {
+            _toApp = appReadsAtOnce ? new() : new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
             _hold = hold ?? Task.CompletedTask;
             var pauses = new ReconnectBackoff();
             for (var i = 0; i < earlierFailures; i++) pauses.OnDisconnect();
@@ -428,7 +510,7 @@ public sealed class ConnectorTests
             _running = Task.Run(() => new Connector.Connector(
                 async ct =>
                 {
-                    Interlocked.Increment(ref _attempts);
+                    _attempts.Enqueue(_clock.Elapsed);
                     ct.ThrowIfCancellationRequested();
                     await _hold.WaitAsync(ct);
                     if (_refusal is { } refusal) throw refusal;
@@ -439,13 +521,15 @@ public sealed class ConnectorTests
             {
                 Patience = patience ?? TimeSpan.FromSeconds(20),
                 Pauses = pauses,
-                ShortestPause = shortestPause ?? TimeSpan.FromSeconds(3),
+                PauseWhenAsked = pauseWhenAsked ?? TimeSpan.FromSeconds(3),
             }.RunAsync(_stop.Token));
         }
 
         public string Log => _log.ToString();
         /// <summary>How often the connector tried to open a session.</summary>
-        public int Attempts => Volatile.Read(ref _attempts);
+        public int Attempts => _attempts.Count;
+        /// <summary>The times between the beginnings of two attempts.</summary>
+        public TimeSpan[] Gaps => [.. _attempts.Zip(_attempts.Skip(1), (one, next) => next - one)];
         public void Refuse(ConnectorException? refusal) => _refusal = refusal;
         public void Hold(Task until) => _hold = until;
         public Task<Server> NextServerAsync() => _servers.Reader.ReadAsync().AsTask().WaitAsync(Deadline);
@@ -488,6 +572,7 @@ public sealed class ConnectorTests
         public async ValueTask DisposeAsync()
         {
             _stop.Cancel();
+            await _toApp.Reader.CompleteAsync(); // an error for the app is written to its end, even after a stop
             await ((Task)_running).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             _stop.Dispose();
         }

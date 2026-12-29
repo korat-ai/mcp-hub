@@ -523,12 +523,16 @@ then, so everything that needs a person ends with an MCP error that says what to
 do. After a lost connection the connector opens a new session and starts the
 server's MCP session again. It does not repeat a call that may have run already.
 
-While there is no session, the connector tries again after pauses of up to 30
-seconds. A request from the app ends the pause, so after a new approval or the
-return of the hub the next request works. At least three seconds pass between two
-attempts, however many requests there are. A request waits for 20 seconds at most.
-In the first 20 seconds after the loss it also outlasts attempts that fail, later
-it gets the error of the next one. A request that got an error is never sent.
+While there is no session, the connector tries again after pauses of 1, 2, 4 and
+more seconds, up to 30. While a request is waiting, a pause lasts 3 seconds at
+most. So after a new approval or the return of the hub the next request works,
+and many requests do not cause more attempts than one does.
+
+Each request waits for 20 seconds at most, counted from when it came. In the
+first 20 seconds after the loss it also outlasts attempts that fail. Later it gets
+the error of the next attempt that begins. A request that got an error, or whose
+time is up, is never sent. Only the very first attempt has no limit, because its
+outcome says what the owner has to do.
 
 There is no plaintext mode. Without a valid handshake, with another key than the
 remembered one, or after a changed, repeated or missing frame, nothing more is
