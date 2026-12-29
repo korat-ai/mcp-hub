@@ -15,7 +15,7 @@ export function DetailRow({ label, value, mono }: Props) {
   return (
     <div className="flex items-center justify-between gap-4 border-b border-border py-2.5 text-sm last:border-b-0">
       <span className="text-muted-foreground">{label}</span>
-      <span className={cn(mono && 'font-mono text-xs text-foreground')}>{value}</span>
+      <span className={cn('min-w-0 text-right wrap-anywhere', mono && 'font-mono text-xs text-foreground')}>{value}</span>
     </div>
   );
 }

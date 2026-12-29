@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Korat.Cli.Auth;
 using Korat.Cli.Commands;
+using Korat.Cli.Connector;
 using Korat.Domain.Contracts;
 
 namespace Korat.Cli;
@@ -22,6 +23,7 @@ namespace Korat.Cli;
 [JsonSerializable(typeof(LocalMcpServer))]
 [JsonSerializable(typeof(AgentIdentity))]
 [JsonSerializable(typeof(CliCredentials))]
+[JsonSerializable(typeof(AppProfile))]
 [JsonSerializable(typeof(SpaceOverviewResponse))]
 [JsonSerializable(typeof(McpServerDto))]
 [JsonSerializable(typeof(NodeDto))]

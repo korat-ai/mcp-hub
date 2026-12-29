@@ -57,10 +57,12 @@ public sealed partial class OrganizationPublicationWebTests
             using var employee = await SignInAsync(app, "employee");
             var space = await EnableAsync(owner, "North");
             await using var db = Database(app);
+            DateTimeOffset? directoryDeadline = null;
             if (limit == "directory")
             {
                 var factory = app.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
-                await PrepareExpiringDirectoryAsync(db, factory, clock, space.OrganizationId!.Value, reviewer, employee);
+                directoryDeadline = await PrepareDirectoryAsync(db, factory, clock, space.OrganizationId!.Value,
+                    reviewer, employee, DirectoryFixtureLifetime);
             }
             var review = await InviteAsync(owner, space, reviewer);
             var audience = await InviteAsync(owner, space, employee);
@@ -81,8 +83,14 @@ public sealed partial class OrganizationPublicationWebTests
             }
             var before = await ReadReturnPageAsync(browser, ConsentUrl());
             Assert.Matches("""<li\b[^>]*\sdata-request-status="approved"[^>]*>""", before);
+            if (directoryDeadline is { } deadline)
+            {
+                Assert.True(clock.Now < deadline);
+                Assert.True(deadline.AddSeconds(1) < clock.Now.AddMinutes(5));
+            }
             keys.AdvanceOnNextAttempt = limit switch
             {
+                "directory" => directoryDeadline!.Value.AddSeconds(1) - clock.Now,
                 "proof" => TimeSpan.FromMinutes(11),
                 "attempt" => TimeSpan.FromMinutes(5),
                 "clock-back-before-decision" => TimeSpan.FromSeconds(-2),
@@ -93,6 +101,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Null(keys.AdvanceOnNextAttempt);
             if (limit == "directory")
             {
+                Assert.True(clock.Now >= directoryDeadline!.Value);
                 Assert.Empty((await ReadServicesAsync(employee)).Catalog);
                 using var fresh = await browser.GetAsync(ConsentUrl());
                 AssertNoRequestStatus(await fresh.Content.ReadAsStringAsync());

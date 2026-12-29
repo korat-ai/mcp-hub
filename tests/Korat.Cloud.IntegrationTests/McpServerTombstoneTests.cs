@@ -295,4 +295,52 @@ public sealed class McpServerTombstoneTests(KoratIntegrationFixture fixture)
 
         await call.RequestStream.CompleteAsync();
     }
+
+    [Fact]
+    public async Task GrpcSync_answers_for_a_tombstoned_name_too()
+    {
+        var seeded = await fixture.SeedUserAsync(
+            $"sync-tombstone-{Guid.NewGuid():N}@example.com", "Sync Tombstone Test");
+        var cliToken = await fixture.IssueCliTokenAsync(seeded.UserId);
+        var nodeId = NodeId.New();
+        var deleted = $"deleted-{Guid.NewGuid():N}";
+        var kept = $"kept-{Guid.NewGuid():N}";
+        using var scope = fixture.Factory.Services.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<IMetadataRepository>().AddTombstoneAsync(
+            new SpaceId(seeded.SpaceId), nodeId, deleted, KoratIntegrationFixture.DevSpaceOwnerUserId);
+
+        using var call = GrpcTestClient.Create(fixture.Factory).Connect(GrpcTestClient.BearerCallOptions(cliToken));
+        await call.RequestStream.WriteAsync(new NodeToGatewayMessage
+        {
+            Hello = new NodeHello { NodeId = nodeId.Value, DisplayName = "sync-publisher" }
+        });
+        Assert.Equal(GatewayToNodeMessage.PayloadOneofCase.Hello, (await NextAsync()).PayloadCase);
+
+        await call.RequestStream.WriteAsync(new NodeToGatewayMessage
+        {
+            SyncMcpServers = new SyncMcpServers
+            {
+                Servers =
+                {
+                    new ServerDesc { DisplayName = deleted, Command = "echo" },
+                    new ServerDesc { DisplayName = kept, Command = "echo" },
+                }
+            }
+        });
+
+        Assert.Equal(kept, (await NextAsync()).PublishMcpServerAck?.DisplayName);
+        var denial = (await NextAsync()).AccessDenied;
+        Assert.NotNull(denial);
+        Assert.Empty(denial.RequestId); // like the acks of a sync
+        Assert.Contains(deleted, denial.Reason);
+
+        await call.RequestStream.CompleteAsync();
+
+        async Task<GatewayToNodeMessage> NextAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Assert.True(await call.ResponseStream.MoveNext(timeout.Token));
+            return call.ResponseStream.Current;
+        }
+    }
 }

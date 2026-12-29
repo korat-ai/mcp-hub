@@ -66,9 +66,11 @@ export { NodeDetailPage };
 
 interface NodeNoteCardProps {
   node: NodeDto;
+  /** The runtime could not be read just now: show only a note the owner is still writing. */
+  unavailable: boolean;
 }
 
-function NodeNoteCard({ node }: NodeNoteCardProps) {
+function NodeNoteCard({ node, unavailable }: NodeNoteCardProps) {
   const locale = useLocale();
   const t = runtimesMessages[locale];
   const nodeId = getIdValue(node.id);
@@ -98,6 +100,7 @@ function NodeNoteCard({ node }: NodeNoteCardProps) {
   }
 
   function handleSave() {
+    if (unavailable) return;
     setSubmitError(null);
     const trimmed = value.trim();
     update.mutate(
@@ -111,6 +114,8 @@ function NodeNoteCard({ node }: NodeNoteCardProps) {
       },
     );
   }
+
+  if (unavailable && !editing) return null;
 
   return (
     <Card className="p-4 flex flex-col gap-2">
@@ -143,7 +148,7 @@ function NodeNoteCard({ node }: NodeNoteCardProps) {
             </p>
           )}
           <div className="flex items-center gap-2">
-            <Button size="sm" disabled={update.isPending} onClick={handleSave}>
+            <Button size="sm" disabled={unavailable || update.isPending} onClick={handleSave}>
               {update.isPending ? t.saving : t.save}
             </Button>
             <Button size="sm" variant="outline" disabled={update.isPending} onClick={cancelEditing}>
@@ -176,7 +181,22 @@ function NodeDetailPage() {
   );
 
   const sectionTitle = <h1 className="sr-only">{t.runtimes}</h1>;
-  if (space.isPaused) return <>{sectionTitle}<ErrorState message={common.offlineNotice} onRetry={() => void space.refetch()} /></>;
+  const node = space.data?.nodes.find((n) => getIdValue(n.id) === nodeId);
+
+  // A failed or paused poll hides everything read earlier. The note card stays in the same place
+  // in the tree, so the owner keeps their draft and can save it when Space is current again.
+  if (space.isPaused || space.isError) {
+    return (
+      <div className="flex flex-col gap-5">
+        {sectionTitle}
+        <ErrorState
+          message={space.isPaused ? common.offlineNotice : t.loadDetailFailed}
+          onRetry={() => void space.refetch()}
+        />
+        {node && <NodeNoteCard key="note" node={node} unavailable />}
+      </div>
+    );
+  }
 
   if (space.isPending) {
     return (
@@ -188,17 +208,6 @@ function NodeDetailPage() {
       </div>
     );
   }
-
-  if (space.isError) {
-    return (
-      <>
-        {sectionTitle}
-        <ErrorState message={t.loadDetailFailed} onRetry={() => space.refetch()} />
-      </>
-    );
-  }
-
-  const node = space.data.nodes.find((n) => getIdValue(n.id) === nodeId);
 
   if (!node) {
     return (
@@ -241,11 +250,11 @@ function NodeDetailPage() {
         <DetailRow label={t.os} value={node.os ?? '—'} mono />
         <DetailRow label={t.architecture} value={node.arch ?? '—'} mono />
         <DetailRow label={t.cliVersion} value={node.cliVersion ?? '—'} mono />
-        <DetailRow label={common.status} value={node.status === 'Online' ? t.online : t.offline} mono />
+        <DetailRow label={common.status} value={online ? t.online : t.offline} mono />
         <DetailRow label={common.lastSeen} value={relativeFromNow(node.lastSeenAt, serverNowMs)} mono />
       </Card>
 
-      <NodeNoteCard node={node} />
+      <NodeNoteCard key="note" node={node} unavailable={false} />
 
       <MiniSection icon={Server} title={t.publishedServers} count={servers.length}>
         <Card className="overflow-hidden p-0">

@@ -6,6 +6,7 @@ using Korat.Cli.Gateway;
 using Korat.Cli.Mcp;
 using Korat.Cli.Service;
 using Korat.Cli.Util;
+using Korat.Protocol;
 using Korat.Relay.V1;
 
 namespace Korat.Cli.Commands;
@@ -37,6 +38,7 @@ public static class UpCommand
 
     private static async Task RunAsync(string? displayName, string? serveName)
     {
+        ProgramFile.LoadAll();
         // SP4: load CliCredentials (Bearer) — used for gRPC authentication.
         var credStore = new CredentialStore();
         var cliCreds = await credStore.LoadAsync();
@@ -71,42 +73,47 @@ public static class UpCommand
             servers = identity.McpServers;
         }
 
+        if (LoadPublisherKey("") is not { } publisherKey) return;
+        using var publisherKeyLifetime = publisherKey;
+
         var nodeName = string.IsNullOrWhiteSpace(displayName) ? Environment.MachineName : displayName;
         using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) =>
-        {
-            e.Cancel = true;
-            cts.Cancel();
-        };
-        // SIGTERM surfaces here. Guard against the race where `using var cts` has already
-        // disposed the source on a normal Ctrl+C exit before ProcessExit fires (else
-        // Cancel() throws ObjectDisposedException → the process aborts with a stack trace).
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-        {
-            try { cts.Cancel(); } catch (ObjectDisposedException) { /* already shutting down */ }
-        };
+        using var signals = new ShutdownSignals(cts);
+        using var job = WindowsJob.Start();
 
         // ── Outer reconnect loop (Bug 2) ─────────────────────────────────────
         // On stream loss (cloud restart) reconnect rather than exiting — mirrors
         // the daemon's reconnect loop. Exit ONLY on real Ctrl+C / SIGTERM.
         var backoff = new ReconnectBackoff();
+        var credentialRejected = false; // why the hub ended the last stream
 
         while (!cts.IsCancellationRequested)
         {
-            // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
-            // Провайдер выдаёт его на часы, а этот цикл живёт сутками: со снимком первое
-            // же переподключение после истечения ушло бы к шлюзу с мёртвым пропуском.
-            // Чтение заодно обновляет истёкший (см. CredentialStore.LoadAsync).
-            cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
-
             NodeGatewayConnection connection;
             try
             {
+                // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
+                // Провайдер выдаёт его на часы, а этот цикл живёт сутками: со снимком первое
+                // же переподключение после истечения ушло бы к шлюзу с мёртвым пропуском.
+                // Чтение заодно обновляет истёкший (см. CredentialStore.LoadAsync).
+                cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
+                identity = store.FollowSignIn(identity, cliCreds);
                 connection = await NodeGatewayConnection.ConnectAsync(
                     identity, nodeName, cts.Token, cliCreds, nodeKind: "publisher");
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
+                break;
+            }
+            catch (GatewayRefusedException ex) when (credentialRejected && cliCreds is not null && !CredentialStore.IsExpiring(cliCreds))
+            {
+                // The hub ended the last stream because of its credential and turned down the one
+                // on disk now. Only a person can fix that. An expired one is different: the provider
+                // may have failed to renew it just now, so the runtime tries again below.
+                Console.Error.WriteLine(
+                    $"The hub at {identity.CloudUrl} no longer accepts this sign-in: {ex.Reason}. " +
+                    "Run `korat login` to sign in again.");
+                Environment.ExitCode = 1;
                 break;
             }
             catch (Exception ex)
@@ -121,7 +128,15 @@ public static class UpCommand
             Korat.Cli.Util.UpgradeNotice.MaybeWarn(connection.GatewayHello.CurrentCliVersion);
             // fix/default-space-placeholder: persist the server-authoritative SpaceId on first
             // successful connect so the client no longer stores the "default" placeholder.
-            store.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            try
+            {
+                store.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            }
+            catch (Exception ex)
+            {
+                // The connection works without it. The next one tries again.
+                Console.Error.WriteLine($"Could not save the Space id: {ex.Message}");
+            }
             Console.WriteLine($"Publisher runtime {identity.NodeId} ({nodeName}) online -> {identity.CloudUrl}");
             Console.WriteLine($"Serving {servers.Count} server(s). Press Ctrl+C to stop.");
             Console.WriteLine("Note: agents/inference points added after startup require a restart of 'korat up' (the daemon 'korat service' picks them up live).");
@@ -135,7 +150,9 @@ public static class UpCommand
                     await using var bridge = new SessionBridge(connection, emptyMap,
                         readServers: connection.MemberDispatchEnabled
                             ? () => store.ReadPublisherServers(identity)
-                            : null);
+                            : null,
+                        identity: publisherKey,
+                        exitUnconfirmed: () => job?.KeepForUnconfirmedExit());
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
                     List<GatewayToNodeMessage>? buffered = null;
@@ -173,6 +190,9 @@ public static class UpCommand
                             FrameDispatchLoopAsync(connection, bridge, identity, buffered!, iterCts.Token));
                         var heartbeatTask = Task.Run(() =>
                             HeartbeatLoopAsync(connection, iterCts.Token));
+                        var signedInWith = cliCreds;
+                        var renewalTask = Task.Run(() => SignInRenewal.RunAsync(connection, credStore, signedInWith,
+                            Console.Error.WriteLine, iterCts.Token));
 
                         try
                         {
@@ -184,6 +204,7 @@ public static class UpCommand
                             iterCts.Cancel();
                             try { await frameTask; } catch { /* swallow on shutdown */ }
                             try { await heartbeatTask; } catch { /* swallow on shutdown */ }
+                            try { await renewalTask; } catch { /* swallow on shutdown */ }
                         }
 
                         if (cts.IsCancellationRequested)
@@ -206,6 +227,7 @@ public static class UpCommand
             if (!lostConnection || cts.IsCancellationRequested)
                 break;
 
+            credentialRejected = connection.CredentialRejected;
             var retryDelay = backoff.OnDisconnect();
             Console.Error.WriteLine(
                 $"Disconnected from cloud — reconnecting in {retryDelay.TotalSeconds:F0}s");
@@ -213,6 +235,26 @@ public static class UpCommand
         }
 
         Console.WriteLine("Publisher runtime stopped.");
+    }
+
+    /// <summary>
+    /// The key this computer signs encrypted sessions with. Null after a message to the user:
+    /// starting with another key would look like an attack to every connector.
+    /// </summary>
+    internal static E2ePublisherIdentity? LoadPublisherKey(string prefix)
+    {
+        try
+        {
+            var key = PublisherIdentityStore.LoadOrCreate();
+            Console.WriteLine($"{prefix}Publisher key: {key.Fingerprint}");
+            return key;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine(prefix + ex.Message);
+            Environment.ExitCode = 1;
+            return null;
+        }
     }
 
     private static async Task HeartbeatLoopAsync(NodeGatewayConnection connection, CancellationToken ct)
@@ -228,9 +270,9 @@ public static class UpCommand
             {
                 return;
             }
-            catch (GatewayDisconnectedException)
+            catch (GatewayDisconnectedException ex)
             {
-                Console.Error.WriteLine("Lost connection to cloud gateway.");
+                Console.Error.WriteLine($"Lost connection to cloud gateway: {ex.Message}");
                 return; // triggers reconnect via Task.WhenAny → iterCts.Cancel()
             }
             catch (RpcException ex)
@@ -261,11 +303,30 @@ public static class UpCommand
         {
             Console.Error.WriteLine(
                 $"Frame dispatch failed errorType={ex.GetType().Name}: {ex.Message}");
-            Environment.ExitCode = 1;
         }
     }
 
-    internal static async Task DispatchMessageAsync(
+    internal static Task DispatchMessageAsync(
+        SessionBridge bridge,
+        LocalIdentity identity,
+        GatewayToNodeMessage msg,
+        CancellationToken ct)
+    {
+        try
+        {
+            Dispatch(bridge, identity, msg, ct);
+        }
+        catch (Exception ex)
+        {
+            // Every session shares this loop, so one message must not end it.
+            Console.Error.WriteLine(
+                $"Could not handle {msg.PayloadCase} errorType={ex.GetType().Name}: {ex.Message}");
+        }
+        return Task.CompletedTask;
+    }
+
+    // Runs on the dispatch loop: hand work over, never wait for it here.
+    private static void Dispatch(
         SessionBridge bridge,
         LocalIdentity identity,
         GatewayToNodeMessage msg,
@@ -284,7 +345,7 @@ public static class UpCommand
                 break;
             case GatewayToNodeMessage.PayloadOneofCase.Frame:
                 // 031: pass enc + meta + sequenceNumber so the bridge can decrypt E2E frames.
-                await bridge.OnFrameReceivedAsync(
+                _ = bridge.OnFrameReceivedAsync(
                     msg.Frame.SessionId,
                     msg.Frame.McpServerId,
                     msg.Frame.Ciphertext.Memory,
@@ -326,7 +387,7 @@ public static class UpCommand
                 bridge.HandleE2eKeyConfirm(msg.E2EKeyConfirm);
                 break;
             case GatewayToNodeMessage.PayloadOneofCase.CloseSession:
-                await bridge.CloseSessionAsync(msg.CloseSession.SessionId);
+                _ = bridge.CloseSessionAsync(msg.CloseSession.SessionId);
                 break;
             // PublishMcpServerAck may arrive after initial publish; ignore here.
             case GatewayToNodeMessage.PayloadOneofCase.PublishMcpServerAck:

@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Korat.Cli.Auth;
+using Korat.Cli.Commands;
 
 namespace Korat.Cli.Tests;
 
@@ -16,6 +18,9 @@ public class CredentialStoreTests : IDisposable
     private CredentialStore BuildStore(CredentialStore.RefreshDelegate? refresh = null) =>
         new(_tempDir, refresh ?? NeverRefresh);
 
+    private CredentialStore Impatient(CredentialStore.RefreshDelegate refresh) =>
+        new(_tempDir, refresh, changeLimit: TimeSpan.FromMilliseconds(200));
+
     /// <summary>Умолчание для тестов, которым обновление неинтересно: «не вышло», без сети.</summary>
     private static Task<CliCredentials?> NeverRefresh(CliCredentials _, CancellationToken __) =>
         Task.FromResult<CliCredentials?>(null);
@@ -31,6 +36,27 @@ public class CredentialStoreTests : IDisposable
         string? refreshToken = "refresh-1") =>
         new(accessToken, "openid email offline_access", DateTimeOffset.UtcNow.AddMinutes(-5),
             "https://cloud.example.com", refreshToken, "https://id.example.test/");
+
+    private string CredentialsFile => Path.Combine(_tempDir, "credentials");
+
+    /// <summary>What a login or logout in another process holds while it changes the file.</summary>
+    private FileStream Change() =>
+        new(CredentialsFile + ".write.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    /// <summary>A renewal goes on when its caller stops waiting, and holds this file until it is done.</summary>
+    internal static async Task UntilRenewalEndsAsync(string directory)
+    {
+        for (var waited = Stopwatch.StartNew(); ; await Task.Delay(20))
+        {
+            try
+            {
+                using var turn = new FileStream(Path.Combine(directory, "credentials.lock"),
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return;
+            }
+            catch (IOException) when (waited.Elapsed < TimeSpan.FromSeconds(5)) { }
+        }
+    }
 
     public void Dispose()
     {
@@ -74,11 +100,10 @@ public class CredentialStoreTests : IDisposable
         Assert.False(store.Exists);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task SaveAsync_creates_file_with_mode_0600_on_unix()
     {
-        if (OperatingSystem.IsWindows())
-            return; // Windows uses ACLs, not Unix file mode — skip.
+        Skip.If(OperatingSystem.IsWindows(), "Windows has no Unix file mode");
 
         var store = BuildStore();
         await store.SaveAsync(Fresh());
@@ -95,7 +120,7 @@ public class CredentialStoreTests : IDisposable
         await store.SaveAsync(Fresh());
         Assert.True(store.Exists);
 
-        store.Delete();
+        await store.DeleteAsync();
 
         Assert.False(store.Exists);
         Assert.Null(await store.LoadAsync());
@@ -104,15 +129,13 @@ public class CredentialStoreTests : IDisposable
     [Fact]
     public async Task SaveAsync_overwrites_existing_file_and_preserves_0600_mode()
     {
-        if (OperatingSystem.IsWindows())
-            return;
-
         var store = BuildStore();
         await store.SaveAsync(Fresh(accessToken: "eyJhbG.v1.sig"));
         await store.SaveAsync(Fresh(accessToken: "eyJhbG.v2.sig"));
 
-        var mode = File.GetUnixFileMode(Path.Combine(_tempDir, "credentials"));
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                File.GetUnixFileMode(Path.Combine(_tempDir, "credentials")));
 
         var loaded = await store.LoadAsync();
         Assert.Equal("eyJhbG.v2.sig", loaded!.AccessToken);
@@ -121,15 +144,11 @@ public class CredentialStoreTests : IDisposable
     [Fact]
     public async Task SaveAsync_leaves_no_temp_files_on_success()
     {
-        if (OperatingSystem.IsWindows())
-            return;
-
         var store = BuildStore();
         await store.SaveAsync(Fresh());
 
-        var files = Directory.GetFiles(_tempDir);
-        Assert.Single(files);
-        Assert.EndsWith("credentials", files[0]);
+        Assert.Equal([CredentialsFile, CredentialsFile + ".write.lock"],
+            Directory.GetFiles(_tempDir).Order(StringComparer.Ordinal));
     }
 
     // ── Обновление при чтении ──────────────────────────────────────────────────
@@ -200,6 +219,163 @@ public class CredentialStoreTests : IDisposable
         var loaded = await store.LoadAsync();
 
         Assert.Equal("eyJhbG.renewed.sig", loaded!.AccessToken);
+    }
+
+    [Fact]
+    public async Task LoadAsync_refreshes_once_when_several_readers_find_the_same_expired_token()
+    {
+        // The provider accepts a refresh token once. The reader that comes second would fail.
+        var refreshCalls = 0;
+        CredentialStore.RefreshDelegate refresh = async (_, ct) =>
+        {
+            Interlocked.Increment(ref refreshCalls);
+            await Task.Delay(300, ct);
+            return Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2");
+        };
+        await BuildStore().SaveAsync(Expired());
+
+        var loaded = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Task.Run(() => BuildStore(refresh).LoadAsync())));
+
+        Assert.Equal(1, refreshCalls);
+        Assert.All(loaded, creds => Assert.Equal("eyJhbG.renewed.sig", creds!.AccessToken));
+    }
+
+    [Fact]
+    public async Task LoadAsync_saves_the_refreshed_token_also_when_the_caller_stops_waiting()
+    {
+        // The provider has replaced the refresh token by then. Without the new one the user would
+        // have to sign in again.
+        var asked = new TaskCompletionSource();
+        var answer = new TaskCompletionSource<CliCredentials?>();
+        var store = BuildStore((_, _) =>
+        {
+            asked.SetResult();
+            return answer.Task;
+        });
+        await store.SaveAsync(Expired());
+        using var stop = new CancellationTokenSource();
+        var loading = store.LoadAsync(stop.Token);
+        await asked.Task;
+
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loading);
+        answer.SetResult(Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2"));
+
+        await UntilRenewalEndsAsync(_tempDir);
+        Assert.Equal("refresh-2", (await BuildStore().LoadAsync())!.RefreshToken);
+    }
+
+    [Theory]
+    [InlineData("login")]
+    [InlineData("logout")]
+    public async Task LoadAsync_does_not_undo_what_the_user_did_while_the_provider_was_asked(string command)
+    {
+        var another = Fresh(accessToken: "eyJhbG.another.account", refreshToken: "refresh-of-another");
+        var store = BuildStore(async (_, _) =>
+        {
+            // Neither waits until the provider has answered.
+            var change = command == "login" ? BuildStore().SaveAsync(another) : BuildStore().DeleteAsync();
+            await change.WaitAsync(TimeSpan.FromSeconds(3));
+            return Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2");
+        });
+        await store.SaveAsync(Expired());
+
+        var loaded = await store.LoadAsync();
+
+        var expected = command == "login" ? another : null;
+        Assert.Equal(expected, loaded);
+        Assert.Equal(expected, await BuildStore().LoadAsync());
+    }
+
+    [Theory]
+    [InlineData("login")]
+    [InlineData("logout")]
+    public async Task LoadAsync_does_not_undo_what_the_user_did_right_before_the_new_token_is_saved(string command)
+    {
+        var another = Fresh(accessToken: "eyJhbG.another.account", refreshToken: "refresh-of-another");
+        var store = BuildStore((_, _) =>
+            Task.FromResult<CliCredentials?>(Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2")));
+        await store.SaveAsync(Expired());
+        var before = await File.ReadAllTextAsync(CredentialsFile);
+        Task<CliCredentials?> renewal;
+        using (Change())
+        {
+            // The provider has answered, and the login or logout below is already at work.
+            renewal = store.LoadAsync();
+            await Task.Delay(300);
+            Assert.False(renewal.IsCompleted);
+            Assert.Equal(before, await File.ReadAllTextAsync(CredentialsFile));
+            if (command == "login") await File.WriteAllTextAsync(CredentialsFile,
+                JsonSerializer.Serialize(another, KoratCliJsonContext.Default.CliCredentials));
+            else File.Delete(CredentialsFile);
+        }
+
+        var expected = command == "login" ? another : null;
+        Assert.Equal(expected, await renewal);
+        Assert.Equal(expected, await BuildStore().LoadAsync());
+    }
+
+    [Theory]
+    [InlineData("login")]
+    [InlineData("logout")]
+    public async Task A_login_and_a_logout_wait_until_a_new_token_is_saved(string command)
+    {
+        // Otherwise they could fall between the last look at the file and the write.
+        await BuildStore().SaveAsync(Expired());
+        var before = await File.ReadAllTextAsync(CredentialsFile);
+        Task change;
+        using (Change())
+        {
+            change = command == "login" ? BuildStore().SaveAsync(Fresh()) : BuildStore().DeleteAsync();
+            await Task.Delay(300);
+            Assert.False(change.IsCompleted);
+            Assert.Equal(before, await File.ReadAllTextAsync(CredentialsFile));
+        }
+
+        await change;
+        Assert.Equal(command == "login" ? Fresh().AccessToken : null, (await BuildStore().LoadAsync())?.AccessToken);
+    }
+
+    [Theory]
+    [InlineData("login")]
+    [InlineData("logout")]
+    public async Task A_login_and_a_logout_that_cannot_change_the_file_say_so(string command)
+    {
+        await BuildStore().SaveAsync(Expired());
+        var before = await File.ReadAllTextAsync(CredentialsFile);
+        var store = Impatient(NeverRefresh);
+        using var output = new StringWriter();
+        // For example a renewal that hangs right before its write. It would undo the change later.
+        using (Change())
+        {
+            var error = await Assert.ThrowsAsync<IOException>(() => command == "login"
+                ? store.SaveAsync(Fresh())
+                : LogoutCommand.ExecuteAsync(store, output));
+
+            Assert.Contains("was not changed", error.Message);
+            Assert.DoesNotContain("removed", output.ToString());
+            Assert.Equal(before, await File.ReadAllTextAsync(CredentialsFile));
+        }
+
+        await LogoutCommand.ExecuteAsync(store, output);
+        Assert.False(store.Exists);
+    }
+
+    [Fact]
+    public async Task LoadAsync_leaves_the_file_alone_when_another_change_does_not_end()
+    {
+        await BuildStore().SaveAsync(Expired());
+        var before = await File.ReadAllTextAsync(CredentialsFile);
+        var store = Impatient((_, _) =>
+            Task.FromResult<CliCredentials?>(Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2")));
+        using (Change())
+        {
+            // That change may be a logout. So the renewed token is not used either.
+            Assert.Equal("eyJhbG.stale.sig", (await store.LoadAsync())!.AccessToken);
+            Assert.Equal(before, await File.ReadAllTextAsync(CredentialsFile));
+        }
+
+        Assert.Equal("eyJhbG.renewed.sig", (await store.LoadAsync())!.AccessToken);
     }
 
     [Fact]

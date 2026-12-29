@@ -109,7 +109,7 @@ public sealed partial class OrganizationPublicationWebTests
             await opening.Withdraw();
             Assert.False((await RunObservationPassAsync(opening, ct)).Completed);
             Assert.Null((await ReadOpeningEvidenceProgressAsync(opening, ct)).ClaimId);
-            await db.Database.MigrateAsync(ct);
+            await UpgradeMemberFixtureAsync(db, ct);
             Assert.Null(await ReadCheckAsync(opening, ct));
             await MakeInvalidationDueAsync(opening.Databases, opening.Pin.ActivationId);
             Assert.False((await RunObservationPassAsync(opening, ct)).Completed);

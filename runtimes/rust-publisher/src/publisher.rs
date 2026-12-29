@@ -137,6 +137,9 @@ impl Relay {
                     transport: "stdio".into(),
                     command: config.registration_command.clone(),
                     args: Vec::new(),
+                    // The hub offers the server only to apps that can encrypt. The refusals in
+                    // `Publisher` do not depend on it.
+                    encrypted_only: true,
                 }],
             }))
             .await?;
@@ -346,6 +349,9 @@ impl Publisher {
                 self.reject(failure.session_id, "e2e-required").await
             }
             Some(Down::AccessDenied(_)) => Err(Error("gateway access denied")),
+            // A message this version does not know. The protocol grows by adding messages, and a
+            // newer gateway must not take this publisher offline.
+            None => Ok(()),
             _ => Err(Error("unsupported gateway control message")),
         }
     }
@@ -362,7 +368,12 @@ impl Publisher {
                 .reject(offer.session_id, "unapproved-publication")
                 .await;
         }
-        let Ok((answer, key)) = PendingKey::answer(&offer, &self.config.node_id) else {
+        let Ok((answer, key)) = PendingKey::answer(
+            &offer,
+            &self.config.node_id,
+            &self.config.identity,
+            &self.config.registration_name,
+        ) else {
             return self.reject(offer.session_id, "unsupported-key-offer").await;
         };
         self.relay.send(Up::E2eKeyAnswer(answer)).await?;
@@ -488,7 +499,7 @@ impl Session {
             return Err(Error("unsupported-relay-frame"));
         }
         let seq = frame.sequence_number;
-        if seq > i64::MAX as u64 || self.last_incoming.is_some_and(|last| seq <= last) {
+        if seq > i64::MAX as u64 || seq != self.last_incoming.map_or(0, |last| last + 1) {
             return Err(Error("invalid-sequence"));
         }
         self.account(frame.ciphertext.len())?;

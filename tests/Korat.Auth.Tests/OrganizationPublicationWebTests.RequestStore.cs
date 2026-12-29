@@ -206,9 +206,9 @@ public sealed partial class OrganizationPublicationWebTests
         WithRequestStoreAsync(async (db, service, owner, member, command, clock) =>
         {
             await service.DecideConsentAsync(member, command, default);
+            var expires = clock.Now + (directoryExpiry ? DirectoryFixtureLifetime : TimeSpan.FromSeconds(4));
             if (!directoryExpiry)
             {
-                var expires = clock.Now.AddSeconds(4);
                 await db.Database.ExecuteSqlAsync($"""
                     UPDATE "MemberServiceRequests" SET "SubmittedAt" = {expires.AddHours(-24)}, "ExpiresAt" = {expires}
                     """);
@@ -230,7 +230,13 @@ public sealed partial class OrganizationPublicationWebTests
                 await Task.Delay(10, timeout.Token);
                 await db.Database.ExecuteSqlRawAsync("SELECT pg_stat_clear_snapshot()", timeout.Token);
             }
-            clock.Now += TimeSpan.FromSeconds(6);
+            Assert.True(clock.Now < expires);
+            clock.Now = expires.AddSeconds(2);
+            if (directoryExpiry)
+            {
+                Assert.True(clock.Now < request.ExpiresAt && clock.Now < command.ExpiresAt);
+                Assert.True(clock.Now < owner.ProofExpiresAt && clock.Now < member.ProofExpiresAt);
+            }
             await tx.CommitAsync(timeout.Token);
             var failed = await Assert.ThrowsAsync<SharingRejected>(() => decision);
             Assert.Equal(SharingFailure.Conflict, failed.Reason);
@@ -251,8 +257,12 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(3, await db.AuditEvents.CountAsync(e => e.Action == AuditActions.MemberServiceRequest));
         }, directoryExpiry);
 
-    private static async Task PrepareExpiringDirectoryAsync(KoratDbContext db, IDbContextFactory<KoratDbContext> factory,
-        ReviewClock clock, Guid organizationId, Account reviewer, Account employee)
+    // Leave real-clock admission checks enough time for setup, while keeping the
+    // directory deadline earlier than the five-minute attempt and ten-minute proof.
+    private static readonly TimeSpan DirectoryFixtureLifetime = TimeSpan.FromMinutes(3);
+
+    private static async Task<DateTimeOffset> PrepareDirectoryAsync(KoratDbContext db, IDbContextFactory<KoratDbContext> factory,
+        ReviewClock clock, Guid organizationId, Account reviewer, Account employee, TimeSpan? remainingLifetime = null)
     {
         using var state = JsonDocument.Parse(await db.Database.SqlQuery<string>($"""
             SELECT "StateJson" AS "Value" FROM "Organizations" WHERE "Id" = {organizationId}
@@ -261,9 +271,12 @@ public sealed partial class OrganizationPublicationWebTests
         var page = new DirectoryPage(config.Source, 1, 1, 1, [
             new("r", new(new(reviewer.Id), config.Issuer, "reviewer"), null, [], true),
             new("e", new(new(employee.Id), config.Issuer, "employee"), null, [], true)]);
-        var observed = clock.Now - config.MaximumAge + TimeSpan.FromSeconds(5);
+        var observed = remainingLifetime is { } lifetime
+            ? clock.Now - config.MaximumAge + lifetime
+            : clock.Now;
         await new EfOrganizationDirectory(factory, clock).ApplyAsync(Guid.NewGuid(),
             new ReconcileDirectory(config.Source, 1, observed, [], [], [page]));
+        return observed + config.MaximumAge;
     }
 
     private static Task WithRequestStoreAsync(
@@ -280,7 +293,8 @@ public sealed partial class OrganizationPublicationWebTests
             await using var db = Database(app);
             var factory = app.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
             if (directoryExpiry)
-                await PrepareExpiringDirectoryAsync(db, factory, clock, space.OrganizationId!.Value, reviewer, employee);
+                await PrepareDirectoryAsync(db, factory, clock, space.OrganizationId!.Value, reviewer, employee,
+                    DirectoryFixtureLifetime);
             var review = await InviteAsync(owner, space, reviewer);
             var audience = await InviteAsync(owner, space, employee);
             await AddSourceAsync(app, space.SpaceId);

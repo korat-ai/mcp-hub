@@ -22,8 +22,10 @@ public sealed partial class OrganizationPublicationWebTests
             using var client = CreateRenewalClient(reader);
             var space = await EnableAsync(owner);
             var factory = writer.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+            DateTimeOffset directoryDeadline;
             await using (var db = Database(writer))
-                await PrepareExpiringDirectoryAsync(db, factory, clock, space.OrganizationId!.Value, reviewer, member);
+                directoryDeadline = await PrepareDirectoryAsync(db, factory, clock, space.OrganizationId!.Value,
+                    reviewer, member, DirectoryFixtureLifetime);
             var review = await InviteAsync(owner, space, reviewer);
             var assignment = await InviteAsync(owner, space, member);
             var source = await AddSourceAsync(writer, space.SpaceId);
@@ -54,10 +56,12 @@ public sealed partial class OrganizationPublicationWebTests
                 var snapshot = await actual.GetBindingAsync();
                 if (returned && !advanced)
                 {
-                    // The imported snapshot expires in five seconds. The token, path and
-                    // request outlive it. Advance only after the last database decision.
+                    // Both branches reach the final binding read before the directory
+                    // expires. Advance across just that deadline, after the last read.
+                    Assert.NotNull(snapshot);
+                    Assert.True(clock.Now < directoryDeadline);
                     await Task.Yield();
-                    clock.Now = clock.Now.AddSeconds(expired ? 6 : 2);
+                    clock.Now = directoryDeadline.AddSeconds(expired ? 1 : -1);
                     advanced = true;
                 }
                 return snapshot;
@@ -71,6 +75,7 @@ public sealed partial class OrganizationPublicationWebTests
             var response = await DispatchFixtureAsync(reader, delayed, handle, tokens.Access!, ReadRunbook)
                 .WaitAsync(TimeSpan.FromSeconds(30));
             Assert.True(advanced);
+            Assert.Equal(expired, clock.Now >= directoryDeadline);
             Assert.Equal(1, sends);
             Assert.True(clock.Now < binding.ExpiresAt && clock.Now < binding.Path.ExpiresAt);
             await ReadLiveRenewalInputAsync(writer, tokens.Access!, TokenTypeIdentifiers.AccessToken, member.Id);

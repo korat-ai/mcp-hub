@@ -441,7 +441,8 @@ use an inert child with a watchdog and no network or MCP implementation.
 [Controlled races](../../tests/Korat.Cli.Tests/MemberPublisherDispatchTests.Shutdown.cs)
 exercise late launch, stop failures and unrelated sessions. The
 [PR workflow](../../.github/workflows/test-publisher.yml) runs these cases
-on hosted Linux, Windows and macOS machines.
+on hosted Linux and Windows machines. macOS is checked on a local Mac
+([#386](https://github.com/korat-ai/mcp-hub/issues/386)).
 
 The last read and the OS call cannot be atomic. A request already handed
 to the transport or process may finish after withdrawal. The close notice

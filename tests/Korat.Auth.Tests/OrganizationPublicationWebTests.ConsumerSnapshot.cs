@@ -283,7 +283,7 @@ public sealed partial class OrganizationPublicationWebTests
             await using var db = await opening.Databases.CreateDbContextAsync();
             // Issue before opening coverage exists, then exercise the index
             // on today's schema and the older fallback in the same database.
-            await db.Database.MigrateAsync();
+            await UpgradeMemberFixtureAsync(db);
             var calls = new List<string>();
             var registry = ConsumerRegistry(opening, handle =>
             {

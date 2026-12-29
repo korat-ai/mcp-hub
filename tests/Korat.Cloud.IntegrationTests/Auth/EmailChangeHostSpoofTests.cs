@@ -216,12 +216,6 @@ public sealed class HostSpoofTestFactory : WebApplicationFactory<Program>
             // Replace email sender with capturing stub.
             services.RemoveAll<IEmailChangeEmailSender>();
             services.AddSingleton<IEmailChangeEmailSender>(EmailSender);
-
-            // Allow antiforgery over plain HTTP in tests.
-            services.PostConfigure<AntiforgeryOptions>(opts =>
-            {
-                opts.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
-            });
         });
     }
 }

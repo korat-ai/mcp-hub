@@ -230,6 +230,20 @@ public sealed class EmailChangeService(
                 var updated = tracked with { PrimaryEmail = newEmail };
                 db.Entry(tracked).CurrentValues.SetValues(updated);
                 db.Entry(token).CurrentValues.SetValues(token with { ConsumedAt = now });
+
+                var logins = await MagicLinkLogins(userId, newEmail).ToListAsync(ct);
+                var kept = logins.FirstOrDefault(l => l.UserId == userId);
+                db.ExternalLogins.RemoveRange(logins.Where(l => l != kept));
+                if (kept is not null)
+                    db.Entry(kept).CurrentValues.SetValues(kept with
+                    {
+                        ProviderUserId = MagicLinkService.ProviderUserId(newEmail),
+                        EmailAtLink = newEmail,
+                        LinkedAt = now,
+                    });
+                foreach (var link in await OpenMagicLinks(oldEmail).ToListAsync(ct))
+                    db.Entry(link).CurrentValues.SetValues(link with { ConsumedAt = now });
+
                 await db.SaveChangesAsync(ct);
             }
             else
@@ -253,6 +267,28 @@ public sealed class EmailChangeService(
                     // Disposing the uncommitted transaction also undoes the token claim.
                     return new EmailChangeConfirmResult(EmailChangeConfirmStatus.ExpiredOrInvalid);
                 }
+
+                // The old address must stop signing in to this account together with the change,
+                // so its magic-link login moves to the new address in the same transaction.
+                var logins = await MagicLinkLogins(userId, newEmail)
+                    .Select(l => new { l.Id, l.UserId })
+                    .ToListAsync(ct);
+                var keptId = logins.FirstOrDefault(l => l.UserId == userId)?.Id;
+                await MagicLinkLogins(userId, newEmail)
+                    .Where(l => l.Id != keptId)
+                    .ExecuteDeleteAsync(ct);
+                if (keptId is not null)
+                {
+                    var providerUserId = MagicLinkService.ProviderUserId(newEmail);
+                    await db.ExternalLogins
+                        .Where(l => l.Id == keptId)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(l => l.ProviderUserId, providerUserId)
+                            .SetProperty(l => l.EmailAtLink, newEmail)
+                            .SetProperty(l => l.LinkedAt, now), ct);
+                }
+                await OpenMagicLinks(oldEmail)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.ConsumedAt, now), ct);
 
                 await transaction.CommitAsync(ct);
 
@@ -312,6 +348,24 @@ public sealed class EmailChangeService(
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The user's own magic-link logins, plus a leftover login for <paramref name="newEmail"/> that
+    /// belongs to an account which has since moved to another address. The unique index on
+    /// <c>User.PrimaryEmail</c> guarantees that no account uses that address any more.
+    /// </summary>
+    private IQueryable<ExternalLogin> MagicLinkLogins(UserId userId, string newEmail)
+    {
+        var newProviderUserId = MagicLinkService.ProviderUserId(newEmail);
+        return db.ExternalLogins.Where(l => l.Provider == LoginProvider.MagicLink
+            && (l.UserId == userId || l.ProviderUserId == newProviderUserId));
+    }
+
+    private IQueryable<MagicLinkToken> OpenMagicLinks(string email)
+    {
+        var normalised = NormaliseEmail(email);
+        return db.MagicLinkTokens.Where(t => t.Email == normalised && t.ConsumedAt == null);
+    }
 
     internal static string NormaliseEmail(string email) =>
         (email ?? throw new ArgumentNullException(nameof(email))).Trim().ToLowerInvariant();

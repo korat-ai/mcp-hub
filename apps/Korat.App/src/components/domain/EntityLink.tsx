@@ -21,9 +21,11 @@ export type EntityLinkProps = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   search?: any;
   className?: string;
+  /** Print the id beside the name: another entity on screen has the same name. */
+  showId?: boolean;
 };
 
-export function EntityLink({ name, rawId, to, params, search, className }: EntityLinkProps) {
+export function EntityLink({ name, rawId, to, params, search, className, showId = false }: EntityLinkProps) {
   const display = name ?? shortId(rawId);
   const inner = to ? (
     <Link
@@ -40,7 +42,7 @@ export function EntityLink({ name, rawId, to, params, search, className }: Entit
   ) : (
     <span className={cn('cursor-default font-medium', className)}>{display}</span>
   );
-  return (
+  const link = (
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger asChild>{inner}</TooltipTrigger>
@@ -50,4 +52,7 @@ export function EntityLink({ name, rawId, to, params, search, className }: Entit
       </Tooltip>
     </TooltipProvider>
   );
+  return showId
+    ? <>{link} <span className="font-mono text-xs text-muted-foreground">{shortId(rawId)}</span></>
+    : link;
 }

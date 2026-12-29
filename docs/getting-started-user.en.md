@@ -216,10 +216,15 @@ keeping the outer quotes.
 korat login --cloud <cloud-url>
 ```
 
-The CLI opens a device approval page at your sign-in provider. The provider
-issues a separate credential. `korat logout` removes the local copy only.
-The access token can remain valid until it expires. Manage the sign-in
-session at the provider.
+The CLI opens a page where you approve it: at the Hub, or at your sign-in
+provider if the Hub uses one.
+
+- **Approved at the Hub.** `korat logout` removes the credential and revokes
+  it. You can also revoke it under **Account → CLI tokens**. It ends after 90
+  days without use and after one year in any case.
+- **Approved at a provider.** `korat logout` removes the local copy only. The
+  access token can remain valid until it expires. Manage the sign-in session
+  at the provider.
 
 ```bash
 korat mcp add my-server --command "<server launch command>"

@@ -37,6 +37,7 @@ public sealed partial class MemberActivationStorageTests
             await using var db = factory.CreateDbContext();
             var migrator = db.GetService<IMigrator>();
             await migrator.MigrateAsync(OpeningMigration);
+            await AddLaterSessionColumnAsync(db);
             var active = AddActivation(db, "service");
             var handle = HandleIntent(active.Activation, 'A');
             var id = SessionId.New().Value;
@@ -74,6 +75,10 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(id, preserved.SessionId);
             Assert.False(preserved.Sealed);
         });
+
+    // Today's code writes this column, which a later migration adds.
+    private static Task AddLaterSessionColumnAsync(KoratDbContext db) => db.Database.ExecuteSqlRawAsync(
+        """ALTER TABLE "Sessions" ADD "Encrypted" boolean NOT NULL DEFAULT FALSE""");
 
     // Exercise the original two-column contract before the HTTP execution migration.
     private static async Task AddOriginalSessionReceiptAsync(KoratDbContext db, string id) =>

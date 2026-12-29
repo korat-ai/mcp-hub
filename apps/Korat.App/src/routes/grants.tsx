@@ -25,20 +25,30 @@ import { ActiveFilterChip } from '@/components/domain/ActiveFilterChip';
 import { AccessSection } from '@/components/domain/AccessNav';
 import { Badge } from '@/components/ui/badge';
 import { useGrants } from '@/hooks/useGrants';
-import { captureRevokeReceiptOwner, useRevokeGrant } from '@/hooks/useRevokeGrant';
+import { captureRevokeReceiptOwner, unfinishedRevoke, useRevokeGrant } from '@/hooks/useRevokeGrant';
 import { PersonalRevokeReceipts } from '@/hooks/personalWorkspace';
+import { useSpace } from '@/hooks/useSpace';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { visibleName } from '@/lib/format';
 import { getIdValue } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
-import type { GrantDto } from '@/types/api';
+import { repeatedLabels } from '@/lib/format';
+import type { GrantDto, MeDto, SpaceDto } from '@/types/api';
 
 type GrantsSearch = { server?: string; agent?: string };
 
 type GrantSelection = {
   grant: GrantDto;
   filter: GrantsSearch;
+  scope: string;
 };
+
+function workspaceScope(me?: MeDto, space?: SpaceDto) {
+  if (!space?.id || (me?.userId && space.viewerId !== undefined && space.viewerId !== me.userId)) return undefined;
+  // The authenticated Space remains usable on legacy servers when the optional
+  // profile read fails. An unknown profile still cannot authorize a labelled receipt.
+  return JSON.stringify([space.viewerId ?? me?.userId ?? null, getIdValue(space.id)]);
+}
 
 function grantDetails(grant: GrantDto) {
   const grantId = getIdValue(grant.id);
@@ -49,16 +59,36 @@ function grantDetails(grant: GrantDto) {
   return { grantId, agentId, serverId, agentName, serverName };
 }
 
-function isCurrentSelection(grants: GrantDto[], target: GrantSelection, { server, agent }: GrantsSearch) {
+function sameGrantIdentity(current: GrantDto, grant: GrantDto) {
+  const { grantId, agentId, serverId } = grantDetails(grant);
+  return getIdValue(current.id) === grantId && getIdValue(current.consumerId) === agentId
+    && getIdValue(current.mcpServerId) === serverId && current.agentName === grant.agentName
+    && current.serverName === grant.serverName && current.approvedAt === grant.approvedAt;
+}
+
+type UnfinishedRevokes = Record<string, { grant: GrantDto; problem: string; scope: string }>;
+
+function unfinishedFor(unfinished: UnfinishedRevokes, grant: GrantDto, scope: string | undefined) {
+  const id = getIdValue(grant.id);
+  const entry = Object.hasOwn(unfinished, id) ? unfinished[id] : undefined;
+  return entry && entry.scope === scope && sameGrantIdentity(grant, entry.grant) ? entry.problem : undefined;
+}
+
+function isCurrentSelection(
+  grants: GrantDto[], target: GrantSelection, { server, agent }: GrantsSearch,
+  unfinished: UnfinishedRevokes, awaitingRevoke = false,
+) {
   if (target.filter.server !== server || target.filter.agent !== agent) return false;
   const { grant } = target;
-  const { grantId, agentId, serverId } = grantDetails(grant);
-  const matches = grants.filter(item => getIdValue(item.id) === grantId);
+  const matches = grants.filter(item => getIdValue(item.id) === getIdValue(grant.id));
   const [current] = matches;
-  return matches.length === 1 && current.status === 'Active'
-    && getIdValue(current.consumerId) === agentId && getIdValue(current.mcpServerId) === serverId
-    && current.agentName === grant.agentName && current.serverName === grant.serverName
-    && current.approvedAt === grant.approvedAt && current.revokedAt === grant.revokedAt;
+  if (matches.length !== 1 || !sameGrantIdentity(current, grant)) return false;
+  const retryable = unfinishedFor(unfinished, current, target.scope) !== undefined;
+  if (current.status === 'Active') return current.revokedAt === grant.revokedAt;
+  // A read can observe our own revoke before its POST settles. Keep this exact
+  // selection until the response tells us whether all sessions were closed.
+  return current.status === 'Revoked' && (retryable || awaitingRevoke)
+    && (grant.status === 'Active' || grant.revokedAt === current.revokedAt);
 }
 
 function countBy<T>(items: T[], key: (item: T) => string) {
@@ -89,6 +119,12 @@ function GrantsPage() {
   const t = useMessages(accessMessages);
   const grants = useGrants();
   const me = useMe();
+  const space = useSpace();
+  const scope = workspaceScope(me.data, space.data);
+  // A legacy account profile is optional. Its recovery must not remount the table;
+  // selections and unfinished writes still carry their own reviewed viewer scope.
+  const tableKey = space.data && JSON.stringify([space.data.viewerId ?? null, getIdValue(space.data.id)]);
+  const workspaceReady = !!scope && space.isSuccess && !space.isPaused;
   const [ownerInboxRefresh, setOwnerInboxRefresh] = useState<OwnerInboxRefresh>();
   const client = useQueryClient();
   const accountId = typeof me.data?.userId === 'string' ? normalizeAccountId(me.data.userId) : undefined;
@@ -112,7 +148,8 @@ function GrantsPage() {
           decisionAccountId={decisionPending(decision) ? accountId : undefined} />
       </ServiceRequestsSection>
       {me.data?.employeeGrantReviewEnabled === true && <h3 className="text-lg font-semibold tracking-tight">{t.personalPermissions}</h3>}
-      <GrantsTable grants={grants} />
+      <GrantsTable key={tableKey} grants={grants} space={space} scope={scope}
+        workspaceReady={workspaceReady} />
     </AccessSection>
   );
 }
@@ -126,7 +163,12 @@ function GrantCell({ label, children, ...props }: ComponentProps<typeof TableCel
   );
 }
 
-function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
+function GrantsTable({ grants, space, scope, workspaceReady }: {
+  grants: ReturnType<typeof useGrants>;
+  space: ReturnType<typeof useSpace>;
+  scope: string | undefined;
+  workspaceReady: boolean;
+}) {
   const t = useMessages(accessMessages);
   const locale = useLocale();
   const revoke = useRevokeGrant();
@@ -134,13 +176,15 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
   const queryClient = useQueryClient();
   const router = useRouter();
   const [target, setTarget] = useState<GrantSelection | null>(null);
+  const [unfinished, setUnfinished] = useState<UnfinishedRevokes>({});
+  const [submitted, setSubmitted] = useState<GrantSelection | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const writeInFlight = useRef(false);
   const { server, agent } = Route.useSearch();
   const navigate = Route.useNavigate();
 
-  if (target && (grants.isPaused || grants.isError ||
-    !isCurrentSelection(grants.data ?? [], target, { server, agent }))) {
+  if (target && (!workspaceReady || target.scope !== scope || grants.isPaused || grants.isError ||
+    !isCurrentSelection(grants.data ?? [], target, { server, agent }, unfinished, revoke.isPending && submitted === target))) {
     setTarget(null);
   }
   if (grants.isPending) {
@@ -170,27 +214,41 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
     };
   });
   const labelCounts = countBy(allRows, row => row.labels);
+  const ambiguousClients = repeatedLabels(allRows.map(row => ({ label: visibleName(row.agentName) || row.agentId, id: row.agentId })));
   const pairCounts = countBy(allRows, row => row.pair);
   const idCounts = countBy(allRows, row => row.grantId);
   const rows = allRows.filter(row => (!server || row.serverId === server) && (!agent || row.agentId === agent));
+  function clientLabel(id: string, name?: string) {
+    return name && name !== id && ambiguousClients.has(visibleName(name)) ? `${name} (${id})` : name ?? id;
+  }
   const chipLabel = server
-    ? (allRows.find(row => row.serverId === server)?.serverName ?? server)
+    ? (allRows.find(row => row.serverId === server)?.serverName ?? space.data?.mcpServers.find(item => getIdValue(item.id) === server)?.displayName ?? server)
     : agent
-      ? (allRows.find(row => row.agentId === agent)?.agentName ?? agent)
+      ? clientLabel(agent, allRows.find(row => row.agentId === agent)?.agentName)
       : '';
 
   const details = target && grantDetails(target.grant);
+  const targetProblem = target ? unfinishedFor(unfinished, target.grant, target.scope) : undefined;
+  const targetAgentLabel = details && clientLabel(details.agentId, details.agentName);
+
+  function reviewedWorkspace() {
+    const me = queryClient.getQueryState<MeDto>(queryKeys.auth.me());
+    const space = queryClient.getQueryState<SpaceDto>(queryKeys.space.all);
+    return space?.status === 'success' && space.fetchStatus !== 'paused'
+      ? workspaceScope(me?.data, space.data) : undefined;
+  }
 
   function confirmRevoke() {
     if (!target || !details || writeInFlight.current || revoke.isPending) return;
     const current = queryClient.getQueryState<GrantDto[]>(queryKeys.grants.all);
-    if (!onlineManager.isOnline() || current?.status !== 'success'
-      || !isCurrentSelection(current.data ?? [], target, router.state.location.search)) {
+    if (!onlineManager.isOnline() || current?.status !== 'success' || reviewedWorkspace() !== target.scope
+      || !isCurrentSelection(current.data ?? [], target, router.state.location.search, unfinished)) {
       setTarget(null);
       return;
     }
     if (current.fetchStatus !== 'idle') return;
     writeInFlight.current = true;
+    setSubmitted(target);
     revoke.mutate(
       {
         grantId: details.grantId,
@@ -199,8 +257,18 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
         serverName: details.serverName ?? details.serverId,
       },
       {
-        onSuccess: () => setTarget(current => current === target ? null : current),
-        onSettled: () => { writeInFlight.current = false; },
+        onSuccess: () => {
+          setTarget(current => current === target ? null : current);
+          setUnfinished(all => all[details.grantId]?.scope === target.scope
+            ? Object.fromEntries(Object.entries(all).filter(([id]) => id !== details.grantId)) : all);
+        },
+        onError: error => {
+          const problem = unfinishedRevoke(error);
+          if (problem !== undefined && reviewedWorkspace() === target.scope) {
+            setUnfinished(all => ({ ...all, [details.grantId]: { grant: target.grant, problem, scope: target.scope } }));
+          }
+        },
+        onSettled: () => { writeInFlight.current = false; setSubmitted(null); },
       },
     );
   }
@@ -254,13 +322,15 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
           </TableHeader>
           <TableBody role="rowgroup">
             {rows.map(({ grant, grantId, agentId, serverId, agentName, serverName, labels, pair }, index) => {
-              const active = grant.status === 'Active';
-              const revoking = revoke.isPending && revoke.variables?.grantId === grantId;
+              const retryable = unfinishedFor(unfinished, grant, scope) !== undefined;
+              const revoking = revoke.isPending && submitted !== null && submitted.scope === scope && sameGrantIdentity(grant, submitted.grant);
+              const active = grant.status === 'Active' || retryable || revoking;
               const duplicateId = idCounts.get(grantId) !== 1;
               const showIds = (labelCounts.get(labels) ?? 0) > 1;
+              const showAgentId = showIds || ambiguousClients.has(visibleName(agentName) || agentId);
               const showReference = (pairCounts.get(pair) ?? 0) > 1;
               const action = formatMessage(t.revokeGrantAction, {
-                agent: agentName && showIds && agentName !== agentId ? `${agentName} (${agentId})` : agentName ?? agentId,
+                agent: agentName && showAgentId && agentName !== agentId ? `${agentName} (${agentId})` : agentName ?? agentId,
                 server: serverName && showIds && serverName !== serverId ? `${serverName} (${serverId})` : serverName ?? serverId,
               });
               return (
@@ -273,7 +343,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
                       search={agentName ? { agent: agentId } : undefined}
                       className={agentName ? undefined : fullIdClass}
                     />
-                    {showIds && agentName && agentName !== agentId && <bdi className={fullIdClass}>{agentId}</bdi>}
+                    {showAgentId && agentName && agentName !== agentId && <bdi className={fullIdClass}>{agentId}</bdi>}
                   </GrantCell>
                   <GrantCell label={t.server}>
                     <EntityLink
@@ -303,16 +373,17 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
                       <Button
                         variant="destructive"
                         size="xs"
-                        aria-label={showReference ? `${action} (${t.grantReference} ${grantId})` : action}
+                        aria-label={`${retryable ? `${t.retry} — ` : ''}${action}${showReference ? ` (${t.grantReference} ${grantId})` : ''}`}
                         aria-busy={revoking}
-                        disabled={revoking || duplicateId || !grantId.trim() || !agentId.trim() || !serverId.trim()}
+                        disabled={!workspaceReady || revoking || duplicateId || !grantId.trim() || !agentId.trim() || !serverId.trim()}
                         onClick={event => {
+                          if (!scope || reviewedWorkspace() !== scope) return;
                           trigger.current = event.currentTarget;
-                          setTarget({ grant: { ...grant }, filter: { server, agent } });
+                          setTarget({ grant: { ...grant }, filter: { server, agent }, scope });
                         }}
                       >
                         <Ban />
-                        {revoking ? '…' : t.revoke}
+                        {revoking ? '…' : retryable ? t.retry : t.revoke}
                       </Button>
                     ) : (
                       <span className="text-muted-foreground">—</span>
@@ -329,7 +400,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
         open={target !== null}
         onOpenChange={(open) => { if (!open) setTarget(null); }}
         title={details ? formatMessage(t.revokeTitle, {
-          agent: details.agentName ?? details.agentId,
+          agent: targetAgentLabel ?? details.agentId,
           server: details.serverName ?? details.serverId,
         }) : ''}
         description={details && (
@@ -342,7 +413,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
             <span>{t.revokeHint}</span>
           </span>
         )}
-        confirmLabel={t.revoke}
+        confirmLabel={targetProblem !== undefined ? t.retry : t.revoke}
         destructive
         focusTitleOnOpen
         isPending={revoke.isPending || grants.isFetching}
@@ -354,7 +425,14 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
           }
         }}
         onConfirm={confirmRevoke}
-      />
+      >
+        {targetProblem !== undefined && !revoke.isPending && (
+          <div role="alert" className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm wrap-anywhere">
+            <p className="font-semibold text-destructive">{t.revokeUnfinished}</p>
+            {targetProblem && <p>{targetProblem}</p>}
+          </div>
+        )}
+      </ConfirmDialog>
     </>
   );
 }

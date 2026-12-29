@@ -126,7 +126,7 @@ public static class ConnectCommand
         // inference point — register inference points with `korat agent add`.
         var agentOption = new Option<string?>("--agent",
             description: "Stable MCP consumer identity (auto-created on first use). " +
-                         "This names the MCP client, NOT an inference point (see `korat agent`). " +
+                         "This names the MCP client. " +
                          "Use different names for different MCP clients on the same machine " +
                          "so each gets its own permissions. Omit to reuse `default`.");
         // Back-compat hidden alias. When supplied, it overrides the agent's persisted
@@ -149,16 +149,16 @@ public static class ConnectCommand
             IsHidden = true
         };
         var spaceOption = new Option<bool>("--space", "Legacy consumer mode; no longer supported.") { IsHidden = true };
-        // 031: E2E encryption policy. prefer=offer, fallback to plaintext with warning.
-        // require=offer, fail-closed if the handshake is not completed. off=no offer.
+        // 031: E2E encryption policy. The handshake belongs to the consumer modes that Р24
+        // disabled, so today `require` can only fail and the other two change nothing.
         var e2eOption = new Option<E2ePolicy>("--e2e",
             () => E2ePolicy.Prefer,
-            "E2E encryption policy: prefer (default, fallback to plaintext with warning), " +
-            "require (fail-closed: close session if E2E cannot be established), off (no offer).");
+            "End-to-end encryption policy. No supported way to use an MCP server has end-to-end " +
+            "encryption today: `prefer` (default) and `off` change nothing, `require` fails.");
         // #104: keep the default E2E output calm + plain; gate protocol detail behind --verbose.
         var verboseOption = new Option<bool>(
             new[] { "--verbose", "-v" },
-            "Show protocol-level detail (E2E handshake diagnostics) on stderr.");
+            "Show protocol-level detail on stderr.");
         command.AddArgument(serverArg);
         command.AddOption(sendOption);
         command.AddOption(waitResponseOption);
@@ -434,6 +434,18 @@ public static class ConnectCommand
             return;
         }
 
+        // The modes above were the only ones with a handshake. Without this, `require` would be
+        // accepted and silently ignored.
+        if (e2ePolicy == E2ePolicy.Require)
+        {
+            Console.Error.WriteLine(
+                "--e2e=require cannot be met: no supported way to use an MCP server has end-to-end encryption today.");
+            Console.Error.WriteLine(
+                "The hub can read messages while it relays them. Run without --e2e=require to accept that.");
+            Environment.ExitCode = 1;
+            return;
+        }
+
         // A3: created before anything else so even the earliest fatal exits (before any
         // identity is loaded) leave a trace when --bridge was requested.
         var bridgeLog = new BridgeLogContext(bridge, agentName);
@@ -441,7 +453,8 @@ public static class ConnectCommand
         // SP4: require CliCredentials (Bearer) — the legacy owner-token path is retired
         // from the CLI. Run `korat login` to obtain credentials before connecting.
         var credStore = new CredentialStore();
-        var cliCreds = await credStore.LoadAsync();
+        // The hub ends the stream when the token expires, and an approval takes a while.
+        var cliCreds = await credStore.LoadAsync(GetApprovalTimeout());
 
         if (cliCreds is null)
         {

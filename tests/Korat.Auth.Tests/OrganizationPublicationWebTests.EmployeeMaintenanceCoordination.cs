@@ -45,8 +45,10 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(2, probe.BetweenTransactions.Count);
                 var pid = Assert.Single(probe.BetweenTransactions.Distinct());
                 Assert.All(probe.WritePids, actual => Assert.Equal(pid, actual));
-                Assert.Equal(0, await CoordinationLockCountAsync(card, slot));
                 Assert.Equal(0, card.MaintenanceGate.TrackedActivationCount);
+                if (loss == MaintenanceLoss.Connection)
+                    await WaitForClosedWriterAsync(card.Db, pid);
+                Assert.Equal(0, await CoordinationLockCountAsync(card, slot));
             }
 
             foreach (var loss in new[] { MaintenanceLoss.Connection, MaintenanceLoss.Lock })
@@ -67,6 +69,18 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(MemberToolStatus.Current, completed.Status);
             }
         }, maintenance: true, reviewSeconds: 120);
+
+    // CloseAsync closes the client socket. PostgreSQL can still be tearing down
+    // that unpooled backend. Never wait for an arbitrary slot holder to go away.
+    private static async Task WaitForClosedWriterAsync(KoratDbContext monitor, int pid)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        while (await monitor.Database.SqlQuery<bool>($"""
+            SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity
+                WHERE datname = current_database() AND pid = {pid}) AS "Value"
+            """).SingleAsync(deadline.Token))
+            await Task.Delay(5, deadline.Token);
+    }
 
     // Observe the real recorder at the factory boundary before it begins each transaction.
     // The monitor uses the fixture connection. Sample the actual reservation

@@ -1,0 +1,8 @@
+{
+  "name": "@korat-check/launcher",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Answers every line with the arguments it was started with. For LauncherTests.",
+  "bin": { "korat-launcher-check": "server.js" },
+  "files": ["server.js"]
+}

@@ -5,6 +5,7 @@ using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.GrainInterfaces;
 using Korat.Relay.V1;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Korat.Auth.Tests.SpaceMcp;
@@ -189,9 +190,9 @@ public sealed partial class MemberCatalogTests
         MemberServicePin pin, ConsumerId consumer, IMemberServicePolicy policy, MemberReceiverReservation receiver,
         SessionId session, ConnectionId connection, SessionRoutingTable table, MemberToolObserver observer,
         Func<CancellationToken, Task<MemberToolWorkerStamp?>> readWorker, bool cold = false,
-        ILogger<SpaceMcpAggregatorGrain>? logger = null)
+        ILogger<SpaceMcpAggregatorGrain>? logger = null, IHostApplicationLifetime? hub = null)
     {
-        var grain = Grain(pin, policy, logger);
+        var grain = Grain(pin, policy, logger, hub);
         Space(grain) = new(pin.SpaceId);
         Owner(grain) = new(pin.OwnerId);
         Consumer(grain) = consumer;

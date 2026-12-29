@@ -37,10 +37,10 @@ describe('StatusBadge', () => {
   });
 
   it('renders tooltip content when tooltip prop is provided and the badge is hovered', async () => {
-    render(<StatusBadge tone="warn" label="unavailable" tooltip="Run korat service start" />);
+    render(<StatusBadge tone="warn" label="unavailable" tooltip="Run korat service reinstall" />);
     expect(screen.queryByRole('tooltip')).toBeNull();
     expect(await hoverTooltip('unavailable')).toHaveTextContent(
-      'Run korat service start',
+      'Run korat service reinstall',
     );
   });
 
@@ -71,9 +71,9 @@ describe('ServerAvailabilityBadge', () => {
     expect(await hoverTooltip('Available')).toHaveTextContent(/publisher runtime is online/i);
   });
 
-  it('Unavailable tooltip mentions korat service start', async () => {
+  it('Unavailable tooltip mentions korat service reinstall', async () => {
     render(<ServerAvailabilityBadge availability="Unavailable" />);
-    expect(await hoverTooltip('Unavailable')).toHaveTextContent(/korat service start/i);
+    expect(await hoverTooltip('Unavailable')).toHaveTextContent(/korat service reinstall/i);
   });
 
   it('Disabled tooltip mentions administratively disabled', async () => {
@@ -116,9 +116,9 @@ describe('NodeStatusBadge', () => {
     expect(await hoverTooltip('Online')).toHaveTextContent(/heartbeating/i);
   });
 
-  it('Offline tooltip mentions korat service start', async () => {
+  it('Offline tooltip mentions korat service reinstall', async () => {
     render(<NodeStatusBadge status="Offline" />);
-    expect(await hoverTooltip('Offline')).toHaveTextContent(/korat service start/i);
+    expect(await hoverTooltip('Offline')).toHaveTextContent(/korat service reinstall/i);
   });
 });
 
@@ -137,9 +137,9 @@ describe('McpServerStatusBadge', () => {
     expect(await hoverTooltip('Disabled')).toHaveTextContent(/administratively disabled/i);
   });
 
-  it('Unavailable tooltip mentions korat service start', async () => {
+  it('Unavailable tooltip mentions korat service reinstall', async () => {
     render(<McpServerStatusBadge status="Unavailable" />);
-    expect(await hoverTooltip('Unavailable')).toHaveTextContent(/korat service start/i);
+    expect(await hoverTooltip('Unavailable')).toHaveTextContent(/korat service reinstall/i);
   });
 
   it('NeedsReauth tooltip explains that OAuth must be authorized again', async () => {

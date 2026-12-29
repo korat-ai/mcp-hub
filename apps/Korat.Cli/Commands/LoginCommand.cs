@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
 using Korat.Cli.Auth;
@@ -25,8 +26,9 @@ public static class LoginCommand
         var issuerOption = new Option<string?>(
             "--issuer",
             getDefaultValue: () => null,
-            $"Sign-in provider to authenticate against. Defaults to ${SsoSettings.IssuerEnvVar} " +
-            $"or {SsoSettings.DefaultIssuer}.");
+            $"Sign-in provider to authenticate against. Defaults to ${SsoSettings.IssuerEnvVar}. " +
+            $"Without either, a hub that has no provider signs you in itself, and for any other hub " +
+            $"it is {SsoSettings.DefaultIssuer}.");
 
         var noBrowserOption = new Option<bool>(
             "--no-browser",
@@ -80,13 +82,19 @@ public static class LoginCommand
         CancellationToken ct,
         string? grpcUrl = null,
         LocalIdentityStore? identityStore = null,
-        string? issuerUrl = null)
+        string? issuerUrl = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         var output = outputWriter ?? Console.Out;
         var store = credentialStore ?? new CredentialStore();
 
         var normalizedUrl = cloudUrl.TrimEnd('/');
         var issuer = SsoSettings.ResolveIssuer(issuerUrl);
+
+        // Прочитать config.json до входа, а не после: с испорченным файлом вход закончился бы
+        // ошибкой уже после подтверждения в браузере, и подтверждать пришлось бы второй раз.
+        var idStore = identityStore ?? new LocalIdentityStore();
+        idStore.LoadOrCreate();
 
         // Два адресата, один обработчик. Вход идёт к провайдеру, а «кто я» спрашивается у
         // хаба — это разные хосты, поэтому и клиента два; в тестах оба ходят через один
@@ -99,50 +107,73 @@ public static class LoginCommand
         };
 
         // ── Run device flow ───────────────────────────────────────────────────
-        await output.WriteLineAsync($"  Signing in through {issuer}");
-        var deviceClient = new DeviceFlowClient(
-            providerHttp, issuer: issuer, output: output, noBrowser: noBrowser);
-        var creds = await deviceClient.LoginAsync(normalizedUrl, ct);
+        // A provider that the person named is used without asking the hub. Otherwise the hub
+        // knows whether it has one.
+        var hub = new HubSignIn(cloudHttp);
+        var atHub = !SsoSettings.IsIssuerChosen(issuerUrl) && await hub.AppliesAsync(ct);
+        CliCredentials creds;
+        var unused = TimeSpan.Zero;
+        if (atHub)
+        {
+            await output.WriteLineAsync($"  Signing in at {normalizedUrl}");
+            (creds, unused) = await hub.LoginAsync(normalizedUrl,
+                new DeviceApproval(output, TimeProvider.System, noBrowser, delay ?? Task.Delay), TimeProvider.System, ct);
+        }
+        else
+        {
+            await output.WriteLineAsync($"  Signing in through {issuer}");
+            creds = await new DeviceFlowClient(
+                providerHttp, issuer: issuer, output: output, noBrowser: noBrowser, delay: delay).LoginAsync(normalizedUrl, ct);
+        }
 
-        // ── Save credentials at mode 0600 ─────────────────────────────────────
-        await store.SaveAsync(creds, ct);
-
-        // ── Fetch account info via Bearer ─────────────────────────────────────
+        // ── Ask the hub whether it accepts the token ──────────────────────────
+        // Пропуск выдаёт провайдер, а принимает хаб. Спросить надо до сохранения: иначе
+        // отвергнутый пропуск затёр бы рабочий вход и отвечал бы 401 на каждой команде.
+        string? email = null;
+        var refused = false;
         try
         {
             using var meReq = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me");
             meReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", creds.AccessToken);
             using var meResp = await cloudHttp.SendAsync(meReq, ct);
+            refused = meResp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
             if (meResp.IsSuccessStatusCode)
             {
                 var me = (JsonObject?) await JsonNode.ParseAsync(
                     await meResp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-                var email = me?["email"]?.GetValue<string>();
-                if (!string.IsNullOrEmpty(email))
-                    await output.WriteLineAsync($"  Logged in as: {email}");
-            }
-            else if (meResp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-            {
-                // Пропуск настоящий, а вот человека за ним хаб пока не знает: связь между
-                // учётной записью провайдера и учётной записью хаба заводится один раз,
-                // входом в браузере. Промолчать здесь — значит отдать человеку рабочий на
-                // вид пропуск, который назавтра ответит 401 на каждой команде.
-                await output.WriteLineAsync(
-                    $"  Signed in, but {normalizedUrl} does not recognize this account yet.");
-                await output.WriteLineAsync(
-                    $"  Sign in once at {normalizedUrl} in a browser to link it, then re-run `korat login`.");
+                email = me?["email"]?.GetValue<string>();
             }
         }
         catch
         {
-            // Не смертельно — учётные данные уже сохранены.
+            // Не смертельно: недоступный хаб пропуск не отвергал.
         }
+
+        // Хаб отвечает одинаково, не доверяет ли он провайдеру или не знает этого человека,
+        // поэтому названы обе причины.
+        if (refused && atHub)
+            throw new InvalidOperationException(
+                $"{normalizedUrl} issued a sign-in but does not accept it, so the credentials were not saved. " +
+                "Ask its operator whether your account is active.");
+        if (refused)
+            throw new InvalidOperationException(
+                $"{normalizedUrl} does not accept this sign-in, so the credentials were not saved.{Environment.NewLine}" +
+                $"  Most likely this hub is not configured to accept sign-ins from {issuer}. " +
+                $"Its operator sets that provider as Sso:Issuer.{Environment.NewLine}" +
+                $"  If it is, your account there is not linked to a Korat account yet: " +
+                $"sign in once at {normalizedUrl}/signin/korat in a browser, then run `korat login` again.");
+
+        // ── Save credentials at mode 0600 ─────────────────────────────────────
+        await store.SaveAsync(creds, ct);
+        await output.WriteLineAsync("  Authorized.");
+        await output.WriteLineAsync();
+        if (!string.IsNullOrEmpty(email))
+            await output.WriteLineAsync($"  Logged in as: {email}");
 
         // ── Stitch the cloud host into the local node config ──────────────────
         // login authenticates AND points this machine's node at the cloud it logged
         // into. Without this, `korat up`/`connect` would dial the localhost dev default
         // baked into config.json and never reach the real cloud.
-        var idStore = identityStore ?? new LocalIdentityStore();
         var identity = idStore.LoadOrCreate();
         identity.CloudUrl = normalizedUrl;
         identity.CloudGrpcUrl = ResolveGrpcUrl(normalizedUrl, grpcUrl);
@@ -150,14 +181,23 @@ public static class LoginCommand
 
         await output.WriteLineAsync($"  Cloud: {normalizedUrl} · gateway: {identity.CloudGrpcUrl}");
 
-        // Дата тут больше не годится: пропуск живёт часы, и «Expires: 2026-08-09» читалось
-        // бы как «до конца дня». Важно другое — обновится ли он сам.
-        var renewal = string.IsNullOrWhiteSpace(creds.RefreshToken)
-            ? "no refresh token — `korat login` will be needed again when it expires"
-            : "renews automatically";
-        await output.WriteLineAsync(
-            $"  Credentials saved. Scope: {creds.Scope}. Access token expires " +
-            $"{creds.ExpiresAt:yyyy-MM-dd HH:mm} UTC ({renewal}).");
+        if (atHub)
+        {
+            await output.WriteLineAsync(
+                $"  Credentials saved. This sign-in ends on {creds.ExpiresAt:yyyy-MM-dd}, or earlier after " +
+                $"{unused.TotalDays:F0} days without use. Then run `korat login` again.");
+        }
+        else
+        {
+            // Дата тут больше не годится: пропуск живёт часы, и «Expires: 2026-08-09» читалось
+            // бы как «до конца дня». Важно другое — обновится ли он сам.
+            var renewal = string.IsNullOrWhiteSpace(creds.RefreshToken)
+                ? "no refresh token — `korat login` will be needed again when it expires"
+                : "renews automatically";
+            await output.WriteLineAsync(
+                $"  Credentials saved. Scope: {creds.Scope}. Access token expires " +
+                $"{creds.ExpiresAt:yyyy-MM-dd HH:mm} UTC ({renewal}).");
+        }
 
         // #93/#100: surface the golden-path next steps so a fresh login has somewhere to go.
         await output.WriteLineAsync(string.Empty);

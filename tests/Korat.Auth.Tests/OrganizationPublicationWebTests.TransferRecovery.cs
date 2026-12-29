@@ -67,7 +67,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             await VerifyUnknownAsync();
-            await db.Database.MigrateAsync(ct);
+            await UpgradeMemberFixtureAsync(db, ct);
             Assert.Empty(await db.Set<MemberTransferCoverage>().ToListAsync(ct));
             await VerifyUnknownAsync();
         }, initialMigration: TransferMigration);

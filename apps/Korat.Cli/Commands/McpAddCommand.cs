@@ -14,9 +14,21 @@ public static class McpAddCommand
             "Full launch command (the executable plus optional args, " +
             "e.g. \"dotnet run --project apps/Korat.Demo.EchoMcp\")");
         commandOption.IsRequired = true;
+        var encryptedOnlyOption = new Option<bool?>("--encrypted-only",
+            "Refuse every session that is not end-to-end encrypted. Only `korat connect` can use the server then. " +
+            "Keeps its value when you add the server again; turn it off with --encrypted-only=false.")
+        { Arity = ArgumentArity.ZeroOrOne };
         command.AddArgument(nameArg);
         command.AddOption(commandOption);
-        command.SetHandler(AddAsync, nameArg, commandOption);
+        command.AddOption(encryptedOnlyOption);
+        command.SetHandler(context =>
+        {
+            var arguments = context.ParseResult;
+            // Without a value the option means true.
+            bool? encryptedOnly = arguments.FindResultFor(encryptedOnlyOption) is null
+                ? null : arguments.GetValueForOption(encryptedOnlyOption) ?? true;
+            return AddAsync(arguments.GetValueForArgument(nameArg), arguments.GetValueForOption(commandOption)!, encryptedOnly);
+        });
         return command;
     }
 
@@ -54,7 +66,7 @@ public static class McpAddCommand
         return true;
     }
 
-    private static async Task AddAsync(string name, string commandLine)
+    private static async Task AddAsync(string name, string commandLine, bool? encryptedOnly)
     {
         // #105: validate the name before doing any I/O (mirrors agent-add UX).
         if (!TryValidateName(name, out var nameError))
@@ -76,7 +88,9 @@ public static class McpAddCommand
         {
             DisplayName = name,
             LaunchCommand = launchCommand,
-            LaunchArguments = launchArguments
+            LaunchArguments = launchArguments,
+            // Never lost by adding the server again with another command.
+            EncryptedOnly = encryptedOnly ?? (isUpdate && identity.McpServers[existingIndex].EncryptedOnly),
         };
         if (isUpdate)
             identity.McpServers[existingIndex] = local;
@@ -89,6 +103,9 @@ public static class McpAddCommand
             Console.WriteLine($"Updated existing MCP server '{name}' ({commandLine}).");
         else
             Console.WriteLine($"Registered MCP server '{name}' ({commandLine}).");
+
+        if (local.EncryptedOnly)
+            Console.WriteLine($"It accepts only end-to-end encrypted sessions. On the other computer: korat connect \"{name}\" --agent <app> --setup");
 
         // Check whether the node service is running and hint accordingly.
         var ctrl = GetController();
@@ -149,53 +166,53 @@ public static class McpAddCommand
     }
 
     /// <summary>
-    /// Tokenizes an argument string into individual argument tokens, honoring
-    /// double-quoted segments (which may contain spaces). Unmatched opening
-    /// quotes cause the remainder of the string to be treated as a single token.
+    /// Splits an argument string into the arguments the server process receives. The hub is told
+    /// this list and the owner approves it, so the rules are those of
+    /// <see cref="System.Diagnostics.ProcessStartInfo.Arguments"/>, which starts the process:
+    /// spaces and tabs separate, double quotes group, a doubled quote inside quotes or a backslash
+    /// before a quote gives a quote, and an unmatched quote runs to the end.
     /// Examples:
     ///   "run --project foo"          → ["run", "--project", "foo"]
     ///   "--name \"my server\""       → ["--name", "my server"]
+    ///   "--name \"\""                → ["--name", ""]
     ///   ""                           → []
     ///   "  a  b  "                   → ["a", "b"]
     ///   "\"unterminated"             → ["unterminated"]
     /// </summary>
     internal static string[] TokenizeArgs(string arguments)
     {
-        if (string.IsNullOrWhiteSpace(arguments))
-            return [];
-
         var tokens = new List<string>();
-        var current = new System.Text.StringBuilder();
-        var inQuote = false;
         var s = arguments.AsSpan();
-
-        for (int i = 0; i < s.Length; i++)
+        var i = 0;
+        while (true)
         {
-            var c = s[i];
-            if (c == '"')
-            {
-                inQuote = !inQuote;
-                // Don't include the quote character in the token.
-                continue;
-            }
+            while (i < s.Length && s[i] is ' ' or '\t') i++;
+            if (i == s.Length) return [.. tokens];
 
-            if (c == ' ' && !inQuote)
+            var current = new System.Text.StringBuilder();
+            var inQuote = false;
+            for (; i < s.Length && (inQuote || s[i] is not (' ' or '\t')); i++)
             {
-                if (current.Length > 0)
+                var backslashes = 0;
+                while (i < s.Length && s[i] == '\\') { i++; backslashes++; }
+                var beforeQuote = i < s.Length && s[i] == '"';
+                current.Append('\\', beforeQuote ? backslashes / 2 : backslashes);
+
+                if (beforeQuote && backslashes % 2 == 1)
+                    current.Append('"');
+                else if (beforeQuote && inQuote && i + 1 < s.Length && s[i + 1] == '"')
                 {
-                    tokens.Add(current.ToString());
-                    current.Clear();
+                    current.Append('"');
+                    i++;
                 }
-                continue;
+                else if (beforeQuote)
+                    inQuote = !inQuote;
+                else if (backslashes > 0)
+                    i--; // The character after the backslashes is read in the next round.
+                else
+                    current.Append(s[i]);
             }
-
-            current.Append(c);
-        }
-
-        // Flush any remaining token (also handles unterminated quote).
-        if (current.Length > 0)
             tokens.Add(current.ToString());
-
-        return [.. tokens];
+        }
     }
 }

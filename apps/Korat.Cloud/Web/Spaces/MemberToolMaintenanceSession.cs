@@ -39,7 +39,9 @@ internal sealed class MemberToolMaintenanceSession : IAsyncDisposable
             Pooling = false, Multiplexing = false, Enlist = false,
             Timeout = 5, CommandTimeout = 5, CancellationTimeout = 500
         };
-        var connection = new NpgsqlConnection(settings.ConnectionString);
+        // A data source can omit connection details from the public string.
+        // Clone through the driver while keeping the dedicated session unpooled.
+        var connection = await template.CloneWithAsync(settings.ConnectionString, ct);
         try
         {
             db.Database.SetDbConnection(connection, contextOwnsConnection: false);

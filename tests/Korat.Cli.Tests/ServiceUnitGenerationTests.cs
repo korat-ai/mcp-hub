@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Korat.Cli.Service;
 
 namespace Korat.Cli.Tests;
@@ -57,16 +58,18 @@ public class ServiceUnitGenerationTests
         Assert.Contains("<key>KeepAlive</key>", plist);
     }
 
-    [Fact]
+    [SkippableFact]
     public void LaunchdController_GeneratePlist_stdout_log_path()
     {
+        Skip.If(OperatingSystem.IsWindows(), "the path gets the separator of the system that runs the test");
         var plist = LaunchdController.GeneratePlist("/usr/local/bin/korat", "/home/user/.korat/logs", TestPath, TestHome);
         Assert.Contains("<string>/home/user/.korat/logs/service.out.log</string>", plist);
     }
 
-    [Fact]
+    [SkippableFact]
     public void LaunchdController_GeneratePlist_stderr_log_path()
     {
+        Skip.If(OperatingSystem.IsWindows(), "the path gets the separator of the system that runs the test");
         var plist = LaunchdController.GeneratePlist("/usr/local/bin/korat", "/home/user/.korat/logs", TestPath, TestHome);
         Assert.Contains("<string>/home/user/.korat/logs/service.err.log</string>", plist);
     }
@@ -135,6 +138,30 @@ public class ServiceUnitGenerationTests
     // SystemdController — unit file generation
     // ─────────────────────────────────────────────────────────────────────────
 
+    /// <summary>Lines in the form of /proc/self/cgroup, for cgroup v2 and v1.</summary>
+    [Theory]
+    [InlineData("0::/user.slice/user-1000.slice/user@1000.service/app.slice/korat-node.service\n", true)]
+    [InlineData("0::/user.slice/user-1000.slice/user@1000.service/app.slice/korat-node.service/of-the-server\n", true)]
+    [InlineData("9:name=systemd:/user.slice/user@1000.service/app.slice/korat-node.service\n8:pids:/\n0::/\n", true)] // cgroup v1
+    [InlineData("0::/user.slice/user-1000.slice/session-3.scope\n", false)] // a terminal
+    [InlineData("0::/user.slice/user-1000.slice/user@1000.service/app.slice/another-korat-node.service\n", false)]
+    [InlineData("0::/user.slice/user-1000.slice/user@1000.service/app.slice/korat-node.service.d:x\n", false)]
+    [InlineData("0::/\n", false)] // a container
+    [InlineData("", false)]
+    public void SystemdController_knows_a_command_that_ends_together_with_the_service(string controlGroups, bool expected) =>
+        Assert.Equal(expected, SystemdController.BelongsToService(controlGroups));
+
+    [Fact]
+    public void SystemdController_goes_on_when_it_cannot_read_the_control_groups() =>
+        Assert.False(SystemdController.RunsInService(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
+
+    [SkippableFact]
+    public void SystemdController_does_not_take_a_command_from_outside_for_one_of_the_service()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "only Linux has systemd");
+        Assert.False(new SystemdController().StoppingEndsThisCommand());
+    }
+
     [Fact]
     public void SystemdController_GenerateUnit_contains_ExecStart()
     {
@@ -187,15 +214,6 @@ public class ServiceUnitGenerationTests
     }
 
     [Fact]
-    public void SystemdController_GenerateUnit_quotes_path_with_spaces()
-    {
-        // FIX-4: a path with spaces must remain intact inside double quotes so systemd
-        // does not split it on whitespace.
-        var unit = SystemdController.GenerateUnit("/opt/korat/korat", TestPath, TestHome);
-        Assert.Contains("ExecStart=\"/opt/korat/korat\" service run", unit);
-    }
-
-    [Fact]
     public void SystemdController_GenerateUnit_contains_WorkingDirectory()
     {
         var unit = SystemdController.GenerateUnit("/usr/local/bin/korat", TestPath, TestHome);
@@ -211,16 +229,62 @@ public class ServiceUnitGenerationTests
     }
 
     [Fact]
-    public void SystemdController_GenerateUnit_contains_PATH_environment()
+    public void SystemdController_GenerateUnit_escapes_each_field_by_its_own_rules()
     {
-        var unit = SystemdController.GenerateUnit("/usr/local/bin/korat", TestPath, TestHome);
-        Assert.Contains($"Environment=PATH={TestPath}", unit);
+        var unit = SystemdController.GenerateUnit("/opt/my apps/100%/korat", "/bin:/a b/50%:/q\"x:/back\\slash", "/home/my home/5%");
+
+        var lines = unit.ReplaceLineEndings("\n").Split('\n');
+        Assert.Contains("""ExecStart="/opt/my apps/100%%/korat" service run""", lines);
+        Assert.Contains(""" Environment="PATH=/bin:/a b/50%%:/q\"x:/back\\slash" """.Trim(), lines);
+        Assert.Contains(""" Environment="HOME=/home/my home/5%%" """.Trim(), lines);
+        Assert.Contains("WorkingDirectory=/home/my home/5%%", lines);
     }
 
-    [Fact]
-    public void SystemdController_GenerateUnit_contains_HOME_environment()
+    /// <summary>
+    /// The real systemd reads the unit and prints what it understood. It starts nothing: the test mode
+    /// ends before that. The program's path has no quote and no backslash here, systemd never accepts those.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("/opt/korat/korat", "/usr/local/bin:/usr/bin:/bin", "/home/me")]
+    [InlineData("/opt/my apps/korat", "/usr/bin:/mnt/c/Program Files/nodejs:/home/me/.local/bin", "/home/my home")]
+    [InlineData("/opt/100%/%h/$x/korat", "/usr/bin:/50% off:/%h/bin:/q\"x:/it's:/$HOME/bin:/back\\slash\\n:/last", "/home/%u's \\ \"home\"")]
+    public async Task Systemd_reads_the_paths_exactly_as_they_were(string exe, string path, string home)
     {
-        var unit = SystemdController.GenerateUnit("/usr/local/bin/korat", TestPath, TestHome);
-        Assert.Contains($"Environment=HOME={TestHome}", unit);
+        const string systemd = "/usr/lib/systemd/systemd";
+        // GitHub's Linux machines have all of this. There the test has to run.
+        Skip.If(Environment.GetEnvironmentVariable("GITHUB_ACTIONS") is null &&
+            (Environment.IsPrivilegedProcess || !File.Exists(systemd) || !Directory.Exists("/run/systemd/system")),
+            "needs a Linux machine that systemd started, and a user other than root");
+        Skip.IfNot(OperatingSystem.IsLinux(), "only Linux has systemd");
+        var directory = Directory.CreateTempSubdirectory("korat-unit-").FullName;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory, SystemdController.UnitName),
+                SystemdController.GenerateUnit(exe, path, home));
+            foreach (var target in new[] { "basic.target", "shutdown.target", "default.target" })
+                await File.WriteAllTextAsync(Path.Combine(directory, target), "[Unit]\nDescription=stand-in\n");
+            var start = new ProcessStartInfo(systemd, ["--user", "--test", "--unit=" + SystemdController.UnitName])
+            {
+                RedirectStandardOutput = true,
+                Environment = { ["SYSTEMD_UNIT_PATH"] = directory, ["XDG_RUNTIME_DIR"] = directory }
+            };
+            using var process = Process.Start(start)!;
+            var output = await process.StandardOutput.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            await process.WaitForExitAsync();
+
+            Assert.Equal(0, process.ExitCode);
+            var unit = output[output.IndexOf($"-> Unit {SystemdController.UnitName}:", StringComparison.Ordinal)..];
+            var lines = unit.Split('\n').Select(line => line.Trim()).ToList();
+            Assert.Equal("WorkingDirectory: " + home, lines.First(line => line.StartsWith("WorkingDirectory: ")));
+            Assert.Equal(["Environment: PATH=" + path, "Environment: HOME=" + home],
+                lines.Where(line => line.StartsWith("Environment: ")).Take(2));
+            // Printed for a shell, with quotes and backslashes where one needs them.
+            Assert.Equal($"Command Line: {exe} service run",
+                lines.First(line => line.StartsWith("Command Line: ")).Replace("\"", "").Replace("\\", ""));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 }

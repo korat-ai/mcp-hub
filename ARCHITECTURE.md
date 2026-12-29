@@ -178,8 +178,8 @@ from a frame.
   server-minted Space-MCP consumers.
 - Relay payloads are never persisted or intentionally logged. Metadata and byte
   counts are persisted.
-- Runtime-to-runtime sessions can negotiate per-session E2E encryption.
-  `--e2e=require` fails closed; `--e2e=prefer` may fall back with a warning.
+- `korat connect` gives one local app of the Space's owner an end-to-end encrypted
+  session with a publisher runtime. It has no plaintext fallback.
 - HTTP MCP and Space-MCP backend legs terminate in the Cloud and therefore
   cannot provide end-to-end confidentiality from consumer to publisher.
 

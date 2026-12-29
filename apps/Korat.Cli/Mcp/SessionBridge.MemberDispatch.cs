@@ -17,6 +17,7 @@ internal sealed partial class SessionBridge
     // Keep the outcome when completed tasks leave the bounded set. Do not
     // retain exceptions containing local program details.
     private volatile bool _exitUnconfirmed;
+    private readonly Action? _reportUnconfirmedExit;
     private readonly Func<IReadOnlyList<LocalMcpServer>>? _readServers;
     private readonly Func<McpServerSpec, IMcpServerProcess>? _launch;
     private readonly TimeProvider _clock;
@@ -241,15 +242,7 @@ internal sealed partial class SessionBridge
         _members.Remove(id, out var member);
         RememberClosed(id);
         if (member is null && _closing.Count >= MaxSessions) return;
-        var notification = Task.Run(async () =>
-        {
-            try
-            {
-                using var timeout = new CancellationTokenSource(MemberDispatchProtocol.Lifetime);
-                await _gateway.SendCloseSessionAsync(id, "member-closed", timeout.Token).WaitAsync(timeout.Token);
-            }
-            catch { /* best effort */ }
-        });
+        var notification = Task.Run(() => NotifyClosedAsync(id, "member-closed"));
         if (member is null)
         {
             _closing.Add(notification);
@@ -275,7 +268,7 @@ internal sealed partial class SessionBridge
                     stopped = true;
                 }
             }
-            catch { _exitUnconfirmed = true; }
+            catch { ExitUnconfirmed(); }
             if (stopped && member.RequestStopReceipt)
                 await TryReportMemberStoppedAsync(member);
             try { await callbacks; }

@@ -397,6 +397,7 @@ esac''')
             "os": "linux", "architecture": "amd64",
             "config": {
                 "Entrypoint": ["dotnet", "Korat.Cloud.dll"],
+                "User": "1654",
                 "Labels": {"org.opencontainers.image.revision": SHA},
                 "Env": ["KORAT_GIT_SHA=" + SHA],
             },
@@ -411,7 +412,7 @@ esac""")
         self.fake("docker", """
 case "$1" in
   run)
-    test "$*" = "run --rm --network none --entrypoint dotnet reviewed-image:check --list-runtimes"
+    test "$*" = "run --rm --read-only --network none --entrypoint dotnet reviewed-image:check --list-runtimes"
     printf 'Microsoft.AspNetCore.App %s [/dotnet]\n' "${RUNTIME:-10.0.16}" ;;
   create) test "$*" = "create reviewed-image:check" && echo stopped ;;
   cp) test "$2" != "${MISSING:-}" && echo content > "$3" ;;
@@ -431,6 +432,9 @@ esac""")
                 self.assertNotEqual(run(MISSING=missing).returncode, 0)
         for key, invalid in [
             ("Entrypoint", ["dotnet", "Other.dll"]),
+            ("User", ""),
+            ("User", "0"),
+            ("User", "app"),
             ("Labels", {"org.opencontainers.image.revision": "a" * 40}),
             ("Env", ["KORAT_GIT_SHA=dev"]),
         ]:
@@ -1030,6 +1034,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         web = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
         snapshot = f"{AUTH_PROJECT}.SpaceMcp.MemberToolSnapshotTests"
         storage = f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests"
+        grants = f"{PERSISTENCE_PROJECT}.GrantRepositoryTests"
         worker = f"{AUTH_PROJECT}.MemberToolWorkerTests"
         witness = f"{AUTH_PROJECT}.SpaceMcp.MemberToolWitnessTests"
         comparison = f"{AUTH_PROJECT}.SpaceMcp.MemberToolComparisonTests"
@@ -1042,7 +1047,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         routing = f"{AUTH_PROJECT}.SessionRoutingTableTests"
         policy = f"{AUTH_PROJECT}.SpaceMcp.MemberActionPolicyTests"
         rules = f"{AUTH_PROJECT}.SpaceMcp.MemberActionRulesTests"
-        required = {web, snapshot, storage, worker, witness, comparison, display, fields, overview,
+        required = {web, snapshot, storage, grants, worker, witness, comparison, display, fields, overview,
                     catalog, http, routing, policy, rules, definitions_class}
         critical = [
             (web, 'RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody(telemetry: False, afterUpdate: False, transient: False)'),
@@ -1117,6 +1122,14 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'RegisteredActionHttpRetainsOneAttemptAcrossTheCommitGap(telemetry: True, outcome: "expire")'),
             (web, 'RegisteredActionHttpRetainsOneAttemptAcrossTheCommitGap(telemetry: False, outcome: "withdraw")'),
             (web, 'RegisteredActionHttpRetainsOneAttemptAcrossTheCommitGap(telemetry: True, outcome: "withdraw")'),
+            (web, 'RegisteredActionHttpStopsBeforeSendingTheAnswer(telemetry: False, stage: "binding")'),
+            (web, 'RegisteredActionHttpStopsBeforeSendingTheAnswer(telemetry: True, stage: "binding")'),
+            (web, 'RegisteredActionHttpStopsBeforeSendingTheAnswer(telemetry: False, stage: "admission")'),
+            (web, 'RegisteredActionHttpStopsBeforeSendingTheAnswer(telemetry: True, stage: "admission")'),
+            (web, 'RegisteredActionHttpOrdersTheEditWithWriterInvocation(telemetry: False, outcome: "stop")'),
+            (web, 'RegisteredActionHttpOrdersTheEditWithWriterInvocation(telemetry: True, outcome: "stop")'),
+            (web, 'RegisteredActionHttpOrdersTheEditWithWriterInvocation(telemetry: False, outcome: "stop-partial")'),
+            (web, 'RegisteredActionHttpOrdersTheEditWithWriterInvocation(telemetry: True, outcome: "stop-partial")'),
             (web, 'RegisteredActionHttpOrdersTheEditWithWriterInvocation(telemetry: False, outcome: "return")'),
             (web, 'RegisteredActionHttpOrdersTheEditWithWriterInvocation(telemetry: True, outcome: "return")'),
             (web, 'RegisteredActionHttpOrdersTheEditWithWriterInvocation(telemetry: False, outcome: "withdraw")'),
@@ -1137,8 +1150,15 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'RegisteredActionHttpRejectsAChangedDecisionBeforeReservation(telemetry: True, change: "generation")'),
             (catalog, 'ActionHttpRpcOrdinaryCallSelectsOnceAndRechecksTheOriginalTicket'),
             (catalog, 'ActionHttpRpcCancelledAuthorityReadDoesNotWaitForProviderOrStartTheTool'),
+            (web, 'ServiceDeliveryChecksDirectoryDeadlineAcrossTheFinalBindingRead(expired: False)'),
+            (web, 'ServiceDeliveryChecksDirectoryDeadlineAcrossTheFinalBindingRead(expired: True)'),
+            (web, 'ActionHttpRpcStoppingTheAggregatorCancelsTheSourceWhileTheCallerRemainsLive'),
             (web, 'ActionHttpRpcPreservesOneSelectedCallAndValidatesBothWireForms'),
             (web, 'ActionHttpRpcHiddenAndUnknownAreIdenticalAndNotificationHasNoWrite'),
+            (grants, "ApproveAccessRequest_ReplacesAGrantOfAnotherDefinition_InPostgres"),
+            (storage, 'MemberCombinedLatestMigrationTargetMatchesSnapshot'),
+            (storage, 'MemberCombinedUpgradePreservesActionHistoryAndSupportsBothFlags'),
+            (storage, 'MemberCombinedUpgradePreservesExistingOwnerFlagsWhenAddingEarlierEmployeeMigrations'),
             (storage, 'MemberActionHttpOutputUpgradePreservesOrdinaryWritesAndLocalHistory'),
             (storage, 'MemberActionHttpOutputBindsOneWriteAndRollsBackMismatchesAndCoverage'),
             (storage, 'MemberActionHttpOutputRequiresReceiverInvocationAndNeverConfirmsSkipOrUncertainty'),

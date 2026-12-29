@@ -65,6 +65,8 @@ public sealed partial class OrganizationPublicationWebTests
             var command = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
             await CommitActivationAsync(first, member, command);
             var (key, _, request) = await ReadLiveBindingKeyAsync(db, command);
+            var deadline = clock.Now + DirectoryFixtureLifetime;
+            clock.Now = deadline.AddSeconds(-1);
             Assert.NotNull(await ResolveLiveBindingForTestAsync(second, key));
 
             var observer = new AdvanceLiveBindingClockOnCommit(clock);
@@ -72,7 +74,8 @@ public sealed partial class OrganizationPublicationWebTests
             observer.Armed = true;
             Assert.Null(await ResolveLiveBindingForTestAsync(readHost.Services, key));
             Assert.False(observer.Armed);
-            Assert.True(clock.Now < request.ExpiresAt);
+            Assert.True(clock.Now >= deadline);
+            Assert.True(clock.Now < request.ExpiresAt && clock.Now < member.ProofExpiresAt);
         }, directoryExpiry: true);
 
     private sealed class AdvanceLiveBindingClockOnCommit(ReviewClock clock) : DbTransactionInterceptor

@@ -91,6 +91,8 @@ public sealed partial class OrganizationPublicationWebTests
                 await tx.RollbackAsync();
             }
             await PreserveAsync(0);
+            // The rejected rollback already committed the later owner migration's Down.
+            await AddOwnerColumnsForMemberFixtureAsync(db);
             Assert.True(await opening.HandleAsync(handle));
             Assert.Equal(0, await InsertCountedHandleAsync(db, activation, handle));
             Assert.Equal(1, await InsertCountedHandleAsync(db, activation, MintIntentHandle(), Guid.NewGuid()));

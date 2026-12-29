@@ -56,9 +56,14 @@ public sealed partial class SpaceMcpAggregatorGrain(
     IGrainFactory grainFactory,
     SessionTerminator terminator,
     ILogger<SpaceMcpAggregatorGrain> logger,
-    IMemberServicePolicy? memberPolicy = null)
+    IMemberServicePolicy? memberPolicy = null,
+    IHostApplicationLifetime? hub = null)
     : Grain, ISpaceMcpAggregatorGrain, IMemberActionReceiverGrain
 {
+    // Orleans waits for the calls that a grain is working on when the hub stops. A server may take
+    // minutes to answer one, so every wait for a server ends with this.
+    private CancellationToken HubStopping => hub?.ApplicationStopping ?? CancellationToken.None;
+
     /// <summary>MCP protocol versions this aggregator can echo back on <c>initialize</c> (N4) —
     /// mirrors the Global Constraint's accepted set exactly (Task 7 rejects anything else with
     /// a per-request <c>400</c>, independent of this echo choice).</summary>
@@ -376,7 +381,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         await semaphore.WaitAsync(ct);
         try
         {
-            using var cts = ct.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(ct) : new CancellationTokenSource();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, HubStopping);
             cts.CancelAfter(PerBackendTimeout);
             await EnsureBackendOpenAsync(server, ctx, cts.Token);
         }
@@ -1076,7 +1081,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
             if (action is not null && bound is null) throw new BackendApprovalUnavailableException();
             sentAction = bound;
             var selected = bound?.Definition;
-            return await session.SendRequestAsync("tools/call", parameters, CancellationToken.None, SpaceBackendSession.ToolCallTimeout,
+            return await session.SendRequestAsync("tools/call", parameters, HubStopping, SpaceBackendSession.ToolCallTimeout,
                 () => IsCurrentBackend(session) && (bound?.Request.SameBackend() ?? true) && (selected is not null
                     ? CurrentActionForDelivery(route, selected) && (selected.Evidence is null || session.SessionId == selected.Evidence.Dispatch.SessionId)
                     : approval is not null && session.Approval == approval && _catalog.ApprovalFor(session.ServerId) == approval
@@ -1229,7 +1234,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         try
         {
-            using var cts = new CancellationTokenSource(PerBackendTimeout);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(HubStopping);
+            cts.CancelAfter(PerBackendTimeout);
             var server = await GetGrantedServerAsync(serverId, approval, cts.Token);
 
             if (_tornDown)

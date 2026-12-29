@@ -14,8 +14,13 @@ internal static class GrainExceptionExtensions
         {
             KoratErrorCode.NotFound => StatusCodes.Status404NotFound,
             KoratErrorCode.InvalidStateTransition => StatusCodes.Status409Conflict,
+            KoratErrorCode.DefinitionChanged => StatusCodes.Status409Conflict,
             _ => StatusCodes.Status400BadRequest
         };
-        return Results.Problem(KoratError.Message(domain.Code), statusCode: status);
+        // Both conflicts are 409, but only one of them is resolved by reviewing the request again.
+        var extensions = domain.Code == KoratErrorCode.DefinitionChanged
+            ? new Dictionary<string, object?> { ["code"] = "definition_changed" }
+            : null;
+        return Results.Problem(KoratError.Message(domain.Code), statusCode: status, extensions: extensions);
     }
 }
