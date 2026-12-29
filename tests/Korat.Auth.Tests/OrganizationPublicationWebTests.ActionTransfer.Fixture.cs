@@ -65,6 +65,9 @@ public sealed partial class OrganizationPublicationWebTests
         internal SessionRoutingTable Sender { get; set; } = null!;
         internal SessionRoutingTable Recipient => recipient;
 
+        // Independent sender state and observer subscription on the same connections.
+        internal ActionTransferNetwork ForPeer() => new(publisher, receiver, tap, recipient, sourceDb);
+
         internal async Task ListenAsync(Guid receiverId, CancellationToken ct)
         {
             Assert.Null(_wire);

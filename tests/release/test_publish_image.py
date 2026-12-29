@@ -1243,6 +1243,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (storage, 'MemberActionTransferSerializesReceiverAdmissionAndWithholdingInBothOrders'),
             (storage, 'MemberActionTransferUpgradePreservesOldWritersAndLocalHistory'),
             (web, 'ActionTransferASecondCompanyCanReturnWhileFirstReceiverWaits'),
+            (web, 'ActionTransferOverflowKeepsMissingReplyPendingAfterDrain'),
             (web, 'ActionTransferWaitsForNeighborWithoutRepeatingDelivery(stage: "publication")'),
             (web, 'ActionTransferWaitsForNeighborWithoutRepeatingDelivery(stage: "receiver")'),
             (web, 'ActionTransferEarlyReceiptWaitsForPublicationInvocation'),
