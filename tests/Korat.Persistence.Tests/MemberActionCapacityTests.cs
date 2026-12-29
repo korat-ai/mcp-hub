@@ -175,6 +175,13 @@ public sealed partial class MemberActivationStorageTests
                     rollback.Database.MigrateAsync(BeforeActionCapacity));
                 Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
                 Assert.Equal("MemberActionCapacityHistory", error.ConstraintName);
+                // EF commits each completed Down separately. The publisher column can
+                // already be gone, but the configured ceiling must stop this step.
+                var retained = db.Database.GetMigrations().TakeWhile(id => id != WithActionCapacity)
+                    .Append(WithActionCapacity);
+                Assert.Equal(retained, await db.Database.GetAppliedMigrationsAsync());
+
+                await db.Database.MigrateAsync();
                 Assert.Equal(db.Database.GetMigrations(), await db.Database.GetAppliedMigrationsAsync());
             }
         });

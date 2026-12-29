@@ -40,14 +40,19 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         await base.OnActivateAsync(cancellationToken);
     }
 
-    public async Task<Node> ConnectAsync(
+    public Task<Node> ConnectAsync(
         SpaceId spaceId, string displayName, GatewayId gatewayId,
         NodeKind kind = NodeKind.Publisher,
         IReadOnlyList<string>? capabilities = null,
         string? hostname = null,
         string? os = null,
         string? arch = null,
-        string? cliVersion = null)
+        string? cliVersion = null) =>
+        ConnectAsync(null, spaceId, displayName, gatewayId, kind, capabilities, hostname, os, arch, cliVersion);
+
+    private async Task<Node> ConnectAsync(ConnectionId? publisherConnection, SpaceId spaceId, string displayName,
+        GatewayId gatewayId, NodeKind kind, IReadOnlyList<string>? capabilities,
+        string? hostname, string? os, string? arch, string? cliVersion)
     {
         _publisherConnection = default;
         var now = Now();
@@ -71,6 +76,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
             Kind = kind,
             CurrentGatewayId = gatewayId,
             LastSeenAt = DateTimeOffset.UtcNow,
+            PublisherConnectionId = publisherConnection,
             CreatedAt = _state.CreatedAt == default ? now : _state.CreatedAt,
             UpdatedAt = now,
             // Preserve push-token fields from the previous state so a reconnect doesn't
@@ -104,7 +110,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         GatewayId gateway, IReadOnlyList<string>? capabilities, string? hostname, string? os, string? arch,
         string? version)
     {
-        var node = await ConnectAsync(space, displayName, gateway, NodeKind.Publisher,
+        var node = await ConnectAsync(connection, space, displayName, gateway, NodeKind.Publisher,
             capabilities, hostname, os, arch, version);
         _publisherConnection = connection;
         return node;
@@ -126,34 +132,28 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
 
     public Task<bool> IsCurrentAsync(ConnectionId connection) => Task.FromResult(IsCurrent(connection));
 
-    public async Task<DateTimeOffset?> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway)
+    public Task<bool> WasReplacedAsync(ConnectionId connection) => Task.FromResult(WasReplaced(connection));
+
+    private bool WasReplaced(ConnectionId connection) => connection != _state.PublisherConnectionId;
+
+    public async Task<PublisherPlace> HeartbeatPublisherAsync(ConnectionId connection, GatewayId gateway, bool resume)
     {
-        if (!IsCurrent(connection)) return null;
-        await HeartbeatAsync(gateway);
-        return _state.UpdatedAt;
+        var replaced = WasReplaced(connection);
+        if (!replaced && (resume || connection == _publisherConnection))
+        {
+            _publisherConnection = connection; // after a restart the grain knows it again
+            await HeartbeatAsync(gateway);
+            return PublisherPlace.Current;
+        }
+        // A newer connection can go without a word, with the Hub that had it. Its silence tells.
+        return replaced && NodePresenceRules.EffectiveStatus(_state) != NodeStatus.Offline
+            ? PublisherPlace.Waiting : PublisherPlace.ConnectAgain;
     }
 
-    public Task<bool?> WasReplacedAsync(ConnectionId connection, DateTimeOffset asOf) =>
-        Task.FromResult(WasReplaced(connection, asOf));
-
-    private bool? WasReplaced(ConnectionId connection, DateTimeOffset asOf)
+    public async Task<bool> DisconnectIfCurrentAsync(ConnectionId connection)
     {
-        if (!string.IsNullOrEmpty(_publisherConnection.Value)) return connection != _publisherConnection;
-        return _state.UpdatedAt == asOf ? false : null;
-    }
-
-    public async Task<DateTimeOffset?> HeartbeatPublisherAsync(ConnectionId connection, GatewayId gateway, DateTimeOffset asOf)
-    {
-        var current = _state.Id != default && WasReplaced(connection, asOf) is false;
-        if (current) _publisherConnection = connection; // after a restart the grain knows it again
-        await HeartbeatAsync(gateway);
-        return current ? _state.UpdatedAt : null;
-    }
-
-    public async Task<bool> DisconnectIfCurrentAsync(ConnectionId connection, DateTimeOffset asOf)
-    {
-        if (WasReplaced(connection, asOf) is not false) return false;
-        if (_state.Id != default) await MarkOfflineAsync(); // its owner may have removed it
+        if (WasReplaced(connection)) return false;
+        await MarkOfflineAsync();
         return true;
     }
 

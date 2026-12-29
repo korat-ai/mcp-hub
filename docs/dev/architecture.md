@@ -198,10 +198,24 @@ publisher. An instance that missed it stops using the earlier stream after 25
 seconds at the latest. When a stream ends, its cleanup ends the sessions of this
 stream only, and the grain marks the node offline only if no newer connection
 has replaced it. A restart makes the grain forget the connection. It then compares
-the time of the node's last change, which the stream has kept. If somebody else has
-changed the node since, the cleanup leaves the status and the other sessions alone.
+the time when the node was last seen, which the stream has kept. If the node has been
+seen since, the cleanup leaves the status and the other sessions alone.
 A new stream asks the grain before it takes its place. Until the answer has come,
 and also when it does not come, it ends no session.
+
+The earlier stream may stay open, because two programs of one computer can run at the
+same time: the service and `korat up`. The instance tells the replaced program that its
+sessions are over, so that it stops their servers. After that the program waits. Its
+heartbeats are answered, but they change neither the node's status nor the time when it
+was last seen, and the instance refuses its list of servers. It gets no work and cannot
+renew any. It can still confirm that work which it had started has stopped.
+
+With each heartbeat the grain also looks whether somebody serves. The newer program may
+have ended, or have been silent for so long that the node counts as offline
+(`NodePresenceRules`, 90 seconds). Then the instance ends the waiting stream, and the
+program connects again as a new publisher. A heartbeat alone never gives it the place
+back. It serves again within 30 seconds after the regular end of the newer program, and within
+two minutes after a silent one.
 
 Sessions of `korat connect` are end-to-end encrypted with keys from an ECDH
 exchange that the publisher signs. HTTP and Space-MCP legs terminate at the Cloud

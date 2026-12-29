@@ -85,6 +85,10 @@ class Program:
         return wait_for(f"{pattern!r} in {self._log.name}", look)
 
     @property
+    def id(self) -> int:
+        return self._process.pid
+
+    @property
     def exit_code(self) -> int | None:
         return self._process.poll()
 

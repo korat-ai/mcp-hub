@@ -254,7 +254,9 @@ korat up
 
 El comando `korat up` ejecuta el publicador en la terminal. Si la CLI está
 instalada, puedes usar `korat service install` para ejecutarlo en segundo
-plano. Consulta la disponibilidad con estos comandos.
+plano. Si ambos están en marcha, `korat up` atiende a las aplicaciones, y el
+servicio vuelve a atenderlas cuando `korat up` termina. Consulta la
+disponibilidad con estos comandos.
 
 ```bash
 korat status

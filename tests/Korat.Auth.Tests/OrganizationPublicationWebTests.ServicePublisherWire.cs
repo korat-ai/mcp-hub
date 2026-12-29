@@ -205,6 +205,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(FrameForwardOutcome.Delivered,
                 await routes.ForwardFrameWithOutcomeAsync(s.ClientNodeId, PublisherInput(s, 2), default, true));
             next.Empty();
+            // The replaced publisher hears only that its session is over.
+            Assert.Equal(id.Value, (await wire.Next()).CloseSession.SessionId);
             wire.Empty();
             await opened.CloseAsync();
         }, id);

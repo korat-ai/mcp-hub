@@ -201,6 +201,8 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.False(await routes.ForwardMemberOutputAsync(node, rejectedEpoch, PublisherLeaseOutput(first, 1), default));
             }
             member.Empty();
+            // The replaced publisher hears only that its session is over.
+            Assert.Equal(id.Value, (await publisher.Next()).CloseSession.SessionId);
             publisher.Empty();
 
             var output = PublisherLeaseOutput(first, 1).Frame;

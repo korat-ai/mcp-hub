@@ -67,8 +67,17 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
     public async Task RegisterNodeAsync(Node node)
     {
         await HydrateAsync(CancellationToken.None);
-        await repository.UpsertNodeAsync(node);
+        // The node's grain has stored it already, and perhaps a later connection since.
+        if (await repository.GetNodeAsync(node.Id) is null) await repository.UpsertNodeAsync(node);
         UpsertCachedNode(node);
+    }
+
+    // Asks here and not at the hub: whatever a later connection declares, it waits until this call has ended.
+    private async Task RequireLastPublisherAsync(NodeId publisher, ConnectionId connection)
+    {
+        if (connection != default
+            && await GrainFactory.GetGrain<IPublisherRegistrationGrain>(publisher.Value).WasReplacedAsync(connection))
+            throw new KoratDomainException(KoratErrorCode.PublisherReplaced);
     }
 
     /// <summary>
@@ -82,8 +91,10 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         (await PublishMcpServerWithOutcomeAsync(publisherNodeId, displayName, command, args)).Server;
 
     public async Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(
-        NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false)
+        NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false,
+        ConnectionId connection = default)
     {
+        await RequireLastPublisherAsync(publisherNodeId, connection);
         await HydrateAsync(CancellationToken.None);
         var spaceId = new SpaceId(this.GetPrimaryKeyString());
 
@@ -158,8 +169,9 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         return new McpServerPublishOutcome(published, null);
     }
 
-    public async Task UnpublishMcpServerAsync(NodeId publisherNodeId, McpServerId serverId)
+    public async Task UnpublishMcpServerAsync(NodeId publisherNodeId, McpServerId serverId, ConnectionId connection = default)
     {
+        await RequireLastPublisherAsync(publisherNodeId, connection);
         await HydrateAsync(CancellationToken.None);
 
         // No-op: server not in this Space's membership registry.
@@ -319,8 +331,10 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
     public async Task<IReadOnlyList<McpServer>> SyncMcpServersAsync(NodeId publisherNodeId, IReadOnlyList<McpServerSpec> servers) =>
         (await SyncMcpServersWithOutcomeAsync(publisherNodeId, servers)).Servers;
 
-    public async Task<McpServerSyncOutcome> SyncMcpServersWithOutcomeAsync(NodeId publisherNodeId, IReadOnlyList<McpServerSpec> servers)
+    public async Task<McpServerSyncOutcome> SyncMcpServersWithOutcomeAsync(
+        NodeId publisherNodeId, IReadOnlyList<McpServerSpec> servers, ConnectionId connection = default)
     {
+        await RequireLastPublisherAsync(publisherNodeId, connection);
         await HydrateAsync(CancellationToken.None);
 
         // 021 (Layer 1): declarative reconcile. ORDER MATTERS: upsert first so a server present

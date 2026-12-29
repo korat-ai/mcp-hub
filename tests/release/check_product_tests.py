@@ -713,7 +713,9 @@ PRODUCT_CASES = {
     f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
         "MemberCombinedLatestMigrationTargetMatchesSnapshot",
         "MemberCombinedUpgradePreservesActionHistoryAndSupportsBothFlags",
+        "MemberCombinedUpgradeAcceptsOldAndNewPublisherRows",
         "MemberCombinedUpgradePreservesExistingOwnerFlagsWhenAddingEarlierEmployeeMigrations",
+        "MemberCombinedUpgradePreservesExistingPublisherWhenAddingEarlierEmployeeMigrations",
         "MemberCombinedRefusedRollbackKeepsOwnerDecisionsAndOriginalActionIdentities",
         *(("MemberCombinedRollbackOrdersEachOwnerFlagBeforeDroppingColumns", f"server: {server}, session: {session}")
           for server, session in ((True, False), (False, True), (False, False))),

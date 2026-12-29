@@ -164,5 +164,11 @@ public enum KoratErrorCode
     /// The server accepts only end-to-end encrypted sessions, and this way of connecting ends in
     /// the hub.
     /// </summary>
-    EncryptionRequired
+    EncryptionRequired,
+
+    /// <summary>
+    /// A publisher changes its servers over a connection that a later one of the same node has replaced.
+    /// Only the later one decides about them.
+    /// </summary>
+    PublisherReplaced
 }

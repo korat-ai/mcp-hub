@@ -232,8 +232,9 @@ korat up
 ```
 
 `korat up` runs the publisher in the foreground. An installed CLI can use
-`korat service install` to run it in the background. Check availability with
-these commands.
+`korat service install` to run it in the background. If both run, `korat up`
+serves the apps, and the service takes over again after `korat up` has ended.
+Check availability with these commands.
 
 ```bash
 korat status

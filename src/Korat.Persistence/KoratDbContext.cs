@@ -124,6 +124,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
                 .HasConversion<string>()
                 .HasMaxLength(32)
                 .HasDefaultValue(NodeKind.Publisher);
+            e.Property(x => x.PublisherConnectionId).HasMaxLength(64);
             // Node host metadata (B3-review, low): client-controlled strings refreshed on every
             // hello — capped at varchar(256) so a hostile/buggy CLI can't persist unbounded text.
             // The gateway truncates to the same cap in NodeGatewayService.HandleHelloAsync.
@@ -461,6 +462,8 @@ public sealed class NodeRecord
     /// <summary>Gateway, через который узел сейчас online.</summary>
     public string? CurrentGatewayId { get; set; }
     public DateTimeOffset? LastSeenAt { get; set; }
+    /// <summary>The publisher connection that came last. Null = none since this column exists.</summary>
+    public string? PublisherConnectionId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 

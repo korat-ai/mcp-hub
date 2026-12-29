@@ -37,6 +37,7 @@ internal static class EntityMapping
         Kind = node.Kind,
         CurrentGatewayId = node.CurrentGatewayId?.Value,
         LastSeenAt = node.LastSeenAt,
+        PublisherConnectionId = node.PublisherConnectionId?.Value,
         CreatedAt = node.CreatedAt,
         UpdatedAt = node.UpdatedAt,
         // 030 (push-to-wake): nullable — null-round-trips cleanly for non-mobile nodes.
@@ -68,6 +69,7 @@ internal static class EntityMapping
         Kind = record.Kind,
         CurrentGatewayId = record.CurrentGatewayId is null ? null : new GatewayId(record.CurrentGatewayId),
         LastSeenAt = record.LastSeenAt,
+        PublisherConnectionId = record.PublisherConnectionId is null ? null : new ConnectionId(record.PublisherConnectionId),
         CreatedAt = record.CreatedAt,
         UpdatedAt = record.UpdatedAt,
         // 030 (push-to-wake): nullable — old rows have null; new mobile rows carry token.

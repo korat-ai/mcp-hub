@@ -32,6 +32,11 @@ public sealed class Node
     /// <summary>Gateway, через который узел сейчас подключён к облаку.</summary>
     public GatewayId? CurrentGatewayId { get; set; }
     public DateTimeOffset? LastSeenAt { get; set; }
+    /// <summary>
+    /// The connection of the publisher that connected last, also after that one has ended. Its grain tells
+    /// by this which connections are earlier ones. Null = none has connected, or the node is no publisher.
+    /// </summary>
+    public ConnectionId? PublisherConnectionId { get; set; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; set; }
 
