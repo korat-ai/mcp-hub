@@ -56,12 +56,6 @@ internal sealed class ScheduledTaskController : IServiceController
         new(Path.Combine(KoratConfigPaths.BaseDir, "service.pid"));
 
     /// <summary>
-    /// How Windows starts the installed service: without a window and with a log. It says so itself, because
-    /// a terminal that starts <c>korat service run</c> without a shell looks the same to the program.
-    /// </summary>
-    internal const string RunInBackground = "service run --background";
-
-    /// <summary>
     /// Called by <c>korat service run</c> before anything else. Whatever has started it, afterwards it is
     /// the only runtime of this user, and a later command can find and stop it.
     /// </summary>
@@ -284,7 +278,7 @@ internal sealed class ScheduledTaskController : IServiceController
             using var runtime = Process.Start(new ProcessStartInfo
             {
                 FileName = exePath,
-                Arguments = RunInBackground,
+                Arguments = SchTasksCommand.RunInBackground,
                 // The shell hands over no handles. Otherwise the runtime would keep the output of this
                 // command open, and a script that reads it would never go on.
                 UseShellExecute = true,
@@ -315,6 +309,12 @@ internal static class SchTasksCommand
 {
     /// <summary>Name of the scheduled task (flat, no subfolder path).</summary>
     internal const string TaskName = "KoratNode";
+
+    /// <summary>
+    /// How Windows starts the installed service: without a window and with a log. It says so itself, because
+    /// a terminal that starts <c>korat service run</c> without a shell looks the same to the program.
+    /// </summary>
+    internal const string RunInBackground = "service run --background";
 
     /// <summary>
     /// The XML for <c>schtasks /Create /XML</c>. The parameters of <c>/Create</c> cannot express it: such a
@@ -356,7 +356,7 @@ internal static class SchTasksCommand
           <Actions Context="Author">
             <Exec>
               <Command>{SecurityElement.Escape(exePath)}</Command>
-              <Arguments>{ScheduledTaskController.RunInBackground}</Arguments>
+              <Arguments>{RunInBackground}</Arguments>
             </Exec>
           </Actions>
         </Task>
@@ -390,5 +390,5 @@ internal static class RunKeyCommand
     /// Example: <c>"C:\Program Files\korat\korat.exe" service run --background</c>
     /// </summary>
     internal static string BuildRunKeyValue(string exePath)
-        => $"\"{exePath}\" {ScheduledTaskController.RunInBackground}";
+        => $"\"{exePath}\" {SchTasksCommand.RunInBackground}";
 }

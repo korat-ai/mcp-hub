@@ -10,7 +10,7 @@ using Sentry;
 // Before anything is written, and at once: an earlier Windows shows the window of the service until then.
 if (OperatingSystem.IsWindows())
 {
-    if (string.Join(' ', args) == ScheduledTaskController.RunInBackground) ServiceLog.ReplaceConsole();
+    if (string.Join(' ', args) == SchTasksCommand.RunInBackground) ServiceLog.ReplaceConsole();
     else ConsoleWindow.OpenAsUsual();
 }
 
