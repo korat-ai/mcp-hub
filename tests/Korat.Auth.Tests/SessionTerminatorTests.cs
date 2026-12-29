@@ -244,4 +244,26 @@ public class SessionTerminatorTests
         // ToolRoute must be evicted regardless.
         Assert.Null(table.GetParticipants(RelaySession));
     }
+
+    /// <summary>The session's grain has restarted and closed the session. Nobody has told the ends.</summary>
+    [Fact]
+    public async Task Terminate_a_session_that_its_own_restart_closed_tells_both_ends()
+    {
+        var session = new RelaySession
+        {
+            Id = RelaySession, SpaceId = Space, GrantId = GrantId.New(),
+            ConsumerId = ConsumerId.New(), McpServerId = Server,
+            ClientNodeId = Agent, PublisherNodeId = Publisher,
+            HomeGatewayId = new GatewayId("gw"), Status = SessionStatus.Closed, CloseReason = SessionCloseReason.ServiceRestart,
+            StartedAt = DateTimeOffset.UtcNow, AgentConnectionId = AgentConn,
+        };
+        var backplane = new FakeBackplaneForTerminator();
+        var terminator = new SessionTerminator(NewRoutingTable(backplane), new FakeRepo { StoredSession = session },
+            _ => new RecordingSessionGrain(), NullLogger<SessionTerminator>.Instance);
+
+        Assert.True(await terminator.TerminateSessionAsync(RelaySession, SessionCloseReason.Completed, CancellationToken.None));
+
+        Assert.Equal(RelaySession.Value, Assert.Single(backplane.NodePublishes, p => p.Target == Publisher).Message.CloseSession.SessionId);
+        Assert.Equal(RelaySession.Value, Assert.Single(backplane.ConnPublishes, p => p.Target == AgentConn).Message.CloseSession.SessionId);
+    }
 }

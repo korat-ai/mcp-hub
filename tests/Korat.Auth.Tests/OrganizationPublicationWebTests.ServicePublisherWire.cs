@@ -161,4 +161,52 @@ public sealed partial class OrganizationPublicationWebTests
             await opened.CloseAsync();
         }, id);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ServicePublisherWireEndsAnAcceptedSessionWhenItsStreamIsReplaced(bool fromAnotherHub)
+    {
+        var id = SessionId.New();
+        return WithLocalProfileActivationAsync(async (_, services, clock, key, profile, _) =>
+        {
+            var opened = await OpenPublisherAttemptAsync(services, clock, key, profile, id);
+            var s = opened.Session;
+            var node = s.PublisherNodeId;
+            var bus = new PublisherBus();
+            await using var origin = PublisherRoutes(opened, bus);
+            await using var routes = PublisherRoutes(opened, bus);
+            var ended = new List<SessionId>();
+            Task End(IReadOnlyCollection<SessionId> sessions)
+            {
+                ended.AddRange(sessions);
+                return Task.CompletedTask;
+            }
+            PublisherConnection Connection(long at) => new(new(at, TimeSpan.Zero), () => Task.FromResult(false), End);
+            var wire = new PublisherWire();
+            var epoch = await routes.RegisterStreamAsync(node, new PublisherWriter(wire), default, Provisioned(opened), Connection(1));
+            if (fromAnotherHub)
+            {
+                Assert.Equal(FrameForwardOutcome.Delivered,
+                    await origin.ForwardFrameWithOutcomeAsync(s.ClientNodeId, PublisherInput(s, 1), default, true));
+                var pending = bus.Receive!(bus.Envelope!.MemberForward, default);
+                var offer = Assert.IsType<MemberDispatchOffer>((await wire.Next()).MemberDispatchOffer);
+                Assert.Empty(ended);
+                routes.AnswerPublisherOffer(node, epoch, ReplyFor(opened, offer));
+                await pending;
+                Assert.True((await wire.Next()).MemberDispatchDecision.Allowed);
+            }
+            else await AdmitPublisherLeaseInputAsync(routes, opened, wire, epoch, 1);
+
+            var next = new PublisherWire();
+            await routes.RegisterStreamAsync(node, new PublisherWriter(next), default, Provisioned(opened), Connection(2));
+
+            Assert.Equal([id], ended);
+            Assert.NotEqual(FrameForwardOutcome.Delivered,
+                await routes.ForwardFrameWithOutcomeAsync(s.ClientNodeId, PublisherInput(s, 2), default, true));
+            next.Empty();
+            wire.Empty();
+            await opened.CloseAsync();
+        }, id);
+    }
 }
