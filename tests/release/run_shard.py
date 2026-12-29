@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 
 REST = "rest"
 PUBLICATION = "Korat.Auth.Tests.OrganizationPublicationWebTests."
+ACTION_HTTP = PUBLICATION + "RegisteredActionHttp"
 SHARDS = {
     "Korat.Auth.Tests": {
         "service-sessions": (PUBLICATION + "ServiceS", PUBLICATION + "ServiceP", PUBLICATION + "ServiceO"),
@@ -31,7 +32,13 @@ SHARDS = {
         "openings": tuple(PUBLICATION + c for c in "LO"),
         "access": (PUBLICATION + "A",),
         "employees": (PUBLICATION + "E",),
-        "requests": (PUBLICATION + "R",),
+        # The HTTP cases took most of the original request job's time.
+        # Split them across both jobs. New prefixes still run in the last part.
+        "requests": tuple(PUBLICATION + "Re" + c for c in "cijmnqsv") + (ACTION_HTTP + "R",),
+        "registered": (
+            tuple(PUBLICATION + "Registered" + c for c in "CER")
+            + tuple(ACTION_HTTP + c for c in "CDKLNOPSW")
+        ),
         "catalog": tuple(PUBLICATION + c for c in "CDFIQP"),
         "transfers": tuple(PUBLICATION + c for c in "TW"),
     },
@@ -41,7 +48,12 @@ FOUND = re.compile(r'"Id":"([0-9a-f-]{36})","FullyQualifiedName":"([^"]+)"')
 
 
 def shard_of(project: str, test: str) -> str:
-    return next((name for name, prefixes in SHARDS[project].items() if test.startswith(prefixes)), REST)
+    # VSTest matches FullyQualifiedName without regard to case (Rec also matches ReConnect).
+    folded = test.casefold()
+    for name, prefixes in SHARDS[project].items():
+        if any(folded.startswith(prefix.casefold()) for prefix in prefixes):
+            return name
+    return REST
 
 
 def filter_for(project: str, shard: str) -> str:

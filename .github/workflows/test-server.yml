@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [service-sessions, services, members, openings, access, employees, requests, catalog, transfers, rest]
+        shard: [service-sessions, services, members, openings, access, employees, requests, registered, catalog, transfers, rest]
     services:
       # One server for all tests; each creates its own database. NATS comes from Testcontainers.
       postgres:

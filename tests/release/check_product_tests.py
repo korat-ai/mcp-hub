@@ -170,6 +170,9 @@ PRODUCT_CASES = {
               "RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding",
               "RegisteredActionHttpCancellationAtDispatchNeverBecomesAServerError",
           ) for telemetry in (False, True)),
+        *(("RegisteredActionHttpReplacementGrantCannotInheritAReadyResponse",
+           f"telemetry: {telemetry}, originalFirst: {first}")
+          for telemetry in (False, True) for first in (False, True)),
         *(("RegisteredActionHttpConcurrentReturnsEachAuthorizedResultExactlyOnce",
            f"telemetry: {telemetry}, width: {width}") for telemetry in (False, True) for width in (2, 4)),
         *(("RegisteredActionHttpRechecksOwnerAfterNeighborSettles", f'telemetry: {telemetry}, stage: "{stage}"')
