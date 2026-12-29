@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -100,6 +101,24 @@ class Program:
         self._process.wait()
 
 
+RESULT, PROTOCOL_ERROR, TOOL_ERROR = "result", "protocol error", "tool error"
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What an app gets for a request. A tool that fails sends a result too, marked as an error."""
+    kind: str
+    text: str
+
+    @staticmethod
+    def read(message: dict[str, object]) -> "Answer":
+        if error := message.get("error"):
+            return Answer(PROTOCOL_ERROR, error["message"])
+        result = message["result"]
+        text = " ".join(part.get("text", "") for part in result.get("content", []))
+        return Answer(TOOL_ERROR if result.get("isError") else RESULT, text)
+
+
 class Connector:
     """`korat connect` as an app runs it. It stays open, and the app talks to it on stdin and stdout."""
 
@@ -114,8 +133,9 @@ class Connector:
 
     def __enter__(self) -> "Connector":
         try:
-            self.answer(self._ask("initialize", {
+            opened = self.answer(self._ask("initialize", {
                 "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "checker", "version": "1"}}))
+            expect(opened.kind == RESULT, f"The app could not open its session: {opened}")
             self._send({"method": "notifications/initialized"})
         except BaseException:
             self.close()
@@ -143,23 +163,20 @@ class Connector:
         self._send({"id": self._id, "method": method, "params": parameters})
         return self._id
 
-    def answer(self, request: int, seconds: float = WAIT) -> str:
-        """The answer as the app shows it, errors included."""
+    def answer(self, request: int, seconds: float = WAIT) -> Answer:
         try:
             line = self._lines.get(timeout=seconds)
         except queue.Empty:
             raise Failure(f"The app got no answer within {seconds:.0f} s.") from None
         expect(line, "The connector ended without an answer.")
-        answer = json.loads(line)
-        expect(answer.get("id") == request, f"The app got something else than the answer to {request}: {line}")
-        if error := answer.get("error"):
-            return f"error: {error['message']}"
-        return " ".join(part["text"] for part in answer["result"].get("content", []))
+        message = json.loads(line)
+        expect(message.get("id") == request, f"The app got something else than the answer to {request}: {line}")
+        return Answer.read(message)
 
     def ask_for_note(self, **more: object) -> int:
         return self._ask("tools/call", {"name": "read_note", "arguments": {"id": "7", **more}})
 
-    def read_note(self, seconds: float = WAIT) -> str:
+    def read_note(self, seconds: float = WAIT) -> Answer:
         return self.answer(self.ask_for_note(), seconds)
 
     def pause(self) -> None:
@@ -292,13 +309,8 @@ class App:
     def tools(self) -> list[str]:
         return [tool["name"] for tool in self._call("tools/list", {})["result"]["tools"]]
 
-    def use(self, tool: str, arguments: dict[str, object]) -> str:
-        """The answer as the app shows it, errors included."""
-        answer = self._call("tools/call", {"name": tool, "arguments": arguments})
-        if error := answer.get("error"):
-            return f"error: {error['message']}"
-        text = " ".join(part.get("text", "") for part in answer["result"]["content"])
-        return f"error: {text}" if answer["result"].get("isError") else text
+    def use(self, tool: str, arguments: dict[str, object]) -> Answer:
+        return Answer.read(self._call("tools/call", {"name": tool, "arguments": arguments}))
 
 
 class Database:
@@ -383,7 +395,7 @@ class Computer:
         return Connector(["dotnet", str(self._dll), "connect", server, "--agent", "checker"],
                          self._environment, self.home, self._log("connect"))
 
-    def call_encrypted(self, server: str) -> str:
+    def call_encrypted(self, server: str) -> Answer:
         with self.connect(server) as connector:
             return connector.read_note()
 
@@ -467,7 +479,7 @@ class Stage:
 
 # ── What a person does ────────────────────────────────────────────────────────
 
-def use_without_encryption(owner: Browser, server: str) -> str:
+def use_without_encryption(owner: Browser, server: str) -> Answer:
     """An app at the hub's own endpoint asks for access, the owner agrees, and it calls the tool."""
     app = App(owner)
     ask, tool = f"request-access__{server}", f"{server}__read_note"
@@ -491,8 +503,11 @@ def set_up_encryption(stage: Stage, app: Computer, server: str) -> tuple[int, st
     return wait_for("the end of the setup", ended), program.text
 
 
-def expect_call(answer: str) -> None:
-    expect(answer == "note 7", f"The tool answered {answer!r}.")
+THE_NOTE = Answer(RESULT, "note 7")
+
+
+def expect_call(answer: Answer) -> None:
+    expect(answer == THE_NOTE, f"The app got {answer}.")
 
 
 # ── Checks ────────────────────────────────────────────────────────────────────

@@ -12,7 +12,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from check_versions import REFUSED, WORKS, Computer, Connector, Database, Report, Stage
+from check_versions import PROTOCOL_ERROR, REFUSED, THE_NOTE, WORKS
+from check_versions import Answer, Computer, Connector, Database, Report, Stage
 from check_versions import expect, expect_call, run, set_up_encryption, wait_for
 
 # MCP SDKs give up on a request after a minute. The error has to come before that, to be seen.
@@ -33,6 +34,11 @@ def abruptly(stage: Stage) -> None:
     stage.running.kill()
 
 
+def is_error(answer: Answer, *reasons: str) -> bool:
+    """`korat connect` answers for the hub with an error of the protocol. The server never sends one."""
+    return answer.kind == PROTOCOL_ERROR and any(reason in answer.text for reason in reasons)
+
+
 def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report: Report) -> None:
     publisher, app = Computer("publisher", checkout, stage), Computer("app", checkout, stage)
     publisher.sign_in()
@@ -48,16 +54,19 @@ def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report
         end_hub(stage)
         stage.start_hub()
 
-    def answer_after_errors(connector: Connector, expected: str) -> None:
-        """Asks again and again, as a person would, until the errors of the outage are over."""
+    def ask_until(connector: Connector, what: str, arrived: Callable[[Answer], bool]) -> None:
+        """Asks again after every error of the protocol, as a person would. Any other answer has to be right."""
         def attempt() -> bool | None:
             answer = connector.read_note(APP_WAITS)
-            if expected in answer:
+            if arrived(answer):
                 return True
-            expect(answer.startswith("error: "), f"The app got {answer!r}.")
+            expect(answer.kind == PROTOCOL_ERROR, f"The app got {answer}.")
             time.sleep(1)
             return None
-        wait_for(f"{expected!r} in the app", attempt, RETURN)
+        wait_for(what, attempt, RETURN)
+
+    def ask_until_it_works(connector: Connector) -> None:
+        ask_until(connector, "the note in the app", lambda answer: answer == THE_NOTE)
 
     with app.connect("diary") as connector:
         expect_call(connector.read_note())
@@ -70,15 +79,15 @@ def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report
             wait_for("the request at the server", lambda: publisher.events("diary")[2:] == ["called"] or None)
             end_hub(stage)
             answer = connector.answer(under_way, 5)
-            expect("The connection to the hub was lost" in answer, f"The request under way got {answer!r}.")
+            expect(is_error(answer, "The connection to the hub was lost"), f"The request under way got {answer}.")
             for seconds in (APP_WAITS, 5):  # the first one waits in case the hub returns, the next does not
                 answer = connector.read_note(seconds)
-                expect("Cannot reach the hub" in answer or "was lost" in answer, f"The app got {answer!r}.")
+                expect(is_error(answer, "Cannot reach the hub", "The connection to the hub was lost"), f"The app got {answer}.")
         report.check(WORKS, "without the hub, the app gets an error that says so", away)
 
         def back() -> None:
             stage.start_hub()
-            answer_after_errors(connector, "note 7")
+            ask_until_it_works(connector)
             events = publisher.events("diary")
             expect(events[3:] == ["started", "called"], f"A request was repeated: {events}")
             expect(stage.owner.approvals() == [approval] and not stage.owner.get("/api/access-requests"),
@@ -94,14 +103,15 @@ def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report
             stage.owner.withdraw(approval)
             events = publisher.events("diary")
             connector.resume()
-            answer_after_errors(connector, "The owner of the Space has to allow 'checker' to use 'diary'")
+            ask_until(connector, "the refusal in the app",
+                      lambda answer: is_error(answer, "The owner of the Space has to allow 'checker' to use 'diary'"))
             expect(publisher.events("diary") == events, "The app reached the server.")
         report.check(REFUSED, "the approval is withdrawn before the app is back: nothing reaches the server", withdrawn)
 
         def approved_again() -> None:
             events = publisher.events("diary")
             wait_for("a new request", lambda: stage.owner.approve_pending("diary") or None)
-            answer_after_errors(connector, "note 7")
+            ask_until_it_works(connector)
             expect(publisher.events("diary") == [*events, "started", "called"], f"{publisher.events('diary')}")
         report.check(WORKS, "after a new approval the same app calls the tool", approved_again)
 
