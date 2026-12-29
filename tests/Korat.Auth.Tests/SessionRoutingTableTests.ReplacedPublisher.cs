@@ -356,7 +356,8 @@ public partial class SessionRoutingTableTests
 
     /// <summary>
     /// The hub is still removing the inbox of a stream that has ended when the publisher connects anew
-    /// and an app uses it.
+    /// and an app uses it. The app of a session that ended hears it at once, and its requests do not go
+    /// to the newer stream.
     /// </summary>
     [Theory]
     [InlineData(true)]
@@ -377,6 +378,8 @@ public partial class SessionRoutingTableTests
         await (sameHub ? one : two).RegisterAsync(Publisher, after);
         Assert.True(await one.SendAsync("after"));
         await after.WaitForAsync(1);
+        Assert.False(await one.SendAsync("before"));
+        Assert.Equal(["before"], one.Ended);
         removal.MayEnd.SetResult();
         await end.WaitAsync(Deadline);
 
@@ -385,6 +388,7 @@ public partial class SessionRoutingTableTests
         Assert.True(await one.SendAsync("after"));
         Assert.True(await one.SendAsync("not-used-yet"));
         await after.WaitForAsync(3);
+        Assert.Equal(["after", "after", "not-used-yet"], after.Sessions);
     }
 
     /// <summary>

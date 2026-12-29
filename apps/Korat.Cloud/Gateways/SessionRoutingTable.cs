@@ -429,22 +429,28 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             await others.AskForSessionAsync(nodeId, id, CancellationToken.None);
     }
 
-    /// <summary>
-    /// Takes the place from a stream and returns the sessions that it leaves behind. From here on
-    /// this machine refuses them, so none of their messages reaches the newer stream.
-    /// </summary>
+    /// <summary>Takes the place from a stream and returns the sessions that it leaves behind.</summary>
     private IReadOnlyCollection<SessionId> ReplaceStream(NodeId nodeId, StreamEntry stream)
     {
         lock (_registrationGate)
         {
             stream.Replaced = true;
             _streamsByNode.TryRemove(new KeyValuePair<NodeId, StreamEntry>(nodeId, stream));
-            SessionId[] sessions = [.. stream.Sessions.Keys.Select(id => new SessionId(id))];
-            stream.Sessions.Clear();
-            foreach (var id in sessions)
-                _ended.TryAdd(id, new EndedSession(SessionCloseReason.Completed, Confirmed: false, DateTimeOffset.UtcNow));
-            return sessions;
+            return LeaveSessions(stream);
         }
+    }
+
+    /// <summary>
+    /// The sessions that a stream leaves behind when it loses its place. This machine refuses them before
+    /// another stream can take the place, so none of their messages reaches that one. Under the gate.
+    /// </summary>
+    private SessionId[] LeaveSessions(StreamEntry stream)
+    {
+        SessionId[] sessions = [.. stream.Sessions.Keys.Select(id => new SessionId(id))];
+        stream.Sessions.Clear();
+        foreach (var id in sessions)
+            _ended.TryAdd(id, new EndedSession(SessionCloseReason.Completed, Confirmed: false, DateTimeOffset.UtcNow));
+        return sessions;
     }
 
     /// <summary>Ends sessions that the stream cannot go on with. The sweep repeats a close that nobody confirmed.</summary>
@@ -548,8 +554,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         if (!RemoveStream(nodeId, epoch, out var removed)) return false;
         var (stream, subscription, sessions) = removed;
         stream.Member?.Cancel();
-        await subscription.DisposeAsync();
-        await EndAsync(stream, sessions);
+        // The publisher may be back before the inbox is gone, so the sessions do not wait for that.
+        var end = EndAsync(stream, sessions);
+        try { await subscription.DisposeAsync(); }
+        finally { await end; }
         return !stream.Replaced;
     }
 
@@ -563,7 +571,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             _streamsByNode.TryRemove(nodeId, out _);
             _subscriptions.TryRemove(nodeId, out _);
             sub.Stream.Removed = true;
-            removed = (sub.Stream, sub.Sub, [.. sub.Stream.Sessions.Keys.Select(id => new SessionId(id))]);
+            removed = (sub.Stream, sub.Sub, LeaveSessions(sub.Stream));
             return true;
         }
     }
