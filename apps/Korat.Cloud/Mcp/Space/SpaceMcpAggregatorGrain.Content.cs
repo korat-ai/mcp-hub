@@ -154,7 +154,7 @@ public sealed partial class SpaceMcpAggregatorGrain
     {
         try
         {
-            var response = await backend.SendRequestAsync(msg.Method!, parameters, CancellationToken.None,
+            var response = await backend.SendRequestAsync(msg.Method!, parameters, HubStopping,
                 msg.Method is "resources/subscribe" or "resources/unsubscribe"
                     ? SpaceBackendSession.HandshakeTimeout : SpaceBackendSession.ToolCallTimeout);
             // A grant can be revoked while the server is preparing its response. The data must

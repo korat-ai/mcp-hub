@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using Korat.Cloud.Gateways.Admission;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
@@ -15,6 +16,7 @@ using Korat.Mcp;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
@@ -497,7 +499,7 @@ public sealed class SpaceMcpTelemetryTests
         {
             Attempts++;
             Started.TrySetResult();
-            await Release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
             if (fail) throw new IOException("Synthetic interrupted write");
             base.Write(buffer.Span);
         }
@@ -648,6 +650,118 @@ public sealed class SpaceMcpTelemetryTests
                 Assert.True(value >= 0);
             }
         }
+    }
+
+    [Theory]
+    [InlineData("tools/call")]
+    [InlineData("tools/list")]
+    [InlineData("initialize")]
+    public async Task HubThatIsAskedToStop_EndsTheAnswersThatStillWait(string method)
+    {
+        var user = Principal("fixture");
+        var answer = new TaskCompletionSource<string>();
+        var grain = new TestGrain
+        {
+            Binding = new(user.ConsumerIdentity.Value, user.SpaceId.Value),
+            Registration = answer, BeforeDispatch = () => answer.Task,
+        };
+        using var stopping = new CancellationTokenSource();
+        var dispatcher = Dispatcher(grain, hubStopping: stopping.Token);
+        var request = RequestJson.Replace("tools/call", method);
+        var ctx = new DefaultHttpContext();
+        ctx.Request.Headers[SessionHeader] = PrivateSession;
+        var waiting = method == "initialize"
+            ? dispatcher.HandleInitializeAsync(ctx, user, JsonRpcMessage.Parse(request), request, default)
+            : dispatcher.HandleSessionPostAsync(ctx, user, JsonRpcMessage.Parse(request), request, default);
+        Assert.False(waiting.IsCompleted);
+
+        await stopping.CancelAsync();
+
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(503, ctx.Response.StatusCode);
+    }
+
+    /// <summary>
+    /// The hub is asked to stop while a request is at one of the steps before and after the call. The
+    /// call does not begin any more, or its result goes nowhere.
+    /// </summary>
+    [Theory]
+    [InlineData("binding", "tools/call", false, 0)]
+    [InlineData("binding", "tools/list", false, 0)]
+    [InlineData("binding", "GET", false, 0)]
+    [InlineData("binding", "tools/call", true, 0)]
+    [InlineData("access", "tools/call", true, 0)]
+    [InlineData("access", "initialize", true, 0)]
+    [InlineData("admission", "tools/call", true, 1)]
+    [InlineData("admission", "tools/list", true, 1)]
+    [InlineData("admission", "initialize", true, 1)]
+    public async Task HubThatIsAskedToStop_GivesNoResultBeforeAnythingIsSent(
+        string step, string method, bool isMember, int calls)
+    {
+        using var stopping = new CancellationTokenSource();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<bool> PassAsync(string at)
+        {
+            if (at != step || !reached.TrySetResult()) return true;
+            await resume.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            return true;
+        }
+        var member = MemberPrincipal(_ => PassAsync("access")) with { AdmitResponse = (_, _) => PassAsync("admission") };
+        var user = isMember ? member : member with { Member = null };
+        var grain = MemberGrain(user);
+        grain.BeforeBinding = () => PassAsync("binding");
+        var initialized = 0;
+        grain.BeforeInitialize = () => initialized++;
+        var request = RequestJson.Replace("tools/call", method);
+        var ctx = SessionContext();
+        ctx.Request.Headers.Accept = "text/event-stream";
+        var dispatcher = Dispatcher(grain, hubStopping: stopping.Token);
+        var pending = method switch
+        {
+            "initialize" => dispatcher.HandleInitializeAsync(ctx, user, JsonRpcMessage.Parse(request), request, default),
+            "GET" => dispatcher.HandleSessionGetAsync(ctx, user, default),
+            _ => dispatcher.HandleSessionPostAsync(ctx, user, JsonRpcMessage.Parse(request), request, default),
+        };
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await stopping.CancelAsync();
+        resume.SetResult();
+        await pending;
+
+        Assert.Equal((503, 0L, false),
+            (ctx.Response.StatusCode, ctx.Response.Body.Length, ctx.Response.Headers.ContainsKey(SessionHeader)));
+        Assert.Equal(calls, initialized + grain.LegacyCalls + grain.ObservedCalls);
+        Assert.Equal(initialized, grain.Terminations);
+    }
+
+    [Theory]
+    [InlineData("tools/call")]
+    [InlineData("initialize")]
+    public async Task HubThatIsAskedToStop_FinishesAnAnswerThatIsOnItsWay(string method)
+    {
+        using var stopping = new CancellationTokenSource();
+        var member = MemberPrincipal(_ => Task.FromResult(true));
+        var grain = MemberGrain(member);
+        var request = RequestJson.Replace("tools/call", method);
+        var ctx = SessionContext();
+        await using var stream = new HeldResponseStream(fail: false);
+        ctx.Response.Body = stream;
+        var dispatcher = Dispatcher(grain, hubStopping: stopping.Token);
+        var writing = method == "initialize"
+            ? dispatcher.HandleInitializeAsync(ctx, member, JsonRpcMessage.Parse(request), request, default)
+            : dispatcher.HandleSessionPostAsync(ctx, member, JsonRpcMessage.Parse(request), request, default);
+        await stream.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await stopping.CancelAsync();
+        stream.Release.SetResult();
+        await writing;
+
+        Assert.Equal(200, ctx.Response.StatusCode);
+        Assert.Equal(method == "initialize", ctx.Response.Headers.ContainsKey(SessionHeader));
+        using var sent = JsonDocument.Parse(stream.ToArray());
+        Assert.True(sent.RootElement.TryGetProperty("result", out _));
+        Assert.Equal(0, grain.Terminations);
     }
 
     [Fact]
@@ -881,10 +995,12 @@ public sealed class SpaceMcpTelemetryTests
         };
     }
 
-    private static SpaceMcpDispatcher Dispatcher(ISpaceMcpAggregatorGrain grain, bool enabled = true) => new(
+    private static SpaceMcpDispatcher Dispatcher(
+        ISpaceMcpAggregatorGrain grain, bool enabled = true, CancellationToken hubStopping = default) => new(
         null!, null!, null!, Stub<IClusterClient>((method, _) =>
             method.Name == nameof(IClusterClient.GetGrain) ? grain : throw new NotSupportedException(method.Name)),
-        new SpaceMcpOptions(), null!, null!, NullLogger<SpaceMcpDispatcher>.Instance, new(enabled));
+        new SpaceMcpOptions(), null!, null!, NullLogger<SpaceMcpDispatcher>.Instance, new(enabled),
+        Stub<IHostApplicationLifetime>((_, _) => hubStopping));
 
     private static async Task<(int Status, string Body)> Submit(
         SpaceMcpDispatcher dispatcher, SpaceMcpPrincipal user, string? session = PrivateSession, string request = RequestJson)
@@ -924,10 +1040,12 @@ public sealed class SpaceMcpTelemetryTests
         public int ObservedCalls { get; private set; }
 
         public Action? OnBinding { get; set; }
-        public Task<SpaceMcpBinding?> GetBindingAsync()
+        public Func<Task>? BeforeBinding { get; set; }
+        public async Task<SpaceMcpBinding?> GetBindingAsync()
         {
             OnBinding?.Invoke();
-            return Task.FromResult(Binding);
+            if (BeforeBinding is not null) await BeforeBinding();
+            return Binding;
         }
 
         public async Task<string?> DispatchAsync(string jsonRpc)
@@ -954,7 +1072,8 @@ public sealed class SpaceMcpTelemetryTests
             BeforeInitialize?.Invoke();
             return Registration?.Task ?? Task.FromResult("{}");
         }
-        public Task<string> InitializeAsync(SpaceMcpSessionContext ctx, string json) => throw new NotSupportedException();
+        public Task<string> InitializeAsync(SpaceMcpSessionContext ctx, string json) =>
+            Registration?.Task ?? throw new NotSupportedException();
         public Task<long> NextListChangedAsync(long knownCursor) => throw new NotSupportedException();
         public Task<SpaceMcpNotifications> NextNotificationsAsync(long knownCursor, CancellationToken ct) =>
             throw new NotSupportedException();

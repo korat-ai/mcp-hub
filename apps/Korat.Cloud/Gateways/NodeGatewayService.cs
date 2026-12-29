@@ -97,6 +97,7 @@ public sealed class NodeGatewayService(
     NodeStreamCredentials streamCredentials,
     AppStreamSignIn apps,
     IServiceScopeFactory scopes,
+    IHostApplicationLifetime hub,
     ILogger<NodeGatewayService> logger)
     : Relay.V1.NodeGatewayService.NodeGatewayServiceBase
 {
@@ -174,14 +175,16 @@ public sealed class NodeGatewayService(
         // The stream outlives the check of its credential below by days, so it ends when that does.
         using var credentialLost = new CancellationTokenSource();
         using var signInExpired = new CancellationTokenSource();
-        using var accessLost = CancellationTokenSource.CreateLinkedTokenSource(credentialLost.Token, signInExpired.Token);
+        // The hub waits for its open calls when it stops, and a node never ends this one.
+        using var callOver = CancellationTokenSource.CreateLinkedTokenSource(
+            credentialLost.Token, signInExpired.Token, hub.ApplicationStopping);
         var writer = new PublisherWriter(responseStream, () =>
         {
             logger.LogWarning("Peer stopped reading; ending its stream node={NodeId}", conn.NodeId.Value);
             // The writer still holds its locks here, so the teardown must not run on this thread.
             try { _ = peerStalled.CancelAsync(); }
             catch (ObjectDisposedException) { } // the stream has ended by itself meanwhile
-        }, accessLost: accessLost.Token);
+        }, callOver: callOver.Token);
         responseStream = writer;
 
         // Reconnect safety (fix #1/#2): each accepted Hello issues a unique epoch from
@@ -211,7 +214,7 @@ public sealed class NodeGatewayService(
         conn.BearerPresentButInvalid = bearerResult.Outcome == BearerOutcome.Invalid;
 
         using var streamLifetime = CancellationTokenSource.CreateLinkedTokenSource(
-            context.CancellationToken, accessLost.Token, peerStalled.Token);
+            context.CancellationToken, callOver.Token, peerStalled.Token);
         var streamToken = streamLifetime.Token;
         if (bearerResult.SsoAcceptedUntil is { } acceptedUntil)
             EndWithSignIn(signInExpired, acceptedUntil);
@@ -585,6 +588,8 @@ public sealed class NodeGatewayService(
         // Trailers would wait behind the data the peer does not read. A reset does not.
         if (peerStalled.IsCancellationRequested)
             context.GetHttpContext().Abort();
+        else if (hub.ApplicationStopping.IsCancellationRequested)
+            throw new RpcException(new Status(StatusCode.Unavailable, "The hub is stopping"));
     }
 
     /// <summary>

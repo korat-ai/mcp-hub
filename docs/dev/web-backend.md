@@ -188,6 +188,12 @@ token.
 A peer that does not read its stream for 20 seconds is disconnected, so that one
 stuck client cannot hold up the other sessions of the same runtime.
 
+A hub that is asked to stop ends its streams with the gRPC status `Unavailable`. At `/mcp` it answers the
+requests that still wait with 503 and ends the event streams. It records the end of the sessions of its
+apps, and cuts the connections that are left after two seconds, for example of a computer that sleeps. So
+it needs less than the ten seconds that Docker gives it. A request that was under way may have reached its
+server, so the hub does not repeat it.
+
 ## Production startup gates
 
 Non-Development startup fails closed without:

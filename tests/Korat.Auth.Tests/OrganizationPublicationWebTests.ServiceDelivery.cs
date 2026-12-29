@@ -11,6 +11,7 @@ using Korat.Mcp;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenIddict.Validation;
@@ -152,7 +153,8 @@ public sealed partial class OrganizationPublicationWebTests
         var dispatcher = new SpaceMcpDispatcher(services.GetRequiredService<SpaceSlugService>(), AdmissionCli(services),
             services.GetRequiredService<IMetadataRepository>(), cluster, new SpaceMcpOptions(),
             services.GetRequiredService<IOptions<CliOptions>>(), services.GetRequiredService<OpenIddictValidationService>(),
-            services.GetRequiredService<ILogger<SpaceMcpDispatcher>>(), new(false));
+            services.GetRequiredService<ILogger<SpaceMcpDispatcher>>(), new(false),
+            services.GetRequiredService<IHostApplicationLifetime>());
         var context = ServiceRequest(services, bearer);
         using var input = new MemoryStream(Encoding.UTF8.GetBytes(request));
         using var output = new MemoryStream();

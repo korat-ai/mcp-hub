@@ -183,6 +183,7 @@ var bindAll = Environment.GetEnvironmentVariable("KORAT_BIND_ALL_INTERFACES") ==
 var grpcBindAddress = bindAll ? System.Net.IPAddress.Any : System.Net.IPAddress.Loopback;
 builder.WebHost.ConfigureKestrel(options =>
 {
+    options.CutConnectionsAtStop(); // applies to the listeners that follow
     foreach (var url in restUrls)
     {
         // REST/UI traffic: protocols stay at the Kestrel default (Http1AndHttp2, which over plain
