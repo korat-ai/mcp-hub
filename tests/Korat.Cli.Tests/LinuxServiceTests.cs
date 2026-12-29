@@ -27,7 +27,9 @@ public sealed class LinuxServiceTests : IAsyncLifetime
     {
         if (Korat is null) return;
         Assert.False(File.Exists(SystemdController.UnitPath), "This user has a korat service. The test would replace it.");
-        Assert.False(File.Exists(KoratConfigPaths.GetWritePath()), "This user has a korat configuration.");
+        OwnFiles.AssertNone();
+        await MadeUpRelease.InstallOldAsync(Korat);
+        await KoratAsync(0, $"korat {MadeUpRelease.OldVersion}+", "version");
         _hub = await FakeHub.StartAsync();
     }
 
@@ -101,7 +103,7 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         Assert.Equal(first.Service, await MainProcessAsync());
 
         await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
-        await AssertGoneAsync(first);
+        await AssertGoneAsync(first.Service, first.Server, another);
         await ServeAsync();
         Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
     }
@@ -168,7 +170,7 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         var restart = await RunAsync("sh", "-c", NewSession!);
         Assert.True(restart.ExitCode == 0, restart.ToString());
         var second = await ServeAsync();
-        await AssertGoneAsync(first);
+        await AssertGoneAsync(first.Service, first.Server, another);
         await OwnFiles.AssertServesAsync(_connection, _hub, to);
 
         await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
@@ -252,11 +254,15 @@ public sealed class LinuxServiceTests : IAsyncLifetime
     private static async Task<int> MainProcessAsync() => int.Parse((await RunAsync("systemctl", "--user", "show",
         "--property=MainPID", "--value", SystemdController.UnitName)).Output, CultureInfo.InvariantCulture);
 
-    private static async Task AssertGoneAsync((int Service, int Server) processes)
+    private static Task AssertGoneAsync((int Service, int Server) processes) =>
+        AssertGoneAsync(processes.Service, processes.Server);
+
+    /// <param name="processes">The service and its MCP servers.</param>
+    private static async Task AssertGoneAsync(params int[] processes)
     {
         for (var waited = Stopwatch.StartNew(); waited.Elapsed < Patience; await Task.Delay(100))
-            if (!IsRunning(processes.Service) && !IsRunning(processes.Server)) return;
-        Assert.Fail($"Still running: service {IsRunning(processes.Service)}, MCP server {IsRunning(processes.Server)}.");
+            if (!processes.Any(IsRunning)) return;
+        Assert.Fail($"Still running of {string.Join(", ", processes)}: {string.Join(", ", processes.Where(IsRunning))}.");
     }
 
     private static bool IsRunning(int process) => Directory.Exists($"/proc/{process}");

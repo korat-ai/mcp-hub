@@ -24,7 +24,6 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 {
     private static readonly string? Korat = Environment.GetEnvironmentVariable("KORAT_TEST_WINDOWS_SERVICE_PROGRAM");
     private static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    private static readonly string Credentials = Path.Combine(Home, ".korat", "credentials");
     private static readonly string Log = Path.Combine(Home, ".korat", "logs", "service.log");
     private static readonly string Child = Path.Combine(AppContext.BaseDirectory, "PublisherTestChild.exe");
 
@@ -40,8 +39,10 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         if (Korat is null) return;
         Assert.False(await TaskExistsAsync() || ScheduledTaskController.ReadRunKeyValue() is not null,
             "This user has a korat service. The test would replace it.");
-        Assert.False(File.Exists(KoratConfigPaths.GetWritePath()) || File.Exists(Credentials) || File.Exists(Log),
-            "This user has a korat configuration.");
+        Assert.False(File.Exists(Log), "This user has a log of the korat service.");
+        OwnFiles.AssertNone();
+        await MadeUpRelease.InstallOldAsync(Korat);
+        await KoratAsync(0, $"korat {MadeUpRelease.OldVersion}+", "version");
         _hub = await FakeHub.StartAsync();
     }
 
@@ -179,7 +180,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         Assert.Equal([first.Service.Id], await RuntimesAsync());
 
         await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
-        await AssertGoneAsync(first);
+        await AssertGoneAsync(first.Service, first.Server, another);
         await ServeAsync();
         Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
 
@@ -279,10 +280,10 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
         MadeUpRelease.AssertNamesReinstallation(await release.UpdateAsync("powershell.exe"));
         await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
-        await AssertGoesOnAsync(first);
+        using var another = await AssertGoesOnAsync(first);
 
         first.Service.Kill();
-        await AssertGoneAsync(first);
+        await AssertGoneAsync(first.Service, first.Server, another);
         var second = await ServeAsAsync(MadeUpRelease.NewVersion);
         Assert.Equal("service run", await TaskArgumentsAsync());
         Assert.False(File.Exists(Log));
@@ -312,14 +313,23 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
         MadeUpRelease.AssertNamesReinstallation(await release.UpdateAsync("powershell.exe", MadeUpRelease.EarlierVersion));
         await KoratAsync(0, $"korat {MadeUpRelease.EarlierVersion}+", "version");
-        await AssertGoesOnAsync(first);
+        using var another = await AssertGoesOnAsync(first);
 
         var connections = _hub.Authorizations.Count;
+        var before = await LastRunAsync();
         first.Service.Kill();
-        await AssertGoneAsync(first);
-        // The task has started it, and it has ended with 1: the exit code of an unknown option.
-        for (var waited = Stopwatch.StartNew(); await TaskResultAsync() != "1"; await Task.Delay(500))
-            Assert.True(waited.Elapsed < NextMinute + TimeSpan.FromSeconds(10), $"The task has another result: {await TaskResultAsync()}");
+        await AssertGoneAsync(first.Service, first.Server, another);
+        // The task starts it once more, and it ends with 1.
+        var last = before;
+        for (var waited = Stopwatch.StartNew(); last.Started == before.Started || last.Result != "1"; last = await LastRunAsync())
+        {
+            Assert.True(waited.Elapsed < NextMinute + TimeSpan.FromSeconds(10), $"The task was {before} and is {last}.");
+            await Task.Delay(500);
+        }
+        // Because of the option that it does not know.
+        Assert.Equal("service run --background", await TaskArgumentsAsync());
+        var refused = await RunAsync(Korat!, "service", "run", "--background");
+        Assert.True(refused.ExitCode == 1 && refused.Error.Contains("'--background'", StringComparison.Ordinal), refused.ToString());
         Assert.Empty(await RuntimesAsync());
         Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
         Assert.Equal(connections, _hub.Authorizations.Count);
@@ -349,14 +359,15 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     }
 
     /// <summary>The same process with the same session, which also starts a server for another one.</summary>
-    private async Task AssertGoesOnAsync((Process Service, Process Server) processes)
+    private async Task<Process> AssertGoesOnAsync((Process Service, Process Server) processes)
     {
         await _connection.SendFrameAsync("a", "practice", "after the update\n");
         await _connection.ReadUntilAsync("a", "heard after the update");
-        using var another = await StartServerAsync("b");
+        var another = await StartServerAsync("b");
         Assert.False(processes.Server.HasExited || another.HasExited);
         Assert.Equal([processes.Service.Id], await RuntimesAsync());
         Assert.Contains("Running   : True", await KoratAsync(0, "Installed : True", "service", "status"));
+        return another;
     }
 
     private static async Task AssertRemovedAsync((Process Service, Process Server) processes)
@@ -372,8 +383,13 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     private static async Task<string> TaskArgumentsAsync() =>
         (await StoredTaskAsync()).Descendants(Definition + "Arguments").Single().Value;
 
-    private static async Task<string> TaskResultAsync() => Checked(await RunAsync("powershell.exe", "-NoProfile", "-Command",
-        $"(Get-ScheduledTaskInfo -TaskName {SchTasksCommand.TaskName}).LastTaskResult"), 0).Trim();
+    /// <summary>When the task has started korat for the last time, and the exit code of that.</summary>
+    private static async Task<(string Started, string Result)> LastRunAsync()
+    {
+        var run = Checked(await RunAsync("powershell.exe", "-NoProfile", "-Command",
+            $"$run = Get-ScheduledTaskInfo -TaskName {SchTasksCommand.TaskName}; $run.LastRunTime.ToString('s'); $run.LastTaskResult"), 0).Split('\n');
+        return (run[0].Trim(), run[1].Trim());
+    }
 
     /// <summary>If it ended, the task would start it again every minute.</summary>
     [SkippableFact]
@@ -768,9 +784,9 @@ public sealed class WindowsServiceTests : IAsyncLifetime
     }
 
     private static Task AssertGoneAsync((Process Service, Process Server) processes) =>
-        AssertGoneAsync([processes.Service, processes.Server]);
+        AssertGoneAsync(processes.Service, processes.Server);
 
-    private static async Task AssertGoneAsync(Process[] processes)
+    private static async Task AssertGoneAsync(params Process[] processes)
     {
         // By itself the server would end 30 seconds after its start.
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));

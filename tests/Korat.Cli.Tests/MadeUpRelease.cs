@@ -132,16 +132,19 @@ internal sealed class MadeUpRelease : IAsyncDisposable
                         "  korat service reinstall   (ends the sessions that are open)\n", update.Output.ReplaceLineEndings("\n"));
     }
 
-    public Task InstallOldAsync() => InstallAsync(Old!);
-    public Task InstallNewAsync() => InstallAsync(New!);
-    public Task InstallEarlierAsync() => InstallAsync(Earlier!);
+    /// <summary>For a program that several tests share: the one before may have left another version there.</summary>
+    public static Task InstallOldAsync(string program) => InstallAsync(Old!, program);
 
-    private async Task InstallAsync(string version)
+    public Task InstallOldAsync() => InstallAsync(Old!, _program);
+    public Task InstallNewAsync() => InstallAsync(New!, _program);
+    public Task InstallEarlierAsync() => InstallAsync(Earlier!, _program);
+
+    private static async Task InstallAsync(string version, string program)
     {
         for (var waited = Stopwatch.StartNew(); ; await Task.Delay(50))
             try
             {
-                File.Copy(version, _program, overwrite: true);
+                File.Copy(version, program, overwrite: true);
                 return;
             }
             // Windows: the installer that was stopped had started korat, and that is just ending.

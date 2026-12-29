@@ -94,7 +94,8 @@ sudo useradd --create-home --shell /bin/sh "$user"
 uid=$(id -u "$user")
 home=$(getent passwd "$user" | cut -d: -f6)
 sudo cp -r "$build/tests" "$home/tests"
-sudo install -D "$build/korat/Korat.Cli" "$home/.local/bin/korat"
+# As after a way back. Every test first installs the version that it begins with.
+sudo install -D "$build/earlier/Korat.Cli" "$home/.local/bin/korat"
 sudo install -D "$build/korat/Korat.Cli" "$home/versions/old"
 sudo install -D "$build/next/Korat.Cli" "$home/versions/new"
 sudo install -D "$build/earlier/Korat.Cli" "$home/versions/earlier"

@@ -39,11 +39,20 @@ internal static class OwnFiles
         await connection.ReadUntilAsync("a", $"heard hello {version}");
     }
 
-    /// <summary>For the next test. The tests make sure that this user had none.</summary>
+    /// <summary>Comes before a test, which removes them at its end. Without it they could be those of a person.</summary>
+    /// <param name="directory">Has all of them. Without it, they are where korat keeps them.</param>
+    public static void AssertNone(string? directory = null) =>
+        Assert.All(Paths(directory), file => Assert.False(File.Exists(file), $"This user has {file}. The test would remove it."));
+
     public static void Delete()
     {
-        File.Delete(KoratConfigPaths.GetWritePath());
-        File.Delete(Path.Combine(KoratConfigPaths.BaseDir, "credentials"));
-        File.Delete(Gateway.PublisherIdentityStore.FilePath());
+        foreach (var file in Paths()) File.Delete(file);
     }
+
+    private static string[] Paths(string? directory = null) =>
+    [
+        directory is null ? KoratConfigPaths.GetWritePath() : Path.Combine(directory, KoratConfigPaths.ConfigFileName),
+        Path.Combine(directory ?? KoratConfigPaths.BaseDir, "credentials"),
+        Gateway.PublisherIdentityStore.FilePath(directory),
+    ];
 }

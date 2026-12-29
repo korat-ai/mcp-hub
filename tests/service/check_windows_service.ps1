@@ -66,7 +66,8 @@ try {
   Push-Location $Earlier
   dotnet @publish '-p:Version=0.0.0' '-p:InformationalVersion=0.0.0' -o "$place\earlier"
   Pop-Location
-  Copy-Item "$place\build\Korat.Cli.exe" "$place\korat.exe"
+  # As after a way back. Every test first installs the version that it begins with.
+  Copy-Item "$place\earlier\Korat.Cli.exe" "$place\korat.exe"
   dotnet build tests/Korat.Cli.Tests -o "$place\tests"
 
   # The scheduler and the second user get nothing from the environment of the tests.
