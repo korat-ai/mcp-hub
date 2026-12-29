@@ -20,8 +20,8 @@ from check_versions import Answer, App, Computer, Connector, Database, Report, S
 from check_versions import expect, expect_call, run, set_up_encryption, wait_for
 from surroundings import RemoteServer
 
-# MCP SDKs give up on a request after a minute. The error has to come before that, to be seen.
-APP_WAITS = 60.0
+# `korat connect` keeps a request for 20 seconds in case the hub returns. MCP SDKs give up after a minute.
+APP_WAITS = 25.0
 # Both the publisher and the app wait for up to 30 seconds between two attempts. The app may be the
 # first to return, and then needs one more.
 RETURN = 90.0

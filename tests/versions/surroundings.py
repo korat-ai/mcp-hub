@@ -66,8 +66,11 @@ class HttpsServer:
                     self.send_header("Content-Length", str(len(answer)))
                     answer = iter([answer])
                 self.end_headers()
-                for part in answer:
-                    self.wfile.write(part)
+                try:
+                    for part in answer:
+                        self.wfile.write(part)
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+                    pass  # the other end no longer listens, for example because the check has ended it
 
             do_GET = do_POST = do_DELETE = _any
 

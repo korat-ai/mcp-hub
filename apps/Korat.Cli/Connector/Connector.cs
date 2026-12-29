@@ -22,6 +22,9 @@ internal sealed class Connector(
     /// <summary>How long requests wait for a session before they get an error.</summary>
     internal TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(20);
 
+    /// <summary>The pauses between two attempts to open a session.</summary>
+    internal ReconnectBackoff Pauses { get; init; } = new();
+
     /// <summary>How long a new server process may take for the repeated <c>initialize</c>.</summary>
     private static readonly TimeSpan InitializeTimeout = TimeSpan.FromSeconds(60);
 
@@ -62,7 +65,6 @@ internal sealed class Connector(
     {
         // On its own thread: a console is read without asynchrony.
         _ = Task.Run(() => ReadAppAsync(stop), CancellationToken.None);
-        var backoff = new ReconnectBackoff();
         var without = Stopwatch.StartNew();
         var connected = false;
         var reason = string.Empty;
@@ -79,7 +81,7 @@ internal sealed class Connector(
                 if (connected) Log("Connected again.");
                 connected = true;
                 without.Reset();
-                backoff.OnConnected();
+                Pauses.OnConnected();
                 await CarryAsync(session, lines, stop);
                 return 0;
             }
@@ -95,10 +97,10 @@ internal sealed class Connector(
                     return 1;
                 }
 
-                var delay = backoff.OnDisconnect();
-                var appIsThere = without.Elapsed < Patience
-                    ? await WaitAsync(delay, stop)
-                    : await AnswerAsync(ex.Message, delay, onlyOne: false, stop);
+                using var pause = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                pause.CancelAfter(Pauses.OnDisconnect());
+                var appIsThere = await AnswerLaterAsync(ex.Message, Patience - without.Elapsed, pause.Token);
+                stop.ThrowIfCancellationRequested();
                 if (!appIsThere) return connected ? 0 : 1;
             }
         }
@@ -130,7 +132,7 @@ internal sealed class Connector(
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(stop);
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var opening = OpenAsync(attempt.Token);
-        var answering = AnswerLaterAsync();
+        var answering = AnswerLaterAsync(reason, patience, over.Token);
         var appIsThere = false;
         try
         {
@@ -149,10 +151,6 @@ internal sealed class Connector(
             }
         }
         return appIsThere ? await opening : null;
-
-        async Task<bool> AnswerLaterAsync() =>
-            (patience <= TimeSpan.Zero || await WaitAsync(patience, over.Token))
-            && await AnswerAsync(reason, Timeout.InfiniteTimeSpan, onlyOne: false, over.Token);
     }
 
     // ── With a session ────────────────────────────────────────────────────────
@@ -220,6 +218,14 @@ internal sealed class Connector(
     }
 
     // ── Without a session ─────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Leaves the app's messages in the queue, and answers requests with an error once
+    /// <paramref name="patience"/> is over. False: the app closed its end.
+    /// </summary>
+    private async Task<bool> AnswerLaterAsync(string reason, TimeSpan patience, CancellationToken over) =>
+        (patience <= TimeSpan.Zero || await WaitAsync(patience, over))
+        && await AnswerAsync(reason, Timeout.InfiniteTimeSpan, onlyOne: false, over);
 
     /// <summary>Waits, and leaves the app's messages in the queue. False: the app closed its end.</summary>
     private async Task<bool> WaitAsync(TimeSpan time, CancellationToken stop)
