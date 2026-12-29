@@ -172,6 +172,14 @@ public sealed class UpdateTests : IAsyncLifetime
                 process.Kill(entireProcessTree: true);
                 // WaitForExitAsync would return while Windows still finishes the last step of the process.
                 Assert.True(process.WaitForExit(FakeHub.Deadline));
+                if (images is not null)
+                {
+                    // Begin runs "cat script | sh". The outer shell can exit while mv still
+                    // has the redirected pipes open. Wait for both before starting version.
+                    using var limit = new CancellationTokenSource(FakeHub.Deadline);
+                    await InstallerImages.DrainAsync(process.StandardOutput.BaseStream, process.StandardError.BaseStream,
+                        limit.Token);
+                }
             }
             var version = images is null
                 ? await _home.RunAsync("version")
@@ -390,6 +398,9 @@ public sealed class UpdateTests : IAsyncLifetime
 /// <summary>Evidence for the first start after interrupting install.sh, even if it fails to print a version.</summary>
 internal sealed class InstallerImages(string oldPath, string newPath)
 {
+    internal static Task DrainAsync(Stream output, Stream error, CancellationToken token) =>
+        Task.WhenAll(output.CopyToAsync(Stream.Null, token), error.CopyToAsync(Stream.Null, token)).WaitAsync(token);
+
     private readonly Image _old = Read(oldPath);
     private readonly Image _new = Read(newPath);
 

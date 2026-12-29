@@ -1,3 +1,5 @@
+using System.IO.Pipelines;
+
 namespace Korat.Cli.Tests;
 
 public sealed class InstallerImagesTests : IDisposable
@@ -11,6 +13,37 @@ public sealed class InstallerImagesTests : IDisposable
     }
 
     public void Dispose() => _directory.Delete(recursive: true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Either_inherited_pipe_can_still_be_open_when_the_shell_exits(bool outputFirst)
+    {
+        var output = new Pipe();
+        var error = new Pipe();
+        await using var stdout = output.Reader.AsStream();
+        await using var stderr = error.Reader.AsStream();
+        using var limit = new CancellationTokenSource(FakeHub.Deadline);
+        var (closed, held) = outputFirst ? (output.Writer, error.Writer) : (error.Writer, output.Writer);
+        await closed.CompleteAsync();
+        var drain = InstallerImages.DrainAsync(stdout, stderr, limit.Token);
+        Assert.False(drain.IsCompleted);
+        await held.WriteAsync("last line"u8.ToArray(), limit.Token);
+        await held.CompleteAsync();
+        await drain.WaitAsync(limit.Token);
+    }
+
+    [Fact]
+    public async Task An_open_pipe_cannot_keep_the_test_waiting_forever()
+    {
+        var held = new Pipe();
+        await using var output = held.Reader.AsStream();
+        using var limit = new CancellationTokenSource();
+        var drain = InstallerImages.DrainAsync(output, Stream.Null, limit.Token);
+        limit.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => drain.WaitAsync(FakeHub.Deadline));
+        await held.Writer.CompleteAsync();
+    }
 
     [Theory]
     [InlineData("abc", MadeUpRelease.OldVersion)]
