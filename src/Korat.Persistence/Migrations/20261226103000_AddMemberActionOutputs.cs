@@ -104,7 +104,7 @@ namespace Korat.Persistence.Migrations
                 """);
             migrationBuilder.DropTable(
                 name: "MemberActionOutputs");
-            migrationBuilder.Sql("DROP FUNCTION check_member_action_output()");
+            migrationBuilder.Sql("DROP FUNCTION check_member_action_output();");
         }
     }
 }
