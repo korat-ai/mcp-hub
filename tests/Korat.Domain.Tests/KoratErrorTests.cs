@@ -12,6 +12,7 @@ public class KoratErrorTests
     [InlineData(KoratErrorCode.PayloadLimitExceeded)]
     [InlineData(KoratErrorCode.CryptoFailure)]
     [InlineData(KoratErrorCode.DuplicateServerName)]
+    [InlineData(KoratErrorCode.PublisherReplaced)]
     public void Message_IsNonEmpty(KoratErrorCode code)
     {
         Assert.False(string.IsNullOrWhiteSpace(KoratError.Message(code)));

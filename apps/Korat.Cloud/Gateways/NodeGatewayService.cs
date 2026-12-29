@@ -56,8 +56,8 @@ internal sealed class ConnectionContext
     public ConnectionId ConnectionId { get; set; }
     /// <summary>Set only where publisher checks are on.</summary>
     public IPublisherRegistrationGrain? PublisherRegistration { get; set; }
-    /// <summary>The time of the last change of the node that this connection has made, by the node's grain.</summary>
-    public DateTimeOffset NodeAsOf { get; set; }
+    /// <summary>By the node's grain, and later than that of any earlier publisher connection.</summary>
+    public DateTimeOffset ConnectedAt { get; set; }
 
     /// <summary>
     /// 022: role of this node (Agent / Publisher), parsed from Hello.NodeKind in HandleHelloAsync.
@@ -286,10 +286,8 @@ public sealed class NodeGatewayService(
                                         () => presence.IsCurrentAsync(connection));
                                 }
                                 streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
-                                    streamToken, registration, new(conn.NodeAsOf,
-                                        async () => await PublisherOf(conn).WasReplacedAsync(conn.ConnectionId, conn.NodeAsOf)
-                                            // Nobody can tell, so the publisher has to connect again.
-                                            ?? throw new RpcException(new Status(StatusCode.Unavailable, "Connect again")),
+                                    streamToken, registration, new(conn.ConnectedAt,
+                                        () => PublisherOf(conn).WasReplacedAsync(conn.ConnectionId),
                                         ended => sessionTerminator.TerminateSessionsAsync(ended, SessionCloseReason.Completed)));
                                 if (registration is not null)
                                     memberInbox = new MemberPublisherInbox(routingTable, conn.NodeId, streamEpoch, registration,
@@ -871,7 +869,7 @@ public sealed class NodeGatewayService(
                 gatewayId, capabilities, host, os, arch, version)
             : await nodeGrain.ConnectAsync(conn.SpaceId, hello.DisplayName, gatewayId, nodeKind,
                 capabilities, host, os, arch, version);
-        conn.NodeAsOf = node.UpdatedAt;
+        conn.ConnectedAt = node.UpdatedAt;
         // Use conn.SpaceId (authoritative) rather than hello.SpaceId: for Bearer callers
         // hello.SpaceId may be empty, and conn.SpaceId was resolved server-side above.
         var spaceGrain = clusterClient.GetGrain<ISpaceGrain>(conn.SpaceId.Value);
@@ -919,7 +917,7 @@ public sealed class NodeGatewayService(
     {
         try
         {
-            return await PublisherOf(conn).DisconnectIfCurrentAsync(conn.ConnectionId, conn.NodeAsOf)
+            return await PublisherOf(conn).DisconnectIfCurrentAsync(conn.ConnectionId)
                 .WaitAsync(TimeSpan.FromSeconds(2));
         }
         catch (Exception ex)
@@ -951,14 +949,14 @@ public sealed class NodeGatewayService(
         }
 
         // G2: use stable gateway id for heartbeat attribution as well.
-        if (conn.PublisherRegistration is { } presence)
+        if (conn.NodeKind == NodeKind.Publisher)
         {
-            conn.NodeAsOf = await presence.HeartbeatIfCurrentAsync(conn.ConnectionId, StableGatewayId)
-                ?? throw new RpcException(new Status(StatusCode.FailedPrecondition, "Publisher registration changed."));
+            var place = await PublisherOf(conn).HeartbeatPublisherAsync(conn.ConnectionId, StableGatewayId,
+                // One heartbeat does not give back the right to work for employees.
+                resume: conn.PublisherRegistration is null);
+            if (place == PublisherPlace.ConnectAgain)
+                throw new RpcException(new Status(StatusCode.Unavailable, "Connect again"));
         }
-        else if (conn.NodeKind == NodeKind.Publisher)
-            conn.NodeAsOf = await PublisherOf(conn).HeartbeatPublisherAsync(conn.ConnectionId, StableGatewayId, conn.NodeAsOf)
-                ?? conn.NodeAsOf;
         else await clusterClient.GetGrain<INodeGrain>(attributedNodeId).HeartbeatAsync(StableGatewayId);
         await responseStream.WriteAsync(new GatewayToNodeMessage
         {
@@ -1043,7 +1041,8 @@ public sealed class NodeGatewayService(
                 publish.DisplayName,
                 publish.Command,
                 McpServerDefinition.Arguments(publish.Args),
-                publish.EncryptedOnly);
+                publish.EncryptedOnly,
+                conn.ConnectionId);
             var server = publishOutcome.Server;
             if (publishOutcome.Redefinition is not null)
                 await HandleRedefinitionAsync(publishOutcome.Redefinition);
@@ -1193,7 +1192,7 @@ public sealed class NodeGatewayService(
         var spaceGrain = clusterClient.GetGrain<ISpaceGrain>(node.SpaceId.Value);
         try
         {
-            var syncOutcome = await spaceGrain.SyncMcpServersWithOutcomeAsync(conn.NodeId, specs);
+            var syncOutcome = await spaceGrain.SyncMcpServersWithOutcomeAsync(conn.NodeId, specs, conn.ConnectionId);
             var servers = syncOutcome.Servers;
             foreach (var redefinition in syncOutcome.Redefinitions)
                 await HandleRedefinitionAsync(redefinition);
@@ -1271,7 +1270,15 @@ public sealed class NodeGatewayService(
         }
 
         var spaceGrain = clusterClient.GetGrain<ISpaceGrain>(node.SpaceId.Value);
-        await spaceGrain.UnpublishMcpServerAsync(conn.NodeId, new McpServerId(unpublish.McpServerId));
+        try
+        {
+            await spaceGrain.UnpublishMcpServerAsync(conn.NodeId, new McpServerId(unpublish.McpServerId), conn.ConnectionId);
+        }
+        catch (Exception ex) when (GrainExceptionUnwrap.Find(ex) is { Code: KoratErrorCode.PublisherReplaced } domain)
+        {
+            logger.LogWarning("Unpublish failed node={NodeId} errorCode={Code}", conn.NodeId.Value, domain.Code);
+            return;
+        }
 
         logger.LogInformation(
             "Unpublished MCP server {McpServerId} node={NodeId}",

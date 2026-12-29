@@ -358,6 +358,13 @@ A token of a provider cannot be revoked from here: the provider has **no revocat
 
 `korat service install` installs an OS-managed background daemon (`korat service run`) that does the same but persists across sessions, auto-starts at login, and reconciles live when `korat mcp add` / `korat mcp remove` edits `config.json`: it publishes new servers and servers whose command changed, and unpublishes removed ones. The OS also restarts it after a crash.
 
+Both can run at the same time. The hub uses the one that has connected last. So `korat up` serves
+the apps, and the service stays connected and waits. With `--serve`, the apps can use only
+that server meanwhile. At its start `korat up` says that the service is running. When `korat up` has ended,
+the hub ends the connection of the service at its next heartbeat. The service connects again and serves the
+apps, usually within 30 seconds. If `korat up` vanished without a word, this takes up to two minutes. The
+sessions of the one that no longer serves end, and its MCP servers with them. The apps need no restart.
+
 The service mechanism differs by OS:
 
 | OS | Mechanism | Details |
@@ -440,6 +447,7 @@ an expired token.
 | What happened | What the runtime does |
 |---|---|
 | Stream lost, no heartbeat answer, hub not reachable | Reconnects |
+| Another `korat` of this computer has connected later | Stays connected and waits. The hub ends the stream when nobody serves any more, and the runtime reconnects. |
 | Hello refused | Reconnects, and prints the hub's reason with a hint to run `korat login`. The hub also refuses while it cannot check a token, so this can pass. |
 | Hub ends an open stream as `Unauthenticated` (the token was revoked or expired) | Reconnects once with the credentials now on disk. If the hub refuses those too, it asks for `korat login` and exits with 1, except for the service on Windows. |
 
@@ -887,6 +895,7 @@ Tests live in `tests/Korat.Cli.Tests/` and use xUnit 2.9. The project references
 | `LoginCommandTests`, `DeviceFlowClientTests`, `CredentialStoreTests`, `FreshBearerHandlerTests` | Sign-in, renewal, logout, and what is stored |
 | `LocalConfigTests`, `ResolvedSpaceIdTests` | `config.json`: unreadable files, the Space id |
 | `ExitCodeTests`, `LaunchdInstallTests`, `ScheduledTaskControllerTests`, `ServiceProcessFileTests` | Exit codes and the OS services |
+| `UpBesideServiceTests` | What `korat up` says when the service runs |
 | `LinuxServiceTests`, `WindowsServiceTests` | The installed service with the real systemd and Task Scheduler, see below |
 | `UpdateTests` | An update while korat runs, see below |
 | `GatewayConnectionTests` | Message size, hello, heartbeat and ping limits of the gateway stream |

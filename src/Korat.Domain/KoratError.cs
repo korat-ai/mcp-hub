@@ -25,6 +25,8 @@ public static class KoratError
         KoratErrorCode.ServerNeedsReauth => "MCP server needs re-authorization.",
         KoratErrorCode.DefinitionChanged => "The server definition changed since it was shown. Review it again before approving.",
         KoratErrorCode.EncryptionRequired => "This MCP server accepts only end-to-end encrypted connections. Use `korat connect`.",
+        KoratErrorCode.PublisherReplaced =>
+            "Another korat program publishes the MCP servers of this computer now. This one does so again when that one has ended.",
         _ => "An error occurred."
     };
 

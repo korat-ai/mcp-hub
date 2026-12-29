@@ -103,6 +103,8 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         // Neither belongs to the service: a publisher in a terminal, and an MCP client that waits for the hub.
         var up = StartByHand("up");
         await _hub.NextConnectionAsync();
+        for (var waited = Stopwatch.StartNew(); !(await ConsoleAsync(up)).Output.Contains("The korat service is running"); await Task.Delay(200))
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(15), "It did not name the service.");
         _hub.Rest = context => Task.Delay(Timeout.Infinite, context.RequestAborted);
         var client = StartByHand("connect", "practice", "--agent", "claude", "--setup", "--no-browser");
         await Task.Delay(TimeSpan.FromSeconds(3));

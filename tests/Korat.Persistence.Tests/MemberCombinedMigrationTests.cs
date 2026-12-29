@@ -99,22 +99,66 @@ public sealed partial class MemberActivationStorageTests
         });
 
     [SkippableFact]
+    public Task MemberCombinedUpgradeAcceptsOldAndNewPublisherRows() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync(WithActionCapacity);
+            await InsertLegacyPublisherAsync(db, "existing");
+
+            await db.Database.MigrateAsync();
+            await InsertLegacyPublisherAsync(db, "rolling");
+            var existing = await db.Nodes.SingleAsync(n => n.Id == "existing");
+            Assert.Equal("gateway", existing.CurrentGatewayId);
+            Assert.Null(existing.PublisherConnectionId);
+            existing.PublisherConnectionId = "resumed";
+            await db.SaveChangesAsync();
+
+            await using var check = factory.CreateDbContext();
+            Assert.Equal("resumed", (await check.Nodes.SingleAsync(n => n.Id == "existing")).PublisherConnectionId);
+            Assert.Null((await check.Nodes.SingleAsync(n => n.Id == "rolling")).PublisherConnectionId);
+        });
+
+    private static Task InsertLegacyPublisherAsync(KoratDbContext db, string id) =>
+        db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "Nodes" ("Id", "SpaceId", "DisplayName", "DeviceFingerprint", "Status",
+                "CreatedAt", "UpdatedAt", "CurrentGatewayId")
+            VALUES ({id}, 'space', {id}, '', 0, {Now}, {Now}, 'gateway')
+            """);
+
+    [SkippableFact]
     public Task MemberCombinedUpgradePreservesExistingOwnerFlagsWhenAddingEarlierEmployeeMigrations() =>
+        CheckEarlierEmployeeMigrationsAsync(hasPublisherConnection: false);
+
+    [SkippableFact]
+    public Task MemberCombinedUpgradePreservesExistingPublisherWhenAddingEarlierEmployeeMigrations() =>
+        CheckEarlierEmployeeMigrationsAsync(hasPublisherConnection: true);
+
+    private static Task CheckEarlierEmployeeMigrationsAsync(bool hasPublisherConnection) =>
         WithPostgresAsync(async factory =>
         {
             const string common = "20261215175826_AddMemberHttpExecutions";
-            const string owner = "20261227134743_AddEncryptedConnections";
+            const string publisher = "20261229205118_AddPublisherConnection";
             await using var db = factory.CreateDbContext();
             await db.Database.MigrateAsync(common);
             var migrations = db.Database.GetMigrations().ToList();
 
-            // The owner-only release already applied the later migration without the
-            // intervening employee changes. Use EF's own script and history entry.
-            var script = db.GetService<IMigrator>().GenerateScript(ActionHttpMigration, owner,
-                MigrationsSqlGenerationOptions.NoTransactions);
-            await db.Database.ExecuteSqlRawAsync(script);
-            var before = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
-            Assert.Equal(migrations.TakeWhile(id => id != common).Append(common).Append(owner), before);
+            // These releases reached the owner schema without the intervening employee
+            // changes. Replay only the corresponding EF scripts and history entries.
+            var migrator = db.GetService<IMigrator>();
+            await db.Database.ExecuteSqlRawAsync(migrator.GenerateScript(ActionHttpMigration,
+                BeforeActionCapacity, MigrationsSqlGenerationOptions.NoTransactions));
+            var expected = migrations.TakeWhile(id => id != common).Append(common).Append(BeforeActionCapacity);
+            if (hasPublisherConnection)
+            {
+                await db.Database.ExecuteSqlRawAsync(migrator.GenerateScript(WithActionCapacity,
+                    publisher, MigrationsSqlGenerationOptions.NoTransactions));
+                expected = expected.Append(publisher);
+                await InsertLegacyPublisherAsync(db, "existing");
+                Assert.Equal(1, await db.Nodes.Where(n => n.Id == "existing")
+                    .ExecuteUpdateAsync(s => s.SetProperty(n => n.PublisherConnectionId, "active")));
+            }
+            Assert.Equal(expected, await db.Database.GetAppliedMigrationsAsync());
             await InsertCombinedRowsAsync(db, "existing-server", "existing-session");
             await db.Set<McpServerRecord>().Where(s => s.Id == "existing-server")
                 .ExecuteUpdateAsync(s => s.SetProperty(row => row.EncryptedOnly, true));
@@ -124,6 +168,12 @@ public sealed partial class MemberActivationStorageTests
             await db.Database.MigrateAsync();
             await using var check = factory.CreateDbContext();
             Assert.Equal(migrations, (await check.Database.GetAppliedMigrationsAsync()).ToList());
+            if (hasPublisherConnection)
+            {
+                var node = await check.Nodes.SingleAsync(n => n.Id == "existing");
+                Assert.Equal("gateway", node.CurrentGatewayId);
+                Assert.Equal("active", node.PublisherConnectionId);
+            }
             Assert.True(await check.Set<McpServerRecord>().Where(s => s.Id == "existing-server")
                 .Select(s => s.EncryptedOnly).SingleAsync());
             Assert.True(await check.Set<SessionRecord>().Where(s => s.Id == "existing-session")
