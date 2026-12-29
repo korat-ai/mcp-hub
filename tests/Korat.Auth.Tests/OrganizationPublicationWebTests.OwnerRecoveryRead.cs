@@ -124,7 +124,8 @@ public sealed partial class OrganizationPublicationWebTests
         }, readerCluster: routes.Cluster);
     }
 
-    private sealed record RegisteredRunbookApproval(RenewalResponse Tokens, SpaceMcpPrincipal Principal, ApprovedOpening Opening);
+    private sealed record RegisteredRunbookApproval(RenewalResponse Tokens, SpaceMcpPrincipal Principal, ApprovedOpening Opening,
+        Guid RequestId, Guid PublicationId);
 
     private static async Task<(Guid Organization, McpServer Source, RegisteredRunbookApproval Employee, RegisteredRunbookApproval Peer)>
         ApproveRegisteredRunbooksAsync(WebApplication writer, WebApplication reader, HttpClient client,
@@ -157,17 +158,17 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<RegisteredRunbookApproval> ApproveRegisteredRunbookAsync(
         WebApplication writer, WebApplication reader, HttpClient client, Account owner, Account member,
-        Guid publicationId, ReviewClock clock, Func<Task> close, bool restricted = false)
+        Guid publicationId, ReviewClock clock, Func<Task> close, bool restricted = false, string clientId = ConsentClientId)
     {
         using var browser = ConsentBrowser(writer, member);
-        var request = await RequestRenewalApprovalAsync(browser, owner, member, publicationId, offline: true,
+        var request = await RequestRenewalApprovalAsync(browser, owner, member, publicationId, offline: true, clientId: clientId,
             approve: restricted ? request => ApproveEnrolledActionRequestAsync(writer.Services, owner, request) : null);
-        var tokens = await ExchangeRenewalCodeAsync(client, await ConfirmRenewalAsync(browser, request));
+        var tokens = await ExchangeRenewalCodeAsync(client, await ConfirmRenewalAsync(browser, request), clientId);
         AssertRenewalSuccess(tokens, offline: true);
         var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, request, accessOffline: true);
         var principal = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
         var opening = await RegisteredOwnerRecoveryOpeningAsync(reader, principal, clock, close);
-        return new(tokens, principal, opening);
+        return new(tokens, principal, opening, request.Id, request.PublicationId);
     }
 
     private static async Task CloseRegisteredAssignmentAsync(Account owner, Guid assignment) =>

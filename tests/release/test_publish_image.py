@@ -1104,6 +1104,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'RegisteredActionHttpRechecksOwnerAfterNeighborSettles(telemetry: True, stage: "remove")'),
             (web, 'RegisteredActionHttpRechecksOwnerAfterNeighborSettles(telemetry: True, stage: "cancel")'),
             (web, 'RegisteredActionHttpRechecksOwnerAfterNeighborSettles(telemetry: True, stage: "expire")'),
+            (web, 'RegisteredActionHttpPeerAppKeepsItsOwnResponseAfterTargetedRevocation(telemetry: False)'),
+            (web, 'RegisteredActionHttpPeerAppKeepsItsOwnResponseAfterTargetedRevocation(telemetry: True)'),
             (web, 'RegisteredActionHttpReplacementGrantCannotInheritAReadyResponse(telemetry: False, originalFirst: False)'),
             (web, 'RegisteredActionHttpReplacementGrantCannotInheritAReadyResponse(telemetry: False, originalFirst: True)'),
             (web, 'RegisteredActionHttpReplacementGrantCannotInheritAReadyResponse(telemetry: True, originalFirst: False)'),
