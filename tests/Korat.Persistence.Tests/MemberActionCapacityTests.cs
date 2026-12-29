@@ -118,16 +118,27 @@ public sealed partial class MemberActivationStorageTests
             await AssertCapacityAsync(db, inactive.OrganizationId, 0, 0);
             await AssertRefusedAsync();
 
-            // A script prepared before this migration knows nothing of the
-            // limit. It must not drop an empty ledger and silently detach the
-            // charging trigger. Roll back all other steps of this rehearsal.
-            var older = db.GetService<IMigrator>().GenerateScript(BeforeActionCapacity, EnrollmentMigration,
-                MigrationsSqlGenerationOptions.NoTransactions);
+            // Replay the earlier migrator's Down commands in order, preserving
+            // their statement boundaries. It knows nothing of the new ceiling.
+            // Even an empty ledger must keep its charging trigger.
             await using (var oldWriter = factory.CreateDbContext())
             await using (var tx = await oldWriter.Database.BeginTransactionAsync())
             {
-                var error = await Assert.ThrowsAsync<PostgresException>(() =>
-                    oldWriter.Database.ExecuteSqlRawAsync(older));
+                var migrations = oldWriter.GetService<IMigrationsAssembly>();
+                var generator = oldWriter.GetService<IMigrationsSqlGenerator>();
+                var earlier = oldWriter.Database.GetMigrations().TakeWhile(id => id != WithActionCapacity)
+                    .Reverse().TakeWhile(id => id != EnrollmentMigration).ToArray();
+                Assert.Equal(BeforeActionCapacity, earlier.First());
+                Assert.Equal(StartMigration, earlier.Last());
+                var error = await Assert.ThrowsAsync<PostgresException>(async () =>
+                {
+                    foreach (var id in earlier)
+                    {
+                        var migration = migrations.CreateMigration(migrations.Migrations[id], oldWriter.Database.ProviderName!);
+                        foreach (var command in generator.Generate(migration.DownOperations))
+                            await oldWriter.Database.ExecuteSqlRawAsync(command.CommandText);
+                    }
+                });
                 Assert.Equal(PostgresErrorCodes.DependentObjectsStillExist, error.SqlState);
                 Assert.Contains("MemberActionStarts", error.MessageText);
                 await tx.RollbackAsync();
