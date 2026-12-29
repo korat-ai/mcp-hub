@@ -53,7 +53,7 @@ on:
       - 'apps/Korat.Cloud/Web/Oauth/**'
       - 'apps/Korat.Cloud/Web/Mcp/Space/**'
       - 'apps/Korat.Cloud/Web/Spaces/**'
-      - 'apps/Korat.Cloud/Security/Audit/AuditActions.cs'
+      - 'apps/Korat.Cloud/Security/Audit/**'
       - 'apps/Korat.Cloud/Observability/*Telemetry*.cs'
       - 'apps/Korat.Cloud/Observability/SentryScrub.cs'
       - 'src/Korat.Domain/DisplayNameRules.cs'
@@ -198,8 +198,39 @@ jobs:
         run: |
           "$RUNNER_TEMP/release-tests-venv/bin/python" -B -m unittest discover -s tests/release
 
+  recovery_versions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check out candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Check out previous source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 45ceec5e29b020c868af1285edc4b509d73baad7
+          path: previous
+          persist-credentials: false
+
+      - name: Install candidate .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: candidate/global.json
+
+      - name: Check employee action recovery across versions
+        working-directory: candidate
+        run: python3 -B tests/release/check_employee_versions.py --previous ../previous --postgres-bin /usr/lib/postgresql/16/bin
+
   http_consumer:
-    needs: [product_tests, publisher_contracts, release_validation]
+    needs: [product_tests, publisher_contracts, release_validation, recovery_versions]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -209,9 +240,10 @@ jobs:
           PRODUCT_TESTS: ${{ needs.product_tests.result }}
           PUBLISHER_CONTRACTS: ${{ needs.publisher_contracts.result }}
           RELEASE_VALIDATION: ${{ needs.release_validation.result }}
+          RECOVERY_VERSIONS: ${{ needs.recovery_versions.result }}
         shell: bash
         run: |
           set -euo pipefail
-          for result in "$PRODUCT_TESTS" "$PUBLISHER_CONTRACTS" "$RELEASE_VALIDATION"; do
+          for result in "$PRODUCT_TESTS" "$PUBLISHER_CONTRACTS" "$RELEASE_VALIDATION" "$RECOVERY_VERSIONS"; do
             [[ "$result" == success ]] || { echo "::error::Required product or release validation check did not succeed."; exit 1; }
           done
