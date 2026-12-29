@@ -68,6 +68,9 @@ internal sealed class MadeUpRelease : IAsyncDisposable
 
     public static bool HasEarlier => Earlier is not null;
 
+    /// <summary>Compare the installed program with the two unpacked builds, independently of its output.</summary>
+    public static InstallerImages ReadImages() => new(Old!, New!);
+
     /// <summary>The ways to update on this system.</summary>
     public static string[] Ways => [.. Installers, "korat upgrade"];
 
