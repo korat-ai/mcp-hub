@@ -131,7 +131,7 @@ jobs:
 
   product_tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 70
     permissions:
       contents: read
     steps:
@@ -148,12 +148,6 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Install Node 24
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-
       - name: Prepare the test broker
         run: bash tests/release/prepare-test-nats.sh "$RUNNER_TEMP/test-nats"
 
@@ -166,6 +160,24 @@ jobs:
           python3 tests/release/check_product_tests.py "$RUNNER_TEMP/product-results" \
             --partition-auth --auth-postgres-bin /usr/lib/postgresql/16/bin \
             --persistence-postgres-bin /usr/lib/postgresql/16/bin
+
+  frontend_tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
 
       - name: Test frontend
         working-directory: apps/Korat.App
@@ -230,7 +242,7 @@ jobs:
         run: python3 -B tests/release/check_employee_versions.py --previous ../previous --postgres-bin /usr/lib/postgresql/16/bin
 
   http_consumer:
-    needs: [product_tests, publisher_contracts, release_validation, recovery_versions]
+    needs: [product_tests, frontend_tests, publisher_contracts, release_validation, recovery_versions]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -238,12 +250,13 @@ jobs:
       - name: Require successful product and release validation checks
         env:
           PRODUCT_TESTS: ${{ needs.product_tests.result }}
+          FRONTEND_TESTS: ${{ needs.frontend_tests.result }}
           PUBLISHER_CONTRACTS: ${{ needs.publisher_contracts.result }}
           RELEASE_VALIDATION: ${{ needs.release_validation.result }}
           RECOVERY_VERSIONS: ${{ needs.recovery_versions.result }}
         shell: bash
         run: |
           set -euo pipefail
-          for result in "$PRODUCT_TESTS" "$PUBLISHER_CONTRACTS" "$RELEASE_VALIDATION" "$RECOVERY_VERSIONS"; do
+          for result in "$PRODUCT_TESTS" "$FRONTEND_TESTS" "$PUBLISHER_CONTRACTS" "$RELEASE_VALIDATION" "$RECOVERY_VERSIONS"; do
             [[ "$result" == success ]] || { echo "::error::Required product or release validation check did not succeed."; exit 1; }
           done

@@ -50,7 +50,7 @@ class ProductWorkflowTests(unittest.TestCase):
                     self.assertNotIn(field, job)
                 self.assertFalse(job.get("continue-on-error"))
         self.assertEqual(PRODUCT["runs-on"], "ubuntu-24.04")
-        self.assertEqual(PRODUCT["timeout-minutes"], 50)
+        self.assertEqual(PRODUCT["timeout-minutes"], 70)
         self.assertEqual(PRODUCT["permissions"], {"contents": "read"})
         self.assertEqual(PRODUCT["needs"], "guard")
         self.assertNotIn("if", PRODUCT)

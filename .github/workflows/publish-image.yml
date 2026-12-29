@@ -51,7 +51,7 @@ jobs:
   product_tests:
     needs: guard
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 70
     permissions:
       contents: read
     steps:

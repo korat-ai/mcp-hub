@@ -319,14 +319,39 @@ if __name__ == "__main__":
 
     def test_pr_gate_depends_on_the_same_product_checks_as_release(self):
         pr_jobs = PR["jobs"]
+        self.assertEqual(set(RELEASE["jobs"]), {"guard", "product_tests", "build", "publish"})
         release_product = RELEASE["jobs"]["product_tests"].copy()
         self.assertEqual(release_product.pop("needs"), "guard")
-        self.assertEqual(pr_jobs["product_tests"], release_product)
+        self.assertEqual(release_product["timeout-minutes"], 70)
+        release_steps = release_product.pop("steps")
+        self.assertEqual([step["name"] for step in release_steps], [
+            "Check out reviewed source",
+            "Install reviewed .NET SDK",
+            "Install Node 24",
+            "Prepare the test broker",
+            "Test sharing, catalog and persistence",
+            "Test frontend",
+        ])
+        frontend_steps = {"Install Node 24", "Test frontend"}
+        self.assertEqual(pr_jobs["product_tests"], {
+            **release_product,
+            "steps": [step for step in release_steps if step["name"] not in frontend_steps],
+        })
+        self.assertEqual(pr_jobs["frontend_tests"], {
+            **release_product,
+            "timeout-minutes": 15,
+            "steps": [
+                step for step in release_steps
+                if step["name"] in frontend_steps | {"Check out reviewed source"}
+            ],
+        })
         self.assertIn("product_tests", RELEASE["jobs"]["publish"]["needs"])
         self.assertNotRegex(RELEASE["jobs"]["publish"].get("if", ""), r"\b(?:always|failure|cancelled)\s*\(")
         self.assertEqual(PR["permissions"], {"contents": "read"})
         gate = pr_jobs["http_consumer"]
-        self.assertEqual(set(gate["needs"]), {"product_tests", "publisher_contracts", "release_validation", "recovery_versions"})
+        self.assertCountEqual(gate["needs"], [
+            "product_tests", "frontend_tests", "publisher_contracts", "release_validation", "recovery_versions",
+        ])
         self.assertEqual(gate["if"], "always()")
         self.assertFalse(gate.get("continue-on-error"))
         step, = gate["steps"]
@@ -334,6 +359,7 @@ if __name__ == "__main__":
         self.assertFalse(step.get("continue-on-error"))
         self.assertEqual(step["env"], {
             "PRODUCT_TESTS": "${{ needs.product_tests.result }}",
+            "FRONTEND_TESTS": "${{ needs.frontend_tests.result }}",
             "PUBLISHER_CONTRACTS": "${{ needs.publisher_contracts.result }}",
             "RELEASE_VALIDATION": "${{ needs.release_validation.result }}",
             "RECOVERY_VERSIONS": "${{ needs.recovery_versions.result }}",
