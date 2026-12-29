@@ -1319,6 +1319,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "QueuedActionLostHttpReplyCannotReplayTheAttemptOrReuseItsBackendId"),
             (web, "QueuedActionWorkerStopDrainsTheQueueWithoutStartingItOnReconnect"),
             (web, "QueuedActionAnotherEmployeeAppAndOrganizationProgressWhileAnnaWaits"),
+            (web, "QueuedActionOrganizationBurstPreservesEachAttemptAndIndependentReplies"),
             (web, "QueuedActionAReplacementGrantCannotInheritTheWithdrawnQueue"),
             (storage, "MemberActionOutputUpgradeAndEmptyRollbackPreserveStartHistory"),
             (storage, "MemberActionOutputBindsStartedAttemptAndPreservesInvocationHistory"),
