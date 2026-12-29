@@ -15,6 +15,9 @@ namespace Korat.Cli.Connector;
 /// the new server process and hides the answer. A request that was under way gets an error and is
 /// never sent twice, because it may have run. What the old process remembered, such as resource
 /// subscriptions, is gone.
+///
+/// Without a session, a request brings the next attempt forward and waits for it, but not longer than
+/// <see cref="Patience"/>. When the session was lost just now, it also outlasts attempts that fail.
 /// </summary>
 internal sealed class Connector(
     Func<CancellationToken, Task<IServerSession>> open, Stream input, Stream output, TextWriter log)
@@ -22,8 +25,11 @@ internal sealed class Connector(
     /// <summary>How long requests wait for a session before they get an error.</summary>
     internal TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(20);
 
-    /// <summary>The pauses between two attempts to open a session.</summary>
+    /// <summary>The pauses between two attempts to open a session while no request is waiting.</summary>
     internal ReconnectBackoff Pauses { get; init; } = new();
+
+    /// <summary>The time between two attempts however many requests there are.</summary>
+    internal TimeSpan ShortestPause { get; init; } = TimeSpan.FromSeconds(3);
 
     /// <summary>How long a new server process may take for the repeated <c>initialize</c>.</summary>
     private static readonly TimeSpan InitializeTimeout = TimeSpan.FromSeconds(60);
@@ -31,8 +37,13 @@ internal sealed class Connector(
     /// <summary>An app that has just started this program sends its first request at once.</summary>
     private static readonly TimeSpan FirstRequestTimeout = TimeSpan.FromSeconds(2);
 
-    private readonly Channel<byte[]> _fromApp = Channel.CreateBounded<byte[]>(
+    private readonly Channel<(byte[] Line, TimeSpan Came)> _fromApp = Channel.CreateBounded<(byte[], TimeSpan)>(
         new BoundedChannelOptions(64) { SingleReader = true, SingleWriter = true });
+
+    // What was taken out of it without a session. It is for the next one, except for requests that get an
+    // error before.
+    private readonly Queue<(byte[] Line, bool Asks, TimeSpan Came)> _waiting = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     // Requests without an answer: the key of the ID, and the ID as the app wrote it. The two
     // directions run at the same time.
@@ -65,41 +76,40 @@ internal sealed class Connector(
     {
         // On its own thread: a console is read without asynchrony.
         _ = Task.Run(() => ReadAppAsync(stop), CancellationToken.None);
-        var without = Stopwatch.StartNew();
         var connected = false;
+        TimeSpan? lost = null;
         var reason = string.Empty;
         while (true)
         {
+            var began = _clock.Elapsed;
             try
             {
-                // The first time the app waits for the outcome: it says what the owner has to do.
-                var opened = connected
-                    ? await OpenAnsweringAsync(reason, Patience - without.Elapsed, stop)
-                    : await OpenAsync(stop);
+                // The first attempt has no limit: its outcome says what the owner has to do.
+                var opened = lost is null ? await OpenAsync(stop) : await OpenAnsweringAsync(reason, stop);
                 if (opened is not var (session, lines)) return 0;
                 await using var _ = session;
                 if (connected) Log("Connected again.");
-                connected = true;
-                without.Reset();
+                (connected, lost) = (true, null);
                 Pauses.OnConnected();
                 await CarryAsync(session, lines, stop);
                 return 0;
             }
             catch (ConnectorException ex)
             {
-                without.Start();
+                lost ??= connected ? _clock.Elapsed : TimeSpan.Zero;
                 reason = ex.Message;
                 Log(ex.Message);
                 await FailAsync(ex.Message);
-                if (ex.Final || (!connected && without.Elapsed > Patience))
+                var late = _clock.Elapsed - lost > Patience;
+                if (ex.Final || (late && !connected))
                 {
-                    await AnswerAsync(ex.Message, FirstRequestTimeout, onlyOne: true, stop);
+                    await AnswerLastAsync(ex.Message, stop);
                     return 1;
                 }
+                // What came during the attempt gets another one: the owner may have allowed it meanwhile.
+                if (late) await AnswerWaitingAsync(ex.Message, began);
 
-                using var pause = CancellationTokenSource.CreateLinkedTokenSource(stop);
-                pause.CancelAfter(Pauses.OnDisconnect());
-                var appIsThere = await AnswerLaterAsync(ex.Message, Patience - without.Elapsed, pause.Token);
+                var appIsThere = await PauseAsync(ex.Message, stop);
                 stop.ThrowIfCancellationRequested();
                 if (!appIsThere) return connected ? 0 : 1;
             }
@@ -123,16 +133,16 @@ internal sealed class Connector(
     }
 
     /// <summary>
-    /// Opens a session, which can take minutes, and fails the app's requests meanwhile when
-    /// <paramref name="patience"/> is over. Null: the app closed its end.
+    /// Opens a session, which can take minutes, and meanwhile fails the app's requests that have waited
+    /// long enough. Null: the app closed its end.
     /// </summary>
     private async Task<(IServerSession Session, LineReader Lines)?> OpenAnsweringAsync(
-        string reason, TimeSpan patience, CancellationToken stop)
+        string reason, CancellationToken stop)
     {
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(stop);
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var opening = OpenAsync(attempt.Token);
-        var answering = AnswerLaterAsync(reason, patience, over.Token);
+        var answering = AnswerMeanwhileAsync($"Still connecting. The last attempt failed: {reason}", over.Token);
         var appIsThere = false;
         try
         {
@@ -169,10 +179,16 @@ internal sealed class Connector(
 
     private async Task ToServerAsync(IServerSession session, CancellationToken ct)
     {
+        while (_waiting.TryDequeue(out var waiting))
+            await PassOnAsync(waiting.Line);
         while (await _fromApp.Reader.WaitToReadAsync(ct))
-            while (_fromApp.Reader.TryRead(out var line))
-                if (NoteFromApp(line))
-                    await session.SendAsync(line, ct);
+            while (_fromApp.Reader.TryRead(out var sent))
+                await PassOnAsync(sent.Line);
+
+        async Task PassOnAsync(byte[] line)
+        {
+            if (NoteFromApp(line)) await session.SendAsync(line, ct);
+        }
     }
 
     private async Task ToAppAsync(LineReader lines, CancellationToken ct)
@@ -219,38 +235,92 @@ internal sealed class Connector(
 
     // ── Without a session ─────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Leaves the app's messages in the queue, and answers requests with an error once
-    /// <paramref name="patience"/> is over. False: the app closed its end.
-    /// </summary>
-    private async Task<bool> AnswerLaterAsync(string reason, TimeSpan patience, CancellationToken over) =>
-        (patience <= TimeSpan.Zero || await WaitAsync(patience, over))
-        && await AnswerAsync(reason, Timeout.InfiniteTimeSpan, onlyOne: false, over);
+    /// <summary>When the first of the requests came that wait for a session.</summary>
+    private TimeSpan? WaitingSince => _waiting.Where(sent => sent.Asks).Select(sent => (TimeSpan?)sent.Came).FirstOrDefault();
 
-    /// <summary>Waits, and leaves the app's messages in the queue. False: the app closed its end.</summary>
-    private async Task<bool> WaitAsync(TimeSpan time, CancellationToken stop)
+    /// <summary>
+    /// Waits until the next attempt is due. A request brings it forward. False: the app closed its end.
+    /// </summary>
+    private async Task<bool> PauseAsync(string reason, CancellationToken stop)
     {
-        var closed = _fromApp.Reader.Completion;
-        return await Task.WhenAny(closed, Task.Delay(time, stop)) != closed;
+        var start = _clock.Elapsed;
+        var pause = Pauses.OnDisconnect();
+        var shortest = pause < ShortestPause ? pause : ShortestPause;
+        while (!stop.IsCancellationRequested)
+        {
+            await AnswerWaitingAsync(reason, _clock.Elapsed - Patience);
+            var since = WaitingSince;
+            var due = start + (since is null ? pause : shortest);
+            if (_clock.Elapsed >= due) break;
+            if (!await ListenAsync(since + Patience < due ? since + Patience : due, stop)) return false;
+        }
+        return true;
     }
 
-    /// <summary>Answers requests with an error for some time. False: the app closed its end.</summary>
-    private async Task<bool> AnswerAsync(string reason, TimeSpan time, bool onlyOne, CancellationToken stop)
+    /// <summary>
+    /// Answers requests that have waited long enough. When the attempt itself takes too long, nobody
+    /// waits for it any more. False: the app closed its end.
+    /// </summary>
+    private async Task<bool> AnswerMeanwhileAsync(string reason, CancellationToken over)
+    {
+        var start = _clock.Elapsed;
+        while (!over.IsCancellationRequested)
+        {
+            var now = _clock.Elapsed;
+            var tooLong = now - start >= Patience;
+            await AnswerWaitingAsync(reason, tooLong ? now : now - Patience);
+            var first = WaitingSince < start ? WaitingSince.Value : start;
+            if (!await ListenAsync(tooLong ? null : first + Patience, over)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Before the end: an app that has just started this program sends its first request at once.</summary>
+    private async Task AnswerLastAsync(string reason, CancellationToken stop)
+    {
+        var end = _clock.Elapsed + FirstRequestTimeout;
+        while (!await AnswerWaitingAsync(reason, _clock.Elapsed) && _clock.Elapsed < end && await ListenAsync(end, stop))
+            stop.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>
+    /// Takes what the app sends, until it is a request or the time has come. False: the app closed its end,
+    /// and has not left a request behind.
+    /// </summary>
+    private async Task<bool> ListenAsync(TimeSpan? until, CancellationToken stop)
     {
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        over.CancelAfter(time);
+        if (until - _clock.Elapsed is { } time) over.CancelAfter(time > TimeSpan.Zero ? time : TimeSpan.Zero);
         try
         {
-            while (await _fromApp.Reader.WaitToReadAsync(over.Token))
-                while (_fromApp.Reader.TryRead(out var line))
-                    if (NoteFromApp(line) && await FailAsync(reason) && onlyOne && _fromApp.Reader.Count == 0)
-                        return true;
-            return false;
+            for (var asked = false; !asked;)
+            {
+                if (!await _fromApp.Reader.WaitToReadAsync(over.Token))
+                {
+                    if (WaitingSince is null) return false;
+                    await Task.Delay(Timeout.InfiniteTimeSpan, over.Token);
+                }
+                while (_fromApp.Reader.TryRead(out var sent))
+                {
+                    var asks = Array.Exists(Parse(sent.Line), message => message.IsRequest);
+                    _waiting.Enqueue((sent.Line, asks, sent.Came));
+                    asked |= asks;
+                }
+            }
         }
-        catch (OperationCanceledException)
-        {
-            return true;
-        }
+        catch (OperationCanceledException) { }
+        return true;
+    }
+
+    /// <summary>
+    /// Fails the requests that have been waiting since <paramref name="then"/> or longer. They are never
+    /// sent. False: there were none.
+    /// </summary>
+    private Task<bool> AnswerWaitingAsync(string reason, TimeSpan then)
+    {
+        while (_waiting.TryPeek(out var sent) && sent.Came <= then)
+            NoteFromApp(_waiting.Dequeue().Line);
+        return FailAsync(reason);
     }
 
     /// <summary>Tells the app that its open requests will get no answer. False: there were none.</summary>
@@ -357,7 +427,7 @@ internal sealed class Connector(
                 detectEncodingFromByteOrderMarks: false, bufferSize: 64 * 1024);
             while (await reader.ReadLineAsync(stop) is { } line)
                 if (line.Length > 0)
-                    await _fromApp.Writer.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"), stop);
+                    await _fromApp.Writer.WriteAsync((Encoding.UTF8.GetBytes(line + "\n"), _clock.Elapsed), stop);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
         {

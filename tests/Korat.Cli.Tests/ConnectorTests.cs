@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json;
@@ -116,7 +117,7 @@ public sealed class ConnectorTests
 
         var error = JsonDocument.Parse(await run.HearAsync()).RootElement;
         Assert.Equal(0, error.GetProperty("id").GetInt32());
-        Assert.Equal("Not \"allowed\"", error.GetProperty("error").GetProperty("message").GetString());
+        Assert.EndsWith("Not \"allowed\"", error.GetProperty("error").GetProperty("message").GetString());
         Assert.Equal(1, await run.ExitAsync());
         Assert.Contains("Not \"allowed\"", run.Log);
     }
@@ -145,7 +146,7 @@ public sealed class ConnectorTests
     [Fact]
     public async Task A_pause_between_two_attempts_does_not_hold_up_the_error()
     {
-        await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), longPause: true);
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), earlierFailures: 2);
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         run.Refuse(new ConnectorException("offline"));
@@ -172,7 +173,7 @@ public sealed class ConnectorTests
     [Fact]
     public async Task A_pause_before_the_first_session_does_not_hold_up_the_error_either()
     {
-        await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), refusal: new("offline"), longPause: true);
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), refusal: new("offline"), earlierFailures: 2);
         await run.SayAsync(Initialize);
         Assert.Contains("\"id\":0,\"error\"", await run.HearAsync());
         Assert.Equal(1, run.Attempts);
@@ -181,10 +182,141 @@ public sealed class ConnectorTests
         await run.StartMcpAsync(await run.NextServerAsync());
     }
 
+    [Theory]
+    [InlineData(false)] // the request waits already when the hub returns
+    [InlineData(true)] // the hub has been away for so long that nobody waits any more
+    public async Task A_request_ends_the_pause(bool late)
+    {
+        await using var run = new Run(patience: late ? TimeSpan.FromMilliseconds(500) : null,
+            earlierFailures: 5, shortestPause: TimeSpan.FromMilliseconds(100));
+        var first = await run.NextServerAsync();
+        await run.StartMcpAsync(first);
+        run.Refuse(new ConnectorException("the owner has to allow it"));
+        first.End("offline");
+        await run.LoggedAsync("offline");
+        if (late)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+            Assert.Contains("the owner has to allow it", await run.HearAsync());
+        }
+        else
+        {
+            await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
+            await run.LoggedAsync("the owner has to allow it");
+        }
+
+        run.Refuse(null);
+        if (late) await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
+
+        var second = await run.NextServerAsync();
+        await run.ResumeAsync(second);
+        Assert.Contains("\"id\":2", await second.HearAsync());
+    }
+
+    [Fact]
+    public async Task A_request_does_not_get_the_outcome_of_an_attempt_that_began_before_it()
+    {
+        await using var run = new Run(patience: TimeSpan.FromSeconds(2), earlierFailures: 5,
+            shortestPause: TimeSpan.FromMilliseconds(100));
+        var first = await run.NextServerAsync();
+        await run.StartMcpAsync(first);
+        run.Refuse(new ConnectorException("the owner has to allow it"));
+        first.End("offline");
+        await run.LoggedAsync("offline");
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        var hub = new TaskCompletionSource();
+        run.Hold(hub.Task);
+        var attempts = run.Attempts;
+        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+        await run.AttemptedAsync(attempts + 1);
+
+        await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
+        await Task.Delay(TimeSpan.FromMilliseconds(300)); // until the connector has it
+        hub.SetResult();
+        Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
+        run.Refuse(null);
+
+        var second = await run.NextServerAsync();
+        await run.ResumeAsync(second);
+        Assert.Contains("\"id\":2", await second.HearAsync());
+    }
+
+    [Fact]
+    public async Task Many_requests_cause_few_attempts()
+    {
+        var shortest = TimeSpan.FromMilliseconds(300);
+        await using var run = new Run(patience: TimeSpan.FromSeconds(1), earlierFailures: 5, shortestPause: shortest);
+        var first = await run.NextServerAsync();
+        await run.StartMcpAsync(first);
+        run.Refuse(new ConnectorException("no network"));
+        first.End("offline");
+        await run.LoggedAsync("offline");
+        await Task.Delay(TimeSpan.FromSeconds(1.5));
+        var (attempts, time) = (run.Attempts, Stopwatch.StartNew());
+
+        for (var id = 1; id <= 10; id++) await run.SayAsync($$"""{"jsonrpc":"2.0","id":{{id}},"method":"ping"}""");
+        for (var id = 1; id <= 10; id++) Assert.Contains("no network", await run.HearAsync());
+        for (var id = 11; id <= 15; id++) // each only after the answer to the one before
+        {
+            await run.SayAsync($$"""{"jsonrpc":"2.0","id":{{id}},"method":"ping"}""");
+            Assert.Contains("no network", await run.HearAsync());
+        }
+
+        Assert.InRange(run.Attempts - attempts, 5, (int)(1 + time.Elapsed / shortest));
+    }
+
+    /// <summary>The first attempt fails at once, the second one takes long.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Before_the_first_session_a_slow_attempt_does_not_keep_requests_waiting_either(bool inTime)
+    {
+        await using var run = new Run(patience: inTime ? null : TimeSpan.FromMilliseconds(500), refusal: new("offline"),
+            earlierFailures: 2, shortestPause: TimeSpan.FromMilliseconds(100));
+        await run.LoggedAsync("offline");
+        var hub = new TaskCompletionSource();
+        run.Hold(hub.Task);
+        await run.SayAsync(Initialize);
+        await run.AttemptedAsync(2);
+        if (!inTime)
+        {
+            Assert.Contains("\"id\":0,\"error\"", await run.HearAsync());
+            await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+            Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
+        }
+
+        run.Refuse(null);
+        hub.SetResult();
+
+        // What got an error is never sent, and what waited is sent once.
+        var server = await run.NextServerAsync();
+        var next = inTime ? Initialize : Initialize.Replace("\"id\":0", "\"id\":2");
+        if (!inTime) await run.SayAsync(next);
+        Assert.Equal(next, await server.HearAsync());
+        await run.SayAsync("""{"jsonrpc":"2.0","id":3,"method":"ping"}""");
+        Assert.Contains("\"id\":3", await server.HearAsync());
+    }
+
+    [Fact]
+    public async Task The_first_attempt_may_take_long_because_its_outcome_says_what_the_owner_has_to_do()
+    {
+        var hub = new TaskCompletionSource();
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(100), hold: hub.Task);
+        await run.SayAsync(Initialize);
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        hub.SetResult();
+
+        var server = await run.NextServerAsync();
+        Assert.Equal(Initialize, await server.HearAsync());
+        server.Say(InitializeAnswer);
+        Assert.Equal(InitializeAnswer, await run.HearAsync());
+    }
+
     [Fact]
     public async Task A_stop_during_a_pause_starts_no_new_attempt()
     {
-        await using var run = new Run(refusal: new("offline"), longPause: true);
+        await using var run = new Run(refusal: new("offline"), earlierFailures: 2);
         await run.LoggedAsync("offline");
         run.Stop();
 
@@ -238,6 +370,23 @@ public sealed class ConnectorTests
         Assert.True(second?.Disposed ?? true);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_app_that_closes_after_a_request_still_gets_the_reason(bool final)
+    {
+        var hub = new TaskCompletionSource();
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), refusal: new("Not allowed", final),
+            shortestPause: TimeSpan.FromMilliseconds(100), hold: hub.Task);
+        await run.SayAsync(Initialize);
+        await run.CloseAppAsync();
+        await Task.Delay(TimeSpan.FromMilliseconds(200)); // the first attempt is not given up
+        hub.SetResult();
+
+        Assert.Contains("Not allowed", await run.HearAsync());
+        Assert.Equal(1, await run.ExitAsync());
+    }
+
     [Fact]
     public async Task Text_that_is_not_json_is_left_to_the_two_ends()
     {
@@ -262,15 +411,18 @@ public sealed class ConnectorTests
         private readonly Task<int> _running;
         private int _attempts;
         private volatile ConnectorException? _refusal;
-        private volatile Task _hold = Task.CompletedTask;
+        private volatile Task _hold;
 
         /// <param name="refusal">What the first attempt gets. It starts here, so a later <see cref="Refuse"/> can miss it.</param>
-        /// <param name="longPause">The first pause takes four seconds instead of one.</param>
-        public Run(TimeSpan? patience = null, ConnectorException? refusal = null, bool longPause = false)
+        /// <param name="earlierFailures">Make the pauses longer: after two the next takes 4 seconds, after five 30.</param>
+        /// <param name="shortestPause">How soon a request may bring about the next attempt.</param>
+        /// <param name="hold">Holds up the attempts, as <see cref="Hold"/> does.</param>
+        public Run(TimeSpan? patience = null, ConnectorException? refusal = null, int earlierFailures = 0,
+            TimeSpan? shortestPause = null, Task? hold = null)
         {
+            _hold = hold ?? Task.CompletedTask;
             var pauses = new ReconnectBackoff();
-            if (longPause)
-                while (pauses.OnDisconnect() < TimeSpan.FromSeconds(2)) { }
+            for (var i = 0; i < earlierFailures; i++) pauses.OnDisconnect();
             _refusal = refusal;
             _heard = new StreamReader(_toApp.Reader.AsStream());
             _running = Task.Run(() => new Connector.Connector(
@@ -284,7 +436,11 @@ public sealed class ConnectorTests
                     _servers.Writer.TryWrite(server);
                     return server;
                 }, _toConnector.Reader.AsStream(), _toApp.Writer.AsStream(), TextWriter.Synchronized(_log))
-            { Patience = patience ?? TimeSpan.FromSeconds(20), Pauses = pauses }.RunAsync(_stop.Token));
+            {
+                Patience = patience ?? TimeSpan.FromSeconds(20),
+                Pauses = pauses,
+                ShortestPause = shortestPause ?? TimeSpan.FromSeconds(3),
+            }.RunAsync(_stop.Token));
         }
 
         public string Log => _log.ToString();
@@ -303,6 +459,20 @@ public sealed class ConnectorTests
         {
             using var deadline = new CancellationTokenSource(Deadline);
             while (!Log.Contains(text)) await Task.Delay(5, deadline.Token);
+        }
+
+        public async Task AttemptedAsync(int times)
+        {
+            using var deadline = new CancellationTokenSource(Deadline);
+            while (Attempts < times) await Task.Delay(5, deadline.Token);
+        }
+
+        /// <summary>A new server process hears the opening of the MCP session again.</summary>
+        public async Task ResumeAsync(Server server)
+        {
+            Assert.Equal(Initialize, await server.HearAsync());
+            server.Say(InitializeAnswer);
+            Assert.Equal(Initialized, await server.HearAsync());
         }
 
         public async Task StartMcpAsync(Server server)
