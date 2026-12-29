@@ -134,6 +134,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         await LogSaysAsync($"[service] korat {_connection.Hello.CliVersion}+");
         await LogSaysAsync("spawning MCP server 'practice'");
         var log = await LogSaysAsync("Disconnected from cloud");
+        await File.WriteAllTextAsync(@"C:\korat-log.txt", log);
         Assert.All(new[] { "confidential", "heard", "READY", _hub.Token }, said => Assert.DoesNotContain(said, log));
     }
 
