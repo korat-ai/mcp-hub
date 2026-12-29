@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Korat.Cli.Commands;
 
@@ -159,6 +160,7 @@ public sealed class UpdateTests : IAsyncLifetime
     public async Task Stopped_at_any_moment_it_leaves_a_program_that_works(string way)
     {
         await using var release = await MadeUpRelease.StartAsync(_home);
+        var images = OperatingSystem.IsLinux() && way == "install.sh" ? MadeUpRelease.ReadImages() : null;
         var versions = new List<string>();
         for (var wait = 0; wait <= 3000; wait += 200)
         {
@@ -170,8 +172,18 @@ public sealed class UpdateTests : IAsyncLifetime
                 process.Kill(entireProcessTree: true);
                 // WaitForExitAsync would return while Windows still finishes the last step of the process.
                 Assert.True(process.WaitForExit(FakeHub.Deadline));
+                if (images is not null)
+                {
+                    // Begin runs "cat script | sh". The outer shell can exit while mv still
+                    // has the redirected pipes open. Wait for both before starting version.
+                    using var limit = new CancellationTokenSource(FakeHub.Deadline);
+                    await InstallerImages.DrainAsync(process.StandardOutput.BaseStream, process.StandardError.BaseStream,
+                        limit.Token);
+                }
             }
-            var version = await _home.RunAsync("version");
+            var version = images is null
+                ? await _home.RunAsync("version")
+                : await images.CheckAsync(_home.Program, wait, () => _home.RunAsync("version"));
             Assert.True(version.ExitCode == 0, $"After {wait} ms: {version}");
             versions.Add(version.Output.Split('+')[0]);
         }
@@ -381,4 +393,55 @@ public sealed class UpdateTests : IAsyncLifetime
 
     private Dictionary<string, DateTime> Contents() => new DirectoryInfo(Path.GetDirectoryName(_home.Program)!)
         .GetFiles().ToDictionary(file => file.Name, file => file.LastWriteTimeUtc);
+}
+
+/// <summary>Evidence for the first start after interrupting install.sh, even if it fails to print a version.</summary>
+internal sealed class InstallerImages(string oldPath, string newPath)
+{
+    internal static Task DrainAsync(Stream output, Stream error, CancellationToken token) =>
+        Task.WhenAll(output.CopyToAsync(Stream.Null, token), error.CopyToAsync(Stream.Null, token)).WaitAsync(token);
+
+    private readonly Image _old = Read(oldPath);
+    private readonly Image _new = Read(newPath);
+
+    private sealed record Image(long Bytes, string Sha256);
+
+    private static Image Read(string path)
+    {
+        using var file = File.OpenRead(path);
+        return Read(file);
+    }
+
+    private static Image Read(Stream file) => new(file.Length, Convert.ToHexStringLower(SHA256.HashData(file)));
+
+    internal async Task<KoratRun> CheckAsync(string path, int wait, Func<Task<KoratRun>> start)
+    {
+        // Pin the file at the path before launch, then read it after the first attempt.
+        // A concurrent rename can still change which file the process opens.
+        string? unavailable = null;
+        using var installed = TryRead(() => File.OpenRead(path));
+        KoratRun? run = null;
+        var failure = await Record.ExceptionAsync(async () => { run = await start(); });
+        var actual = installed is null ? null : TryRead(() => Read(installed));
+        var expected = actual == _old ? MadeUpRelease.OldVersion
+            : actual == _new ? MadeUpRelease.NewVersion : null;
+        var observed = unavailable ?? $"{expected ?? "neither build"} {actual}";
+        var evidence = $"After {wait} ms, installed {observed}. Old {_old}. New {_new}.";
+
+        if (failure is not null) throw new InvalidOperationException(evidence, failure);
+        Assert.True(expected is not null && run is { ExitCode: 0 } &&
+            run.Output.StartsWith($"korat {expected}+", StringComparison.Ordinal), $"{evidence}\n{run}");
+        return run;
+
+        // Even a missing file must not suppress the attempt or hide its error.
+        T? TryRead<T>(Func<T> read) where T : class
+        {
+            try { return read(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                unavailable = $"file unreadable ({error.GetType().Name})";
+                return null;
+            }
+        }
+    }
 }

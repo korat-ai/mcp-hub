@@ -16,6 +16,7 @@ on:
       - 'tests/Korat.Cli.Tests/FakeHub.cs'
       - 'tests/Korat.Cli.Tests/MadeUpRelease.cs'
       - 'tests/Korat.Cli.Tests/LinuxServiceTests.cs'
+      - 'tests/Korat.Cli.Tests/OwnFiles.cs'
       - 'tests/service/**'
 
 permissions:
@@ -30,6 +31,15 @@ jobs:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      # The last commit before #438. Its installers already update korat while it runs, and its service on
+      # Windows starts without --background.
+      - name: Check out the earlier version
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 71c051f0794b85164277186ddf521436c9a79547
+          path: earlier
           persist-credentials: false
 
       # The check runs as a user of its own, which cannot read the runner's directories. The machine
@@ -47,4 +57,4 @@ jobs:
           global-json-file: global.json
 
       - name: Install, crash, reinstall and remove the service
-        run: tests/service/check_linux_service.sh
+        run: tests/service/check_linux_service.sh earlier
