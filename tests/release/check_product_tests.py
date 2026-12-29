@@ -281,6 +281,7 @@ PRODUCT_CASES = {
         "ActionTransferEarlyReceiptWaitsForPublicationInvocation",
         "ActionTransferWithdrawInsideCallbackDrainsOnlyOriginalRegistration",
         "ActionTransferASecondCompanyCanReturnWhileFirstReceiverWaits",
+        "ActionTransferOverflowKeepsMissingReplyPendingAfterDrain",
         *((method, f'stage: "{stage}"')
           for method in (
               "ActionTransferLostReturnLeavesOnlyTheOriginalObligation",
