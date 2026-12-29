@@ -316,6 +316,7 @@ PRODUCT_CASES = {
         "QueuedActionLostHttpReplyCannotReplayTheAttemptOrReuseItsBackendId",
         "QueuedActionWorkerStopDrainsTheQueueWithoutStartingItOnReconnect",
         "QueuedActionAnotherEmployeeAppAndOrganizationProgressWhileAnnaWaits",
+        "QueuedActionOrganizationBurstPreservesEachAttemptAndIndependentReplies",
         "QueuedActionAReplacementGrantCannotInheritTheWithdrawnQueue",
         "MemberActionPolicyDecisionCommitsOnceAndRejectsStaleChoices",
         "MemberActionPolicyConcurrentEditorsHaveOneWinner",
