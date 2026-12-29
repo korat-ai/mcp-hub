@@ -78,6 +78,16 @@ internal sealed class EncryptedSession : IServerSession
         {
             return await ConnectAsync(app, profile, ct);
         }
+        catch (GatewayRefusedException ex) when (ex.Reason == "Missing NodeId")
+        {
+            // An app has no node id, and the hub fills it in for an app that it recognises. A hub from
+            // before `korat connect` recognises none, a newer one turns down a bad token the same way.
+            // The token is new here, so say what fits both.
+            throw new ConnectorException(
+                $"The hub at {profile.HubUrl} does not recognise '{app}', even with a renewed sign-in. " +
+                "A hub that is too old for `korat connect` answers like this: check its version and upgrade it. " +
+                "If it is up to date, run `korat connect` with --setup again.");
+        }
         catch (GatewayRefusedException ex)
         {
             throw new ConnectorException($"The hub does not let '{app}' in: {ConnectorException.Quote(ex.Reason)}");
@@ -92,8 +102,9 @@ internal sealed class EncryptedSession : IServerSession
         {
             return await NodeGatewayConnection.ConnectAsync(identity, app, ct, credentials, nodeKind: "agent");
         }
-        catch (Exception ex) when (IsConnectionLoss(ex) && !ct.IsCancellationRequested)
+        catch (Exception ex) when (IsConnectionLoss(ex))
         {
+            ct.ThrowIfCancellationRequested(); // gRPC reports this program's own stop as a failed call
             throw new ConnectorException($"Cannot reach the hub at {profile.GatewayUrl}: {Describe(ex)}");
         }
     }
@@ -290,8 +301,9 @@ internal sealed class EncryptedSession : IServerSession
         {
             throw new ConnectorException(late);
         }
-        catch (Exception ex) when (IsConnectionLoss(ex) && !ct.IsCancellationRequested)
+        catch (Exception ex) when (IsConnectionLoss(ex))
         {
+            ct.ThrowIfCancellationRequested();
             throw Lost(ex);
         }
     }
@@ -302,8 +314,9 @@ internal sealed class EncryptedSession : IServerSession
         {
             await send();
         }
-        catch (Exception ex) when (IsConnectionLoss(ex) && !ct.IsCancellationRequested)
+        catch (Exception ex) when (IsConnectionLoss(ex))
         {
+            ct.ThrowIfCancellationRequested();
             throw Lost(ex);
         }
     }

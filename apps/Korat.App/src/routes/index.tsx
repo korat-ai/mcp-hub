@@ -115,8 +115,15 @@ function PendingRequest({ accountId, profileRefreshing, spaceId, request, nowMs,
     agentLabel: showClientId ? `${agentLabel} (${agentId})` : agentLabel,
     serverLabel: showServerId ? `${serverLabel} (${serverId})` : serverLabel,
   };
+  // The overview and pending list refresh independently. Either can require
+  // review. Keep the command details out of the overview when joining them.
+  const cardRequest = {
+    ...request,
+    hasDefinitionChange: request.hasDefinitionChange || Boolean(current?.definitionChange),
+    reapprovalReason: current?.reapprovalReason ?? request.reapprovalReason,
+  };
   return (
-    <AccessRequestCard request={request} nowMs={nowMs} focused={focused}
+    <AccessRequestCard request={cardRequest} nowMs={nowMs} focused={focused}
       spaceName={spaceName} serverAvailability={availability}
       showClientId={showClientId} showServerId={showServerId} showRequestId={showRequestId}
       onApprove={() => {

@@ -143,6 +143,8 @@ The CLI maintains two separate on-disk stores with distinct security properties.
 | File | Class | Content | Unix mode |
 |---|---|---|---|
 | `~/.korat/credentials` | `CliCredentials` | Access and refresh token, scope, expiry, cloud URL, issuer | `0600` (atomic temp-rename write) |
+| `~/.korat/credentials.lock` | — | Empty. Lets one process at a time renew the sign-in | umask |
+| `~/.korat/credentials.write.lock` | — | Empty. Lets one process at a time change `credentials` | umask |
 | `config.json` (see paths below) | `LocalIdentity` | NodeId, CloudUrl, CloudGrpcUrl, SpaceId, McpServers | `0600` |
 
 `CliCredentials` is a positional record defined in `apps/Korat.Cli/Auth/CredentialStore.cs`:
@@ -331,10 +333,14 @@ Key implementation details:
 
 The access token lives hours, not forever, so `CredentialStore.LoadAsync` renews it in place: if the token is expired (or within `DeviceFlowClient.ExpiryLeeway` of expiring), it exchanges the refresh token via `grant_type=refresh_token` and saves the result. Every command already calls `LoadAsync`, so none of them has to know about expiry.
 
-Two properties are easy to get wrong and are covered by tests:
+Three properties are easy to get wrong and are covered by tests:
 
 - The provider **rolls** the refresh token — the response carries a new one and the old is dead after the exchange. Storing the old one breaks the *next* renewal, hours later, with nothing wrong at the moment of the bug.
 - When renewal fails (provider unreachable, no answer within 15 seconds, session ended), the store keeps the expired credentials rather than deleting them. A provider outage must not read as "you were never logged in". `korat doctor` then reports `renewal did not succeed` rather than a bare "expired".
+
+- Only one process renews at a time, because the second one would present a refresh token that is already dead. `LoadAsync` takes `~/.korat/credentials.lock`, reads the file again, and asks the provider only if the token is still expired. If `korat login` or `korat logout` changed the file while the provider was asked, their result stays: the last comparison and the write happen under `credentials.write.lock`, which login and logout take as well. Nobody holds that one while the provider is asked, so logout does not wait for the network. A command that does not get it within five seconds changes nothing and says so.
+
+`up` and `service run` also hand the renewed token to the hub over the open connection (`SignInRenewal`), so the sessions on it go on. The hub ends a connection whose token has expired, so they start 15 minutes before that at most: when less than half an hour is left, they start after half of that time. If the renewal fails, they say so once and try again after a pause of at most two minutes, and of at most half of the time that is left, but not less than five seconds. In the last minute they start at once. After the hub has ended the connection they go on trying to connect, with a new token as soon as the provider gives one. They stop only when the hub turns down a sign-in that has not expired. Older hubs do not announce `accepts_sign_in_renewal` and get no token this way.
 
 A credentials file written before the move to the provider carries no usable token under the new field names; `LoadAsync` reports it as not-logged-in and asks for `korat login`.
 
@@ -350,15 +356,15 @@ A token of a provider cannot be revoked from here: the provider has **no revocat
 
 `korat up` is a **foreground debug mode**: it keeps the local publisher runtime online, serves all registered MCP servers, and exits when the terminal closes.
 
-`korat service install` installs an OS-managed background daemon (`korat service run`) that does the same but persists across sessions, auto-starts at login, and reconciles live when `korat mcp add` / `korat mcp remove` edits `config.json`: it publishes new servers and servers whose command changed, and unpublishes removed ones. launchd and systemd also restart it after a crash.
+`korat service install` installs an OS-managed background daemon (`korat service run`) that does the same but persists across sessions, auto-starts at login, and reconciles live when `korat mcp add` / `korat mcp remove` edits `config.json`: it publishes new servers and servers whose command changed, and unpublishes removed ones. The OS also restarts it after a crash.
 
 The service mechanism differs by OS:
 
 | OS | Mechanism | Details |
 |---|---|---|
 | macOS | launchd `LaunchAgent` | `~/Library/LaunchAgents/ai.korat.node.plist`; `KeepAlive=true`; PATH captured at install. |
-| Linux | `systemd --user` | `~/.config/systemd/user/korat-node.service`; `Restart=on-failure`. |
-| Windows | Per-user Scheduled Task | Task name `KoratNode`; trigger `ONLOGON`; `/RL LIMITED /IT` (user session, no admin). Runs in the user's interactive session so per-user `npx`/`uvx`/`node` installs resolve correctly. Note: no auto-restart on crash — the daemon reconnects on stream loss; a hard crash restarts at next logon. Where the Task Scheduler is not available, a registry Run entry starts the daemon instead. The daemon records its process id in `~/.korat/service.pid`, and `service uninstall` stops only that process. |
+| Linux | `systemd --user` | `~/.config/systemd/user/korat-node.service`; `Restart=on-failure`; PATH captured at install. A service installed before the CLI wrote paths with spaces correctly keeps its old file until `korat service reinstall`. |
+| Windows | Per-user Scheduled Task | Task name `KoratNode`, without administrator rights. Runs in the user's interactive session so per-user `npx`/`uvx`/`node` installs resolve correctly. Starts at sign-in, and within a minute after the daemon has ended, for example after a crash. Also runs on battery power and without a time limit. A service installed by an earlier version keeps its old settings until `korat service reinstall`. Where the Task Scheduler is not available, a registry Run entry starts the daemon at sign-in instead, and nothing restarts it after a crash. The daemon records its process id in `~/.korat/service.pid`. `service status` reads it. One daemon runs at a time: one that starts, also with `korat service run` by hand, ends the recorded one. `service uninstall` ends the recorded one as well, whatever has started it, and no other `korat` process. When Windows does not tell whether the task exists, `service uninstall` still removes the registry entry, but fails with exit code 1. |
 
 Source: `apps/Korat.Cli/Commands/UpCommand.cs`, `apps/Korat.Cli/Commands/ServiceCommand.cs`, `apps/Korat.Cli/Gateway/NodeGatewayConnection.cs`.
 
@@ -435,11 +441,38 @@ an expired token.
 |---|---|
 | Stream lost, no heartbeat answer, hub not reachable | Reconnects |
 | Hello refused | Reconnects, and prints the hub's reason with a hint to run `korat login`. The hub also refuses while it cannot check a token, so this can pass. |
-| Hub ends an open stream as `Unauthenticated` (the token was revoked or expired) | Reconnects once with the credentials now on disk. If the hub refuses those too, it asks for `korat login` and exits with 1. |
+| Hub ends an open stream as `Unauthenticated` (the token was revoked or expired) | Reconnects once with the credentials now on disk. If the hub refuses those too, it asks for `korat login` and exits with 1, except for the service on Windows. |
 
 On macOS and Linux the service manager starts the daemon again after that exit, so
-it comes back by itself after `korat login`. On Windows, or when you started the
-runtime by hand, start it again.
+it comes back by itself after `korat login`. On Windows the task would start it again
+every minute, and before Windows 11 24H2 each start shows a window for a moment. So
+`service run` does not exit there: it looks for a new sign-in every five seconds. It
+does the same when nobody is signed in at its start. `korat up` always
+exits, so start it again.
+
+### The service on Windows: no window, but a log
+
+Windows opens a window for a console program that the Task Scheduler or the registry
+entry starts, and closing it would end the service together with its MCP servers. So
+both start `korat service run --background`. A service installed by an earlier version
+has no `--background` and keeps its window until `korat service reinstall`.
+
+`app.manifest` asks Windows not to open the window (`consoleAllocationPolicy`, Windows
+11 24H2 and Windows Server 2025), and every command without `--background` asks for it
+again where Windows would have opened it. Earlier versions of Windows do not know that
+setting. There the service closes the window at its start, so it shows for about a
+quarter of a second.
+
+With `--background` the service writes to `~/.korat/logs/service.log`, and
+`korat service status` names the file. It holds at most 1 MB. A full one becomes
+`service.log.1` and replaces the one before. Both stay after `service uninstall`. The
+log has the messages that `service run` prints in a terminal: its start, connections
+that were lost, servers that could not start. It has no MCP messages and no tokens.
+What an MCP server writes to stderr is left out, because the server may repeat a
+request there. To see it, run `korat service run` in a terminal. It takes the place of
+the running service and writes to the terminal and not to the file.
+
+Source: `apps/Korat.Cli/Util/ConsoleWindow.cs`, `apps/Korat.Cli/Service/ServiceLog.cs`.
 
 ### Declaring servers
 
@@ -463,6 +496,21 @@ Other sessions are not affected.
 A service manager starts the daemon with a short `PATH`. `McpServerProcess` adds
 the usual tool directories (`~/.local/bin`, Homebrew, `/usr/local/bin`;
 `%APPDATA%\npm` on Windows) for the server and also looks its command up there.
+
+When korat stops, it closes the stdin of each server and ends those that are still running after
+three seconds. On Windows it first looks up everything that the server has started
+(`Util/WindowsProcessTree.cs`): `npx` and `uvx` take only their own child with them, and the server
+behind it would not be found any more. The Windows task scheduler, the task manager and `korat service uninstall` end korat
+without a warning. So that no server is left, `korat up` and the service put themselves into a
+Windows job (`Util/WindowsJob.cs`), and Windows then ends everything in it. After an orderly stop they
+release what is left, for example a browser that a server has opened. They do not if the end of a
+server could not be confirmed, also on an earlier connection.
+
+On Windows and Linux, `korat service reinstall` and `uninstall` change nothing and exit with 1 when an
+MCP server of the service runs them. Stopping the service would end the command as well, before it is done.
+
+Windows lets only an administrator change or remove a scheduled task that was created in a terminal opened
+as administrator. In an ordinary terminal both commands say so, change nothing and exit with 1.
 
 ---
 
@@ -499,6 +547,21 @@ The app starts the same command without `--setup`. Nobody can answer questions
 then, so everything that needs a person ends with an MCP error that says what to
 do. After a lost connection the connector opens a new session and starts the
 server's MCP session again. It does not repeat a call that may have run already.
+
+While there is no session, the connector tries again after pauses of 1, 2, 4 and
+more seconds, up to 30. While a request is waiting, a pause lasts 3 seconds at
+most. So after a new approval or the return of the hub the next request works,
+and many requests do not cause more attempts than one does.
+
+Each request waits for 20 seconds at most, counted from when it came. In the
+first 20 seconds after the loss it also outlasts attempts that fail. Later it gets
+the error of the next attempt that begins. A request that got an error, or whose
+time is up, is never sent. An app that is slow to read its errors does not delay
+its other requests. Only the very first attempt has no limit, because its outcome
+says what the owner has to do.
+
+The new server process gets `initialize` and `notifications/initialized` again,
+but nothing that came in one array with them.
 
 There is no plaintext mode. Without a valid handshake, with another key than the
 remembered one, or after a changed, repeated or missing frame, nothing more is
@@ -546,7 +609,7 @@ Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
 
 ### Command parsing
 
-`McpAddCommand.ShellSplit` splits the `--command` string into `(executable, remaining-arguments-string)`. It honors one layer of double-quoting for the executable token. `TokenizeArgs` then breaks the remaining-arguments string into individual tokens for the `PublishMcpServer.Args` repeated field:
+`McpAddCommand.ShellSplit` splits the `--command` string into `(executable, remaining-arguments-string)`. It honors one layer of double-quoting for the executable token. `TokenizeArgs` then breaks the remaining-arguments string into individual tokens for the `PublishMcpServer.Args` repeated field. It follows the rules of `ProcessStartInfo.Arguments`, which starts the process, so the hub is told exactly the arguments the server receives:
 
 ```
 "dotnet run --project apps/Korat.Demo.EchoMcp"
@@ -557,6 +620,12 @@ Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
   → ShellSplit  → ("my server.exe", "--port 9000")
   → TokenizeArgs → ["--port", "9000"]
 ```
+
+The hub writes the list as one string (`McpServerDefinition.Arguments`): an argument that is empty or holds a space or a quote is put in quotes. The owner sees and approves that string, so `["my server"]` and `["my", "server"]` need separate approvals.
+
+The server receives exactly the approved list. On Windows, launchers such as `npx` are `.cmd`
+scripts that only `cmd.exe` can run, so korat quotes every argument for it: `&`, `|`, `^` and `%`
+arrive as they are. A line break cannot be passed to such a script, and the server does not start.
 
 ### Encrypted-only servers
 
@@ -570,6 +639,11 @@ the hub: the `/mcp` endpoint, the setup catalog and publications for an organiza
 Existing permissions stay, and the owner does not have to approve the server again.
 
 Adding the server again keeps the setting. Turn it off with `--encrypted-only=false`.
+
+A CLI from before this setting does not know it. If you go back to one on this computer, it
+serves the server to every app that the owner approves, encrypted or not, and removes the
+setting when it next saves `config.json`. After the upgrade, add the server again with
+`--encrypted-only`.
 
 ### Cloud publish flow
 
@@ -650,16 +724,21 @@ flowchart TD
     B --> C["Parse Location header → latestVersion e.g. v0.1.2"]
     C --> D{"currentVersion == latestVersion?"}
     D -->|yes| E["print 'Already on latest'"]
-    D -->|no| F["print upgrade notice"]
+    D -->|no| P{"a program of its own?"}
+    P -->|"no, .NET runs it"| DOTNET["exit 1"]
+    P -->|yes| F["print upgrade notice"]
     F --> G{"--yes?"}
-    G -->|no| H["read /dev/tty → y/N"]
+    G -->|no| H["read the answer from the terminal → y/N"]
     H -->|cancelled| END
-    G -->|yes| I["DetectPlatform()\nos=darwin/linux arch=arm64/x64"]
+    G -->|yes| I["DetectPlatform()\nos=darwin/linux/win arch=arm64/x64"]
     H -->|confirmed| I
-    I --> J["Download korat-cli-&lt;ver&gt;-&lt;platform&gt;.tar.gz + SHA256SUMS\nfrom GitHub releases"]
+    I --> J["Download korat-cli-&lt;ver&gt;-&lt;platform&gt;.tar.gz (Windows: .zip) + SHA256SUMS\nfrom GitHub releases"]
     J --> K["SHA256.HashData(assetBytes)\ncompare vs ParseSha256Sums(sumsContent, assetName)"]
     K -->|mismatch| FAIL["exit 1 SHA-256 mismatch"]
-    K -->|match| L{"isHomebrew?"}
+    K -->|match| W{"Windows?"}
+    W -->|yes| X["ProgramExchange.Replace\nrefused: exit 1, the old program stays"]
+    X --> O
+    W -->|no| L{"isHomebrew?"}
     L -->|yes| BREW["print 'brew upgrade korat'  exit 1"]
     L -->|no| M["Extract Korat.Cli from tar.gz → Environment.ProcessPath.new"]
     M --> N["File.Move(.new, processPath, overwrite:true)\nchmod 755 (macOS/Linux)\nxattr -d com.apple.quarantine (macOS only)"]
@@ -671,12 +750,16 @@ Key implementation details:
 - **Version resolution**: a `HEAD` request to `https://github.com/korat-ai/mcp-hub/releases/latest/download/SHA256SUMS` with `AllowAutoRedirect = false` follows a 302 redirect whose `Location` header contains the concrete version tag. This avoids the GitHub API and its 60 req/hr anonymous rate limit.
 - **Homebrew guard**: if `Environment.ProcessPath` contains `/Cellar/`, starts with `/opt/homebrew/`, or starts with `/usr/local/`, the binary was installed via Homebrew. Self-replacing it would corrupt Homebrew's package manifest. The user is directed to `brew upgrade korat` instead.
 - **Atomic replace**: the binary is extracted to `<dir>/korat.new` in the same directory as the running binary, then renamed over the final path with `File.Move(..., overwrite: true)`. On POSIX, rename is atomic at the filesystem level.
+- **While korat runs**: a released korat is one file, and .NET reads each part of the program from it when the part is first needed. After the replacement it would look for the rest in the new file and not find it. `service run`, `up` and `connect` therefore load the whole program when they start (`Util/ProgramFile.cs`, some 40 ms). They go on with the old version, also when an installer or a package manager replaces the file.
+- **Background service**: if it is installed, `korat upgrade` and the installers say that it is still the version before, if it runs, and that `korat service reinstall` starts the new one. They do not restart it, because that ends the sessions that are open.
+- **Back to an earlier version**: a pinned installation (`KORAT_VERSION`) can also install an older korat. On Windows the installed service is then started with an option that versions before `--background` do not know. It does not start again until `korat service reinstall`, which ends the sessions that are open.
 - **macOS quarantine**: after extraction, `xattr -d com.apple.quarantine` removes the Gatekeeper quarantine attribute set by `curl`. Non-zero exit is silently ignored (attribute may not exist on a re-downloaded file).
 - **Confirmation**: without `--yes`, the CLI opens `/dev/tty` directly (not stdin) on macOS/Linux so the prompt works even when stdin is redirected. On Windows, `Console.ReadLine()` is used (interactive terminal); stdin-redirected invocations must pass `--yes`.
-- **Windows**: `korat upgrade` is not yet implemented on Windows — `DetectPlatform()` exits 1 and directs the user to `irm https://get.korat.ai/install.ps1 | iex` for re-installing the latest version.
+- **Windows**: a program that runs can be neither overwritten nor removed there. `ProgramExchange` writes the new one beside it as `korat.exe.<id>.new`, gives the old one the second name `korat.exe.<id>.old`, and then moves the name `korat.exe` to the new one in a single step, as `install.ps1` does. If it is stopped before that step, `korat.exe` is still the old program. If Windows refuses a step, for example because a virus scanner holds the file, the old program stays and the exit code is 1. The `.old` file stays as long as a korat runs from it, at first the update itself. The next `korat upgrade` removes it, also when there is nothing newer, and so does the next installation.
+- **Started through .NET**: `dotnet Korat.Cli.dll upgrade` changes no files, because the program of the process is then the one of .NET (`ProgramFile.Own`). If there is something newer, it exits with 1 before it asks or downloads.
 - **Version normalization**: version comparison strips a leading `v` and build metadata after `+`. `v0.1.2+abc1234` compares equal to `v0.1.2+xyz9999`.
 
-`DetectPlatform()` returns one of `darwin-arm64`, `darwin-x64`, `linux-arm64`, or `linux-x64`. Windows and unsupported OSes cause `Environment.Exit(1)` with a descriptive message.
+`DetectPlatform()` returns one of `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, or `win-x64`, which Windows on ARM runs as well. Unsupported OSes cause `Environment.Exit(1)` with a descriptive message.
 
 ---
 
@@ -748,7 +831,8 @@ The script:
 4. Verifies SHA-256 (mandatory, no skip path; uses `sha256sum` or `shasum`).
 5. Extracts to `$KORAT_INSTALL_DIR` (default `~/.korat/bin`), renames `Korat.Cli` → `korat`, sets `chmod +x`.
 6. On macOS: removes `com.apple.quarantine` xattr.
-7. Prints a PATH hint.
+7. After an update: names `korat service reinstall` if the background service is installed.
+8. Prints a PATH hint.
 
 Environment overrides: `KORAT_VERSION` (default `latest`), `KORAT_INSTALL_DIR` (default `~/.korat/bin`).
 
@@ -765,9 +849,10 @@ The script:
 2. Resolves the latest stable version via a GitHub redirect.
 3. Downloads `korat-cli-<version>-win-x64.zip` and `SHA256SUMS`.
 4. Verifies SHA-256 using `Get-FileHash` (mandatory, no skip path).
-5. Extracts `Korat.Cli.exe` to `%LOCALAPPDATA%\Programs\korat`, renames to `korat.exe`.
-6. Adds the install directory to the user-scope `Path` registry entry (persisted; no admin required).
-7. Prints next steps.
+5. Extracts `Korat.Cli.exe` to `%LOCALAPPDATA%\Programs\korat`, renames to `korat.exe`. Windows does not let a running program be overwritten. An update gives it a second name, `korat.exe.<random>.old`, and then lets `korat.exe` lead to the new file, in a single step of Windows. So `korat.exe` is the old or the new program at every moment, also when the script is stopped. When Windows refuses the step, the script fails and the old program stays. The next installation removes the files with exactly these names that nothing uses any more.
+6. After an update: names `korat service reinstall` if the background service is installed.
+7. Adds the install directory to the user-scope `Path` registry entry (persisted; no admin required).
+8. Prints next steps.
 
 To use the `-Dev` pre-release channel:
 
@@ -801,10 +886,13 @@ Tests live in `tests/Korat.Cli.Tests/` and use xUnit 2.9. The project references
 | `LoginCommandTests`, `DeviceFlowClientTests`, `CredentialStoreTests`, `FreshBearerHandlerTests` | Sign-in, renewal, logout, and what is stored |
 | `LocalConfigTests`, `ResolvedSpaceIdTests` | `config.json`: unreadable files, the Space id |
 | `ExitCodeTests`, `LaunchdInstallTests`, `ScheduledTaskControllerTests`, `ServiceProcessFileTests` | Exit codes and the OS services |
+| `LinuxServiceTests` | The installed service with the real systemd, see below |
+| `UpdateTests` | An update while korat runs, see below |
 | `GatewayConnectionTests` | Message size, hello, heartbeat and ping limits of the gateway stream |
 | `PublisherLoopTests` | The reconnect loops of `service run` and `up` |
 | `NodeServiceHost*Tests` | Sync, publish and live reconcile |
 | `SessionBridge*Tests`, `McpServerProcessTests`, `PublisherProcessExitTests`, `MemberPublisherDispatchTests` | Relay sessions and server processes |
+| `LauncherTests` | Servers that start with the real `npx` and `uvx`, see below |
 | `E2e*Tests` | The encryption handshake and its failure modes |
 | `McpAddCommandTests`, `ConnectCommandResolveTests`, `UpgradeCommandTests` | Parsing, name resolution, self-update |
 
@@ -830,6 +918,21 @@ dotnet test tests/Korat.Cli.Tests/ \
 dotnet test tests/Korat.Cli.Tests/ \
   --filter "FullyQualifiedName~DeviceFlowClientTests"
 ```
+
+`LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does.
+
+`UpdateTests` is skipped there too. [`tests/update/check_update.sh`](../../tests/update/check_update.sh) builds two versions as they are released and runs it, together with the update of an app in `ConnectorSetupTests`. The installers and `korat upgrade` keep their addresses. A proxy that only these tests know leads them to a made-up release on the same machine (`MadeUpRelease`). On Windows `install.ps1` changes the `PATH` of the user, and the machine trusts the certificate of the made-up release during a step, so run it there only on a machine that is thrown away, as an administrator. The update of the installed service is in the service checks.
+
+`LauncherTests` needs `npx`, `uvx` and the two small servers from `tests/launchers`, and is skipped without them. The [workflow](../../.github/workflows/test-launchers.yml) pins the versions. To run it yourself:
+
+```sh
+mkdir /tmp/launchers
+npm pack ./tests/launchers/npm --pack-destination /tmp/launchers
+uv build --wheel tests/launchers/python --out-dir /tmp/launchers
+KORAT_TEST_LAUNCHERS=/tmp/launchers dotnet test tests/Korat.Cli.Tests --filter FullyQualifiedName~LauncherTests
+```
+
+The launchers keep their files in that directory and do not use the network during the test.
 
 Other tests use in-process stub `HttpMessageHandler` implementations (`QueueHandler`, `CallbackHandler` defined in `LoginCommandTests`) and temp directories (`Path.GetTempPath()` + random name) so the real `~/.korat` is never touched. All tests that require specific platform behavior (Unix file modes, `DetectPlatform` on Windows) skip gracefully on unsupported hosts.
 

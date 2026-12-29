@@ -42,8 +42,8 @@ public sealed partial class OrganizationPublicationWebTests
             var directory = new EfOrganizationDirectory(
                 writer.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>(), clock);
             await using var db = Database(writer);
-            await PrepareExpiringDirectoryAsync(db, writer.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
-                clock, organization, reviewer, employee);
+            var directoryDeadline = await PrepareDirectoryAsync(db,
+                writer.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>(), clock, organization, reviewer, employee);
             var directoryConfig = await ReadRenewalDirectoryConfigurationAsync(db, organization);
             var review = await InviteAsync(owner, space, reviewer);
             var assignment = await InviteAsync(owner, space, employee);
@@ -71,6 +71,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(NoContent, await PostAsync(owner.Client, $"{Sharing}/invitations/{assignment}/revoke",
                     new Operation(owner.Id, Guid.NewGuid())));
 
+            Assert.True(clock.Now < directoryDeadline);
             var after = await ReadLiveRenewalInputAsync(reader, input, inputType, employee.Id);
             Assert.Equal(before, after);
             var denied = exchangeBeforeChange

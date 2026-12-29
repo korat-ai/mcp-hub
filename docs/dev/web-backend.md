@@ -177,8 +177,22 @@ once. Every open stream also has its credential checked again every
 instances, expiry, and suspended accounts. Such a stream ends with the gRPC
 status `Unauthenticated`.
 
+A stream that was opened with a token of the sign-in provider ends when that token expires, also
+with `Unauthenticated`. The only allowance is the 30 seconds for clocks that differ, as for a new
+connection. A runtime avoids this by presenting each renewed token on the open stream (`RenewSignIn`,
+see [the protocol](../../protocol/SPEC.md#authentication)). There is no exception for runtimes that
+cannot do that, such as older CLIs: they have to connect again with a new token. A valid token that is
+not for the active account that opened the stream ends it at once. The hub neither stores nor logs the
+token.
+
 A peer that does not read its stream for 20 seconds is disconnected, so that one
 stuck client cannot hold up the other sessions of the same runtime.
+
+A hub that is asked to stop ends its streams with the gRPC status `Unavailable`. At `/mcp` it answers the
+requests that still wait with 503 and ends the event streams. It records the end of the sessions of its
+apps, and cuts the connections that are left after two seconds, for example of a computer that sleeps. So
+it needs less than the ten seconds that Docker gives it. A request that was under way may have reached its
+server, so the hub does not repeat it.
 
 ## Production startup gates
 

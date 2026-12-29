@@ -36,11 +36,15 @@ public sealed class LocalIdentityStore
     /// <see cref="LocalConfigException"/> naming the path and the reason.
     /// </summary>
     /// <exception cref="LocalConfigException">config.json exists but cannot be read, or cannot be written.</exception>
-    public LocalIdentity LoadOrCreate()
+    public LocalIdentity LoadOrCreate() => Load() ?? Save(CreateNew());
+
+    /// <summary>As <see cref="LoadOrCreate"/>, but <see langword="null"/> when NO config.json exists.</summary>
+    /// <exception cref="LocalConfigException">config.json exists but cannot be read.</exception>
+    public LocalIdentity? Load()
     {
         var existingPath = FindExistingPath();
         if (existingPath is null)
-            return Save(CreateNew());
+            return null;
 
         try
         {

@@ -598,6 +598,11 @@ async function exerciseOwnerRevocation(browser, locale, width) {
     await activate(page, selected.locator('summary'), mobile);
     await activate(page, revoke(selected), mobile);
     const dialog = page.getByRole('dialog');
+    // The dialog is already mounted at opacity zero on the first frame, even with
+    // reduced motion. Measure the text after its entrance animation finishes.
+    await dialog.evaluate(async element => {
+      await Promise.all(element.getAnimations().map(animation => animation.finished));
+    });
     await checkRequestFacts(page, dialog, original, locale, labels, 'Owner revocation');
     for (const text of [original.employeeId, 'offline_access']) assert.ok(await dialog.getByText(text, { exact: true }).isVisible());
     assert.equal(await dialog.getByText(peer.employeeId, { exact: true }).count(), 0);

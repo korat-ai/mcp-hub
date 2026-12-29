@@ -166,53 +166,53 @@ public static class McpAddCommand
     }
 
     /// <summary>
-    /// Tokenizes an argument string into individual argument tokens, honoring
-    /// double-quoted segments (which may contain spaces). Unmatched opening
-    /// quotes cause the remainder of the string to be treated as a single token.
+    /// Splits an argument string into the arguments the server process receives. The hub is told
+    /// this list and the owner approves it, so the rules are those of
+    /// <see cref="System.Diagnostics.ProcessStartInfo.Arguments"/>, which starts the process:
+    /// spaces and tabs separate, double quotes group, a doubled quote inside quotes or a backslash
+    /// before a quote gives a quote, and an unmatched quote runs to the end.
     /// Examples:
     ///   "run --project foo"          → ["run", "--project", "foo"]
     ///   "--name \"my server\""       → ["--name", "my server"]
+    ///   "--name \"\""                → ["--name", ""]
     ///   ""                           → []
     ///   "  a  b  "                   → ["a", "b"]
     ///   "\"unterminated"             → ["unterminated"]
     /// </summary>
     internal static string[] TokenizeArgs(string arguments)
     {
-        if (string.IsNullOrWhiteSpace(arguments))
-            return [];
-
         var tokens = new List<string>();
-        var current = new System.Text.StringBuilder();
-        var inQuote = false;
         var s = arguments.AsSpan();
-
-        for (int i = 0; i < s.Length; i++)
+        var i = 0;
+        while (true)
         {
-            var c = s[i];
-            if (c == '"')
-            {
-                inQuote = !inQuote;
-                // Don't include the quote character in the token.
-                continue;
-            }
+            while (i < s.Length && s[i] is ' ' or '\t') i++;
+            if (i == s.Length) return [.. tokens];
 
-            if (c == ' ' && !inQuote)
+            var current = new System.Text.StringBuilder();
+            var inQuote = false;
+            for (; i < s.Length && (inQuote || s[i] is not (' ' or '\t')); i++)
             {
-                if (current.Length > 0)
+                var backslashes = 0;
+                while (i < s.Length && s[i] == '\\') { i++; backslashes++; }
+                var beforeQuote = i < s.Length && s[i] == '"';
+                current.Append('\\', beforeQuote ? backslashes / 2 : backslashes);
+
+                if (beforeQuote && backslashes % 2 == 1)
+                    current.Append('"');
+                else if (beforeQuote && inQuote && i + 1 < s.Length && s[i + 1] == '"')
                 {
-                    tokens.Add(current.ToString());
-                    current.Clear();
+                    current.Append('"');
+                    i++;
                 }
-                continue;
+                else if (beforeQuote)
+                    inQuote = !inQuote;
+                else if (backslashes > 0)
+                    i--; // The character after the backslashes is read in the next round.
+                else
+                    current.Append(s[i]);
             }
-
-            current.Append(c);
-        }
-
-        // Flush any remaining token (also handles unterminated quote).
-        if (current.Length > 0)
             tokens.Add(current.ToString());
-
-        return [.. tokens];
+        }
     }
 }

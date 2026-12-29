@@ -93,8 +93,10 @@ internal sealed partial class SessionBridge : IAsyncDisposable
 
     public SessionBridge(ISessionBridgeGateway gateway, IReadOnlyDictionary<string, McpServerSpec> routingMap,
         Func<McpServerSpec, IMcpServerProcess>? launch = null, TimeProvider? clock = null,
-        Func<IReadOnlyList<LocalMcpServer>>? readServers = null, E2ePublisherIdentity? identity = null)
+        Func<IReadOnlyList<LocalMcpServer>>? readServers = null, E2ePublisherIdentity? identity = null,
+        Action? exitUnconfirmed = null)
     {
+        _reportUnconfirmedExit = exitUnconfirmed;
         _identity = identity;
         _gateway = gateway;
         _routingMap = new Dictionary<string, McpServerSpec>(routingMap);
@@ -681,9 +683,15 @@ internal sealed partial class SessionBridge : IAsyncDisposable
             // A request sent right before the close still reaches a server that is reading.
             await Task.WhenAny(ctx.InputTask, Task.Delay(InputDrainTimeout));
             try { await ctx.Process.DisposeAsync(); }
-            catch { _exitUnconfirmed = true; }
+            catch { ExitUnconfirmed(); }
         }
         await notification;
+    }
+
+    private void ExitUnconfirmed()
+    {
+        _exitUnconfirmed = true;
+        _reportUnconfirmedExit?.Invoke();
     }
 
     // Best effort and bounded: a send that cannot finish must not hold up local teardown.

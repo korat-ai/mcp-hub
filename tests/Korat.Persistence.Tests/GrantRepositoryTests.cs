@@ -2,7 +2,6 @@ using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.Persistence.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
-using Testcontainers.PostgreSql;
 using UserId = Korat.Domain.Auth.UserId;
 
 namespace Korat.Persistence.Tests;
@@ -72,13 +71,11 @@ public sealed class GrantRepositoryTests
     [SkippableFact]
     public async Task ApproveAccessRequest_ReplacesAGrantOfAnotherDefinition_InPostgres()
     {
-        await using var pg = new PostgreSqlBuilder("postgres:16-alpine").Build();
-        string? unavailable = null;
-        try { await pg.StartAsync(); }
-        catch (Exception ex) { unavailable = $"Docker/Postgres container unavailable: {ex.Message}"; }
-        Skip.If(unavailable is not null, unavailable);
+        await using var database = new PostgresTestDatabase();
+        var connectionString = await database.StartAsync();
+        database.SkipIfDockerUnavailable();
 
-        var options = new DbContextOptionsBuilder<KoratDbContext>().UseNpgsql(pg.GetConnectionString()).Options;
+        var options = new DbContextOptionsBuilder<KoratDbContext>().UseNpgsql(connectionString).Options;
         await using (var db = new KoratDbContext(options))
             await db.Database.MigrateAsync();
         var repository = new EfMetadataRepository(new Factory(options));

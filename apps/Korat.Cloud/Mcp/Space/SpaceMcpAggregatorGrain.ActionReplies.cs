@@ -23,7 +23,9 @@ public sealed partial class SpaceMcpAggregatorGrain
         var limit = now.Add(SpaceBackendSession.ToolCallTimeout);
         var expiry = requestDeadline is { } earlier && earlier < limit ? earlier : limit;
         if (Member is null || expiry <= now) return MemberToolDispatch.Withheld();
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // The HTTP caller may live on another node. Stop this silo's selected
+        // requests as well, including those already waiting for a worker reply.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct, HubStopping);
         budget.CancelAfter(expiry - now);
         try
         {

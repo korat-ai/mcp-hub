@@ -6,6 +6,7 @@ using Grpc.Net.Client;
 using Korat.Cli.Commands;
 using Korat.Cli.Gateway;
 using Korat.Cli.Mcp;
+using Korat.Protocol;
 using Korat.Relay.V1;
 
 const string spaceId = "synthetic-space";
@@ -44,19 +45,23 @@ if (!await call.ResponseStream.MoveNext() || call.ResponseStream.Current.Hello?.
 var constructor = typeof(NodeGatewayConnection).GetConstructor(
     BindingFlags.Instance | BindingFlags.NonPublic, null,
     [typeof(GrpcChannel), typeof(AsyncDuplexStreamingCall<NodeToGatewayMessage, GatewayToNodeMessage>),
-      typeof(LocalIdentity), typeof(string), typeof(GatewayHello)], null)
+      typeof(LocalIdentity), typeof(string), typeof(GatewayHello), typeof(GatewayTimeouts)], null)
     ?? throw new InvalidOperationException("Reference connection constructor changed.");
 var identity = new LocalIdentity { NodeId = nodeId, SpaceId = spaceId };
 await using var gateway = (NodeGatewayConnection)constructor.Invoke(
-    [channel, call, identity, displayName, call.ResponseStream.Current.Hello]);
+    [channel, call, identity, displayName, call.ResponseStream.Current.Hello, GatewayTimeouts.Default]);
 await gateway.SendSyncMcpServersAsync(nodeId,
-    [new ServerDesc { DisplayName = displayName, Transport = "stdio", Command = "rust-stdio-v1:reference-benchmark" }]);
+    [new ServerDesc { DisplayName = displayName, Transport = "stdio", Command = "rust-stdio-v1:reference-benchmark", EncryptedOnly = true }]);
 var ack = (await gateway.IncomingMessages.ReadAsync()).PublishMcpServerAck;
 if (ack?.DisplayName != displayName)
     return 1;
 await gateway.SendHeartbeatAsync();
+// A key of its own, so that the measurement does not touch the one in ~/.korat.
+using var publisherKey = E2ePublisherIdentity.Create();
 await using var bridge = new SessionBridge(
-    gateway, new Dictionary<string, McpServerSpec> { [ack.McpServerId] = new(displayName, args[2], $"\"{args[3]}\"") });
+    gateway,
+    new Dictionary<string, McpServerSpec> { [ack.McpServerId] = new(displayName, args[2], $"\"{args[3]}\"", EncryptedOnly: true) },
+    identity: publisherKey);
 await foreach (var message in gateway.IncomingMessages.ReadAllAsync())
 {
     switch (message.PayloadCase)

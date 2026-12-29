@@ -37,6 +37,9 @@ public static class ServiceCommand
     private static Command CreateRunCommand()
     {
         var run = new Command("run", "Start the publisher runtime daemon (invoked by the OS unit)");
+        if (OperatingSystem.IsWindows()) // Program.cs acts on it before the command line is parsed
+            run.AddOption(new Option<bool>("--background",
+                $"Without a window, and with the messages in {ServiceLog.DefaultFile} (used by the installed service)"));
         run.SetHandler(RunDaemonAsync);
         return run;
     }
@@ -96,6 +99,9 @@ public static class ServiceCommand
             return;
         }
 
+        // There it replaces the runtime that runs, and that would end this command as well.
+        if (OperatingSystem.IsWindows() && RefusesToEndItself(ctrl)) return;
+
         try
         {
             await ctrl.InstallAsync();
@@ -120,6 +126,12 @@ public static class ServiceCommand
             return;
         }
 
+        await UninstallWithControllerAsync(ctrl);
+    }
+
+    internal static async Task UninstallWithControllerAsync(IServiceController ctrl)
+    {
+        if (RefusesToEndItself(ctrl)) return;
         try
         {
             await ctrl.UninstallAsync();
@@ -146,11 +158,27 @@ public static class ServiceCommand
     }
 
     /// <summary>
+    /// The command would end in the middle, and the service could stay stopped or without its
+    /// autostart. So it says no before it changes anything.
+    /// </summary>
+    private static bool RefusesToEndItself(IServiceController ctrl)
+    {
+        if (!ctrl.StoppingEndsThisCommand()) return false;
+        Console.Error.WriteLine(
+            "An MCP server of the publisher runtime runs this command, and stopping the runtime would end both. " +
+            "Nothing was changed. Run the command in a terminal of its own.");
+        Environment.ExitCode = 1;
+        return true;
+    }
+
+    /// <summary>
     /// Core reinstall logic: uninstall (ignore absent), then install.
     /// Extracted as an internal method so tests can inject a stub controller.
     /// </summary>
     internal static async Task ReinstallWithControllerAsync(IServiceController ctrl)
     {
+        if (RefusesToEndItself(ctrl)) return;
+
         // Uninstall (best-effort — ignore "not installed" / "not found" errors).
         try
         {
@@ -173,6 +201,19 @@ public static class ServiceCommand
         {
             Console.Error.WriteLine($"Install step failed: {ex.Message}");
             Environment.ExitCode = 1;
+        }
+    }
+
+    /// <summary><see langword="false"/> also when the system does not tell.</summary>
+    internal static async Task<bool> IsInstalledAsync()
+    {
+        try
+        {
+            return TryGetController() is { } controller && (await controller.GetStatusAsync()).IsInstalled;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -201,12 +242,14 @@ public static class ServiceCommand
         Console.WriteLine($"Running   : {status.IsRunning}");
         if (status.Detail is not null)
             Console.WriteLine($"Detail    : {status.Detail}");
+        if (status.Log is not null)
+            Console.WriteLine($"Log       : {status.Log}");
 
-        // Show locally-registered MCP server count.
-        var identityStore = new LocalIdentityStore();
-        var identity = identityStore.LoadOrCreate();
-        Console.WriteLine($"Servers   : {identity.McpServers.Count} registered locally");
-        foreach (var s in identity.McpServers)
+        // Show locally-registered MCP server count. The installers ask for the status on every
+        // computer, and a question does not make it a publisher.
+        var servers = new LocalIdentityStore().Load()?.McpServers ?? [];
+        Console.WriteLine($"Servers   : {servers.Count} registered locally");
+        foreach (var s in servers)
             Console.WriteLine($"            - {s.DisplayName}");
     }
 
@@ -215,6 +258,7 @@ public static class ServiceCommand
     // ─────────────────────────────────────────────────────────────────────────
 
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(25);
+    private static readonly TimeSpan SignInCheckInterval = TimeSpan.FromSeconds(5);
 
     // Hello precedes sync. Refresh only the local server list on each attempt, keeping
     // the original publisher and endpoint. Sync still requires its own authoritative
@@ -233,14 +277,32 @@ public static class ServiceCommand
 
     private static async Task RunDaemonAsync()
     {
+        // Before anything that waits: `korat service uninstall` has to find this process, and only this one.
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                ScheduledTaskController.TakeOver();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[service] This process cannot become the only publisher runtime: {ex.Message}");
+                Environment.ExitCode = 1;
+                return;
+            }
+        }
+        ProgramFile.LoadAll();
+
         // ── Credentials & identity ──────────────────────────────────────────
         var credStore = new CredentialStore();
         var cliCreds = await credStore.LoadAsync();
         if (cliCreds is null)
         {
             Console.Error.WriteLine("[service] Not authenticated. Run `korat login` first.");
-            Environment.ExitCode = 1;
-            return;
+            using var stop = new CancellationTokenSource();
+            using var stopSignals = new ShutdownSignals(stop);
+            cliCreds = await WaitForSignInAsync(credStore, null, stop.Token);
+            if (cliCreds is null) return;
         }
 
         var identityStore = new LocalIdentityStore();
@@ -258,18 +320,7 @@ public static class ServiceCommand
         // ── Cancellation (SIGINT/SIGTERM) ────────────────────────────────────
         using var cts = new CancellationTokenSource();
         using var signals = new ShutdownSignals(cts);
-
-        if (OperatingSystem.IsWindows())
-        {
-            try
-            {
-                ScheduledTaskController.RecordCurrentProcess();
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[service] `korat service uninstall` will not find this process: {ex.Message}");
-            }
-        }
+        using var job = WindowsJob.Start();
 
         var nodeName = Environment.MachineName;
 
@@ -306,15 +357,18 @@ public static class ServiceCommand
             {
                 break;
             }
-            catch (GatewayRefusedException ex) when (credentialRejected)
+            catch (GatewayRefusedException ex) when (credentialRejected && !CredentialStore.IsExpiring(cliCreds))
             {
                 // The hub ended the last stream because of its credential and turned down the one
-                // on disk now, renewed or not. Only a person can fix that.
+                // on disk now. Only a person can fix that. An expired one is different: the provider
+                // may have failed to renew it just now, so the runtime tries again below.
                 Console.Error.WriteLine(
                     $"[service] The hub at {identity.CloudUrl} no longer accepts this sign-in: {ex.Reason}. " +
                     "Run `korat login` to sign in again.");
-                Environment.ExitCode = 1;
-                break;
+                cliCreds = await WaitForSignInAsync(credStore, cliCreds, cts.Token);
+                if (cliCreds is null) break;
+                credentialRejected = false;
+                continue;
             }
             catch (Exception ex)
             {
@@ -353,7 +407,8 @@ public static class ServiceCommand
                         readServers: connection.MemberDispatchEnabled
                             ? () => identityStore.ReadPublisherServers(identity)
                             : null,
-                        identity: publisherKey);
+                        identity: publisherKey,
+                        exitUnconfirmed: () => job?.KeepForUnconfirmedExit());
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
 
                     // ── Config watcher (phase 2: live reconcile) ──────────────────────
@@ -492,6 +547,9 @@ public static class ServiceCommand
                                 latest => SignedInElsewhereAsync(credStore, identity, latest, iterCts.Token), iterCts.Token));
 
                         var heartbeatTask = Task.Run(() => HeartbeatLoopAsync(connection, iterCts.Token));
+                        var signedInWith = cliCreds;
+                        var renewalTask = Task.Run(() => SignInRenewal.RunAsync(connection, credStore, signedInWith,
+                            message => Console.Error.WriteLine($"[service] {message}"), iterCts.Token));
 
                         try
                         {
@@ -505,6 +563,7 @@ public static class ServiceCommand
                             reconcileChannel.Writer.TryComplete();
                             try { await frameTask; } catch { /* swallow on shutdown */ }
                             try { await heartbeatTask; } catch { /* swallow on shutdown */ }
+                            try { await renewalTask; } catch { /* swallow on shutdown */ }
                         }
 
                         // If cancelled cleanly, exit the outer loop.
@@ -538,6 +597,35 @@ public static class ServiceCommand
         }
 
         Console.WriteLine("[service] Publisher runtime stopped.");
+    }
+
+    /// <summary>
+    /// Only a person can go on from here. launchd and systemd start the runtime again after its exit
+    /// and nobody sees it. An earlier Windows shows a window for a moment at every start, so there the runtime
+    /// stays and looks for a sign-in other than <paramref name="refused"/>. Returns null when it has to end.
+    /// </summary>
+    private static async Task<CliCredentials?> WaitForSignInAsync(
+        CredentialStore store, CliCredentials? refused, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Environment.ExitCode = 1;
+            return null;
+        }
+
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(SignInCheckInterval, ct);
+                if (await store.LoadAsync(ct) is { } found && found.AccessToken != refused?.AccessToken)
+                    return found;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     /// <summary>Did `korat login` switch this machine to a hub other than the connected one?</summary>

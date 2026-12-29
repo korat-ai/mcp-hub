@@ -17,15 +17,15 @@ public sealed class ServiceProcessFileTests : IDisposable
     private ServiceProcessFile Record => new(FilePath);
 
     [Fact]
-    public async Task Only_the_recorded_publisher_is_stopped()
+    public void Only_the_recorded_publisher_is_stopped()
     {
         var publisher = Start();
         var client = Start();
-        Record.Write(publisher);
+        Record.TakeOver(publisher);
 
         Assert.True(Record.Stop());
 
-        await publisher.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        Assert.True(publisher.HasExited);
         Assert.False(client.HasExited);
         Assert.False(Record.Stop());
     }
@@ -41,10 +41,41 @@ public sealed class ServiceProcessFileTests : IDisposable
     }
 
     [Fact]
+    public void A_publisher_that_starts_ends_the_one_on_record()
+    {
+        var first = Start();
+        var client = Start();
+        var second = Start();
+        Record.TakeOver(first);
+
+        Record.TakeOver(second);
+        Record.TakeOver(second);
+
+        Assert.True(first.HasExited);
+        Assert.False(client.HasExited);
+        Assert.False(second.HasExited);
+        using var recorded = Record.Find();
+        Assert.Equal(second.Id, recorded?.Id);
+    }
+
+    [SkippableFact]
+    public void Of_publishers_that_start_together_one_stays()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "only Windows keeps this record, and only it locks the file");
+        var publishers = Enumerable.Range(0, 8).Select(_ => Start()).ToArray();
+
+        Parallel.ForEach(publishers, publisher => Record.TakeOver(publisher));
+
+        var left = Assert.Single(publishers, publisher => !publisher.HasExited);
+        using var recorded = Record.Find();
+        Assert.Equal(left.Id, recorded?.Id);
+    }
+
+    [Fact]
     public void The_command_never_stops_itself()
     {
         using var self = Process.GetCurrentProcess();
-        Record.Write(self);
+        Record.TakeOver(self);
 
         Assert.False(Record.Stop());
     }

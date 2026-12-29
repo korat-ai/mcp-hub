@@ -45,16 +45,23 @@ Description=Korat publisher runtime — publishes local MCP servers to Korat
 After=network.target
 
 [Service]
-ExecStart="{exePath}" service run
+ExecStart={Quote(exePath)} service run
 Restart=on-failure
 RestartSec=5
-WorkingDirectory={home}
-Environment=PATH={path}
-Environment=HOME={home}
+WorkingDirectory={EscapePercent(home)}
+Environment={Quote($"PATH={path}")}
+Environment={Quote($"HOME={home}")}
 
 [Install]
 WantedBy=default.target
 """;
+
+    /// <summary>One word for systemd, which otherwise ends it at a space and drops the rest.</summary>
+    private static string Quote(string word) =>
+        $"\"{EscapePercent(word).Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n")}\"";
+
+    /// <summary>A percent sign starts a specifier of systemd. <c>WorkingDirectory=</c> needs only this: there, quotes would be part of the path.</summary>
+    private static string EscapePercent(string value) => value.Replace("%", "%%");
 
     // ── IServiceController ───────────────────────────────────────────────────
 
@@ -111,6 +118,30 @@ WantedBy=default.target
 
         await ShellHelper.RunAsync("systemctl", "--user daemon-reload", ct);
     }
+
+    public bool StoppingEndsThisCommand() => RunsInService("/proc/self/cgroup");
+
+    /// <summary>False with a note when the file cannot be read: a command from outside must still work.</summary>
+    internal static bool RunsInService(string controlGroupFile)
+    {
+        try
+        {
+            return BelongsToService(File.ReadAllText(controlGroupFile));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine($"Note: could not check whether the publisher runtime runs this command: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// systemd puts every process of a service into a control group that is named after the unit, and
+    /// ends them all when it stops the service.
+    /// </summary>
+    /// <param name="controlGroups">Lines like <c>0::/user.slice/…/app.slice/korat-node.service</c>.</param>
+    internal static bool BelongsToService(string controlGroups) => controlGroups.Split('\n')
+        .Any(line => line.Split(':', 3) is [_, _, var path] && path.Split('/').Contains(UnitName));
 
     public async Task<ServiceStatus> GetStatusAsync(CancellationToken ct = default)
     {

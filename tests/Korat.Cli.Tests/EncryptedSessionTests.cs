@@ -7,6 +7,7 @@ using Korat.Protocol;
 using Korat.Relay.V1;
 using Microsoft.AspNetCore.Http;
 using Got = Korat.Relay.V1.GatewayToNodeMessage.PayloadOneofCase;
+using Sent = Korat.Relay.V1.NodeToGatewayMessage.PayloadOneofCase;
 
 namespace Korat.Cli.Tests;
 
@@ -17,6 +18,10 @@ namespace Korat.Cli.Tests;
 public sealed class EncryptedSessionTests : IAsyncLifetime
 {
     private const string App = "claude";
+
+    /// <summary>What a hub says to an app when its token has expired, and an older hub to every app.</summary>
+    private const string NotRecognised = "Missing NodeId";
+
     private readonly string _home = Directory.CreateTempSubdirectory("korat-apps-").FullName;
     private readonly EncryptedPublisher _publisher = new();
     private readonly HttpClient _http = AppSignIn.CreateHttpClient();
@@ -44,13 +49,12 @@ public sealed class EncryptedSessionTests : IAsyncLifetime
     [Fact]
     public async Task The_hub_sees_neither_arguments_nor_results()
     {
-        _publisher.Server = _ => ["the result is ", "a second secret"];
+        // The input arrives in several pieces, and only the last one gets an answer.
+        _publisher.Server = piece => piece == "." ? ["the result is ", "a second secret"] : [];
         await using var session = await OpenAsync();
         // Larger than one message of the relay.
         var input = "my first secret " + new string('x', 5 * 1024 * 1024);
-        _publisher.Server = _ => [];
         await session.SendAsync(Encoding.UTF8.GetBytes(input), default);
-        _publisher.Server = _ => ["the result is ", "a second secret"];
         await session.SendAsync("."u8.ToArray(), default);
 
         Assert.Equal("the result is a second secret", await ReadAsync(session) + await ReadAsync(session));
@@ -231,17 +235,32 @@ public sealed class EncryptedSessionTests : IAsyncLifetime
         Assert.Equal(_publisher.Key.Fingerprint, _profiles.Load(App)!.PublisherKeys["files"]);
     }
 
-    [Fact]
-    public async Task A_token_that_the_hub_refuses_is_renewed_once()
+    [Theory]
+    [InlineData("Invalid node auth token")]
+    [InlineData(NotRecognised)]
+    public async Task A_token_that_the_hub_refuses_is_renewed_once(string reason)
     {
         _hub.Rest = context => context.Response.WriteAsJsonAsync(Tokens(1));
         _hub.Answer = message =>
             message.PayloadCase == NodeToGatewayMessage.PayloadOneofCase.Hello && _hub.Authorizations.Last() != "Bearer access-1"
-                ? [FakeHub.Deny("expired")]
+                ? [FakeHub.Deny(reason)]
                 : _publisher.Answer(message);
 
         await using var session = await OpenAsync();
 
+        Assert.Equal(["Bearer access-0", "Bearer access-1"], _hub.Authorizations);
+    }
+
+    [Fact]
+    public async Task A_hub_that_never_recognises_the_app_may_be_too_old()
+    {
+        _hub.Rest = context => context.Response.WriteAsJsonAsync(Tokens(1));
+        _hub.Answer = _ => [FakeHub.Deny(NotRecognised)];
+
+        var refused = await Assert.ThrowsAsync<ConnectorException>(() => OpenAsync());
+
+        Assert.Contains("check its version", refused.Message);
+        Assert.Contains("--setup", refused.Message);
         Assert.Equal(["Bearer access-0", "Bearer access-1"], _hub.Authorizations);
     }
 
@@ -264,10 +283,57 @@ public sealed class EncryptedSessionTests : IAsyncLifetime
         Assert.Equal("refresh-0", _profiles.Load(App)!.RefreshToken);
     }
 
+    /// <summary>gRPC reports it as a failed call when the first message has not left yet.</summary>
     [Fact]
+    public async Task A_stop_before_the_first_message_is_sent_is_not_a_failure()
+    {
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => EncryptedSession.ConnectAsync(App, _signIn, stop.Token));
+    }
+
+    [Theory]
+    [InlineData(Sent.Hello)]
+    [InlineData(Sent.RequestSession)]
+    [InlineData(Sent.E2EKeyOffer)]
+    public async Task A_stop_while_the_hub_is_silent_is_not_a_failure(Sent unanswered)
+    {
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _hub.Answer = message =>
+        {
+            if (message.PayloadCase != unanswered) return _publisher.Answer(message);
+            reached.TrySetResult();
+            return [];
+        };
+        using var stop = new CancellationTokenSource();
+        var opening = OpenAsync(stop.Token);
+        await reached.Task.WaitAsync(FakeHub.Deadline);
+
+        stop.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening.WaitAsync(FakeHub.Deadline));
+    }
+
+    /// <summary>What notices a stop first differs from one moment to the next, so this one tries many.</summary>
+    [Fact]
+    public async Task A_stop_at_any_moment_of_the_opening_is_not_a_failure()
+    {
+        for (var moment = 0; moment < 300; moment++)
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromMicroseconds(moment * 50));
+            try
+            {
+                await using var session = await OpenAsync(stop.Token).WaitAsync(FakeHub.Deadline);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+    }
+
+    [SkippableFact]
     public void Only_the_owner_of_the_computer_can_read_a_profile()
     {
-        if (OperatingSystem.IsWindows()) return;
+        Skip.If(OperatingSystem.IsWindows(), "Windows has no Unix file mode");
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(_profiles.FilePath(App)));
     }
 
@@ -299,6 +365,10 @@ public sealed class EncryptedSessionTests : IAsyncLifetime
             throw;
         }
     }
+
+    /// <summary>As the connector does it.</summary>
+    private Task<IServerSession> OpenAsync(CancellationToken stop) =>
+        new SessionOpener(_profiles, _signIn, "files", App, publisherKey: null).OpenAsync(stop);
 
     private static async Task<string> ReadAsync(EncryptedSession session) =>
         Encoding.UTF8.GetString(await session.ReceiveAsync(default).WaitAsync(FakeHub.Deadline));

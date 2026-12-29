@@ -494,8 +494,16 @@ describe('Personal permission receipts on Access', () => {
       expect(posts).toEqual([control.id, third.id]);
       expect(fixture.calls).toEqual([first.id]);
       if (changeOwner) {
-        expect(await screen.findByText(second.agentName!)).toBeVisible();
-        await screen.findByLabelText(/^Notifications/);
+        await waitFor(() => {
+          expect(fixture.client.getQueryState(queryKeys.space.all)).toMatchObject({
+            status: 'success', fetchStatus: 'idle', data: { viewerId: other },
+          });
+          expect(fixture.client.getQueryState(queryKeys.auth.me())).toMatchObject({
+            status: 'success', fetchStatus: 'idle', data: { userId: other },
+          });
+          expect(screen.getByLabelText(/^Notifications/)).toBeInTheDocument();
+          expect(screen.getByText(second.agentName!)).toBeVisible();
+        });
         expect(receiptTitles()).toEqual([]);
         for (const subject of subjects) expect(document.body.textContent).not.toContain(subject);
       } else {

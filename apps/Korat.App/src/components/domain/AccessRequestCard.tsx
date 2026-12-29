@@ -52,7 +52,8 @@ export function AccessRequestCard({
   const agentId = getIdValue(request.consumerId);
   const serverId = getIdValue(request.mcpServerId);
   const anyPending = approvePending || denyPending;
-  const needsReview = request.hasDefinitionChange || Boolean(request.definitionChange);
+  const definitionChanged = request.hasDefinitionChange || Boolean(request.definitionChange);
+  const needsReview = definitionChanged || request.reapprovalReason != null;
   const agent = (
     <EntityLink name={request.consumerDisplayName} rawId={agentId}
       to="/grants" search={{ agent: agentId }} />
@@ -132,9 +133,11 @@ export function AccessRequestCard({
         <div className="request-review">
           {request.definitionChange
             ? <DefinitionChangeNotice change={request.definitionChange} />
-            : <p className="text-sm font-semibold text-destructive">{t.changed}</p>}
+            : definitionChanged
+              ? <p className="text-sm font-semibold text-destructive">{t.changed}</p>
+              : <p className="text-sm font-semibold">{request.reapprovalReason === 'older_hub_approval' ? t.olderHubApproval : t.reapprovalRequired}</p>}
           <Button asChild className="request-action">
-            <Link to="/approve/$requestId" params={{ requestId }}>{t.compare}</Link>
+            <Link to="/approve/$requestId" params={{ requestId }}>{definitionChanged ? t.compare : t.reviewRequest}</Link>
           </Button>
         </div>
       ) : (<>

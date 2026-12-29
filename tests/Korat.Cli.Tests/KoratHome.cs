@@ -25,6 +25,19 @@ internal sealed class KoratHome : IAsyncDisposable
     public string KoratDirectory => Path.Combine(Directory, ".korat");
     public LocalIdentityStore Config => new(ConfigPath);
     public Dictionary<string, string?> Environment { get; } = [];
+    /// <summary>What <see cref="Start"/> starts.</summary>
+    public string Program { get; set; } = BuiltExecutable("Korat.Cli");
+
+    /// <summary>What sets a korat process apart from one of the person who runs the tests.</summary>
+    public IEnumerable<KeyValuePair<string, string?>> Variables => new Dictionary<string, string?>
+    {
+        ["HOME"] = Directory,
+        ["USERPROFILE"] = Directory,
+        ["XDG_CONFIG_HOME"] = Path.Combine(Directory, ".config"),
+        ["KORAT_CONFIG"] = ConfigPath,
+        ["KORAT_TELEMETRY"] = "0",
+        ["NO_PROXY"] = "127.0.0.1,localhost",
+    }.Concat(Environment);
 
     /// <summary>
     /// The executable in an app's own build output, not the copy beside the tests. The tests run
@@ -48,7 +61,7 @@ internal sealed class KoratHome : IAsyncDisposable
 
     public RunningKorat Start(params string[] arguments)
     {
-        var start = new ProcessStartInfo(BuiltExecutable("Korat.Cli"), arguments)
+        var start = new ProcessStartInfo(Program, arguments)
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -59,13 +72,7 @@ internal sealed class KoratHome : IAsyncDisposable
         foreach (var name in start.Environment.Keys.Where(name =>
                      name.StartsWith("KORAT_", StringComparison.OrdinalIgnoreCase)).ToArray())
             start.Environment.Remove(name);
-        start.Environment["HOME"] = Directory;
-        start.Environment["USERPROFILE"] = Directory;
-        start.Environment["XDG_CONFIG_HOME"] = Path.Combine(Directory, ".config");
-        start.Environment["KORAT_CONFIG"] = ConfigPath;
-        start.Environment["KORAT_TELEMETRY"] = "0";
-        start.Environment["NO_PROXY"] = "127.0.0.1,localhost";
-        foreach (var (name, value) in Environment)
+        foreach (var (name, value) in Variables)
             start.Environment[name] = value;
 
         var process = new Process { StartInfo = start };
@@ -126,8 +133,21 @@ internal sealed class RunningKorat
         Assert.Fail($"'{text}' never appeared.\n--- stdout\n{Output}\n--- stderr\n{Error}");
     }
 
-    /// <summary>Presses Ctrl+C and returns the exit code. Unix only.</summary>
-    public Task<int> InterruptAsync() => SignalAsync("-INT");
+    /// <summary>Presses Ctrl+C and returns the exit code.</summary>
+    public Task<int> InterruptAsync() =>
+        OperatingSystem.IsWindows() ? PressAsync("Ctrl+C") : SignalAsync("-INT");
+
+    /// <summary>Presses Ctrl+C or Ctrl+Break in its console and returns the exit code. Windows only.</summary>
+    public async Task<int> PressAsync(string key)
+    {
+        using var press = Process.Start(Path.Combine(AppContext.BaseDirectory, "PublisherTestChild.exe"),
+            ["press", key, Process.Id.ToString()]);
+        await press.WaitForExitAsync().WaitAsync(FakeHub.Deadline);
+        Assert.Equal(0, press.ExitCode);
+        // WaitForExitAsync would also wait for the output, which a server left behind keeps open.
+        Assert.True(Process.WaitForExit(TimeSpan.FromSeconds(20)), $"It is still running after {key}.");
+        return Process.ExitCode;
+    }
 
     /// <summary>Stops it the way systemd does and returns the exit code. Unix only.</summary>
     public Task<int> TerminateAsync() => SignalAsync("-TERM");

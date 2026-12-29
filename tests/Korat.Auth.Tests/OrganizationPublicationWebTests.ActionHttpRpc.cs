@@ -6,6 +6,7 @@ using Korat.Cloud.Mcp.Space;
 using Korat.GrainInterfaces;
 using Korat.Mcp;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Orleans.Serialization;
 
 namespace Korat.Auth.Tests;
@@ -20,6 +21,46 @@ public sealed partial class OrganizationPublicationWebTests
             .AddJsonSerializer(isSupported: t => t.Namespace?.StartsWith("Korat") == true));
         return services.BuildServiceProvider();
     }
+
+    [Fact]
+    public Task ActionHttpRpcStoppingTheAggregatorCancelsTheSourceWhileTheCallerRemainsLive() =>
+        WithQueuedActionsAsync(async (source, queue) =>
+        {
+            ConnectActionReceiver(source, queue);
+            var hub = source.Card.WriterServices.GetRequiredService<IHostApplicationLifetime>();
+            var caller = source.Card.ReaderServices.GetRequiredService<IHostApplicationLifetime>();
+            var entered = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cancelled = NewStopSignal();
+            var resume = NewStopSignal();
+            queue.HoldResponse = async (id, token) =>
+            {
+                entered.TrySetResult(Assert.IsType<int>(id));
+                try { await resume.Task.WaitAsync(token); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    cancelled.TrySetResult();
+                    throw;
+                }
+            };
+
+            var request = WaiterRequest("stopping");
+            var pending = source.Grain.DispatchMemberToolCallAsync(request, source.Token);
+            try
+            {
+                var id = await entered.Task.WaitAsync(source.Token);
+                Assert.False(pending.IsCompleted);
+                hub.StopApplication();
+                var dispatch = await pending.WaitAsync(TimeSpan.FromSeconds(5), source.Token);
+                Assert.Null(dispatch.Ordinary);
+                Assert.Null(dispatch.ReadSelected(request));
+                await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), source.Token);
+                Assert.False(caller.ApplicationStopping.IsCancellationRequested);
+                Assert.False(source.Token.IsCancellationRequested);
+                queue.AssertReceived(source, id);
+                queue.AssertNoReply();
+            }
+            finally { resume.TrySetResult(); }
+        });
 
     [Fact]
     public Task ActionHttpRpcPreservesOneSelectedCallAndValidatesBothWireForms() =>

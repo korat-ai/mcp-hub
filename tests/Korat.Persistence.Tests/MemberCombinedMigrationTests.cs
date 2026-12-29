@@ -25,7 +25,8 @@ public sealed partial class MemberActivationStorageTests
         WithPostgresAsync(async factory =>
         {
             await using var db = factory.CreateDbContext();
-            await db.Database.MigrateAsync(ActionTransferMigration);
+            await db.Database.MigrateAsync(ActionHttpMigration);
+            Assert.Equal(ActionHttpMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
 
             var completed = await ActionTransfer.CreateAsync(db, 'A');
             await completed.PublishAsync(db);
@@ -35,14 +36,19 @@ public sealed partial class MemberActivationStorageTests
             var pending = await ActionTransfer.CreateAsync(db, 'B');
             await pending.PublishAsync(db);
 
+            var http = await ReserveCombinedHttpOutputAsync(db);
+
             // Use the schema known to pre-upgrade writers, deliberately omitting both new flags.
-            await InsertLegacyRowsAsync("legacy-server", "legacy-session");
+            await InsertCombinedRowsAsync(db, "legacy-server", "legacy-session");
 
             await db.Database.MigrateAsync();
             Assert.Equal(db.Database.GetMigrations().ToArray(),
                 (await db.Database.GetAppliedMigrationsAsync()).ToArray());
 
             await using var read = factory.CreateDbContext();
+            await http.Route.ProgressAsync(read, "http", "invoked");
+            await http.Route.ProgressAsync(read, "http", "returned");
+            Assert.Equal(1, await read.Database.ExecuteSqlRawAsync(http.Confirm));
             var completedOutput = await read.Set<MemberActionOutput>().SingleAsync(o => o.AttemptId == completed.Start.AttemptId);
             Assert.Equal(completed.Publication, completedOutput.ReservationId);
             Assert.Equal("publication", completedOutput.Stage);
@@ -73,7 +79,7 @@ public sealed partial class MemberActivationStorageTests
                 .Select(s => s.Encrypted).SingleAsync());
 
             // Old writers must also be able to insert rows after the upgrade.
-            await InsertLegacyRowsAsync("rolling-server", "rolling-session");
+            await InsertCombinedRowsAsync(db, "rolling-server", "rolling-session");
             Assert.False(await read.Set<McpServerRecord>().Where(s => s.Id == "rolling-server")
                 .Select(s => s.EncryptedOnly).SingleAsync());
             Assert.False(await read.Set<SessionRecord>().Where(s => s.Id == "rolling-session")
@@ -90,19 +96,65 @@ public sealed partial class MemberActivationStorageTests
                 .Select(s => s.EncryptedOnly).SingleAsync());
             Assert.True(await check.Set<SessionRecord>().Where(s => s.Id == session.Id)
                 .Select(s => s.Encrypted).SingleAsync());
-
-            async Task InsertLegacyRowsAsync(string serverId, string sessionId)
-            {
-                await db.Database.ExecuteSqlAsync($"""
-                    INSERT INTO "McpServers" ("Id", "SpaceId", "DisplayName", "PublisherNodeId", "Transport",
-                        "LaunchCommand", "LaunchArguments", "Status", "CreatedAt", "UpdatedAt")
-                    VALUES ({serverId}, 'space', {serverId}, 'publisher', 'Stdio', 'fixture', '', 0, {Now}, {Now});
-                    INSERT INTO "Sessions" ("Id", "SpaceId", "GrantId", "AgentClientId", "McpServerId",
-                        "ClientNodeId", "PublisherNodeId", "HomeGatewayId", "Status", "StartedAt",
-                        "BytesClientToServer", "BytesServerToClient", "LargeTransferWarning", "AgentConnectionId")
-                    VALUES ({sessionId}, 'space', 'grant', 'consumer', {serverId},
-                        'client', 'publisher', 'gateway', 'Active', {Now}, 0, 0, FALSE, 'connection');
-                    """);
-            }
         });
+
+    [SkippableFact]
+    public Task MemberCombinedUpgradePreservesExistingOwnerFlagsWhenAddingEarlierEmployeeMigrations() =>
+        WithPostgresAsync(async factory =>
+        {
+            const string common = "20261215175826_AddMemberHttpExecutions";
+            const string owner = "20261227134743_AddEncryptedConnections";
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync(common);
+            var migrations = db.Database.GetMigrations().ToList();
+
+            // The owner-only release already applied the later migration without the
+            // intervening employee changes. Use EF's own script and history entry.
+            var script = db.GetService<IMigrator>().GenerateScript(ActionHttpMigration, owner,
+                MigrationsSqlGenerationOptions.NoTransactions);
+            await db.Database.ExecuteSqlRawAsync(script);
+            var before = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+            Assert.Equal(migrations.TakeWhile(id => id != common).Append(common).Append(owner), before);
+            await InsertCombinedRowsAsync(db, "existing-server", "existing-session");
+            await db.Set<McpServerRecord>().Where(s => s.Id == "existing-server")
+                .ExecuteUpdateAsync(s => s.SetProperty(row => row.EncryptedOnly, true));
+            await db.Set<SessionRecord>().Where(s => s.Id == "existing-session")
+                .ExecuteUpdateAsync(s => s.SetProperty(row => row.Encrypted, true));
+
+            await db.Database.MigrateAsync();
+            await using var check = factory.CreateDbContext();
+            Assert.Equal(migrations, (await check.Database.GetAppliedMigrationsAsync()).ToList());
+            Assert.True(await check.Set<McpServerRecord>().Where(s => s.Id == "existing-server")
+                .Select(s => s.EncryptedOnly).SingleAsync());
+            Assert.True(await check.Set<SessionRecord>().Where(s => s.Id == "existing-session")
+                .Select(s => s.Encrypted).SingleAsync());
+            var http = await ReserveCombinedHttpOutputAsync(check);
+            Assert.True(await check.Set<MemberActionOutput>().AnyAsync(row =>
+                row.ReservationId == http.WriteId && row.Stage == "http" && row.State == "pending"));
+        });
+
+    private static async Task<HttpOutput> ReserveCombinedHttpOutputAsync(KoratDbContext db)
+    {
+        var route = await ActionTransfer.CreateAsync(db, 'C');
+        Assert.Equal(1, await db.Database.ExecuteSqlRawAsync(route.Output("local")));
+        await route.ProgressAsync(db, "local", "invoked");
+        await route.ProgressAsync(db, "local", "returned");
+        var http = new HttpOutput(route, Guid.NewGuid());
+        await http.ReserveAsync(db);
+        return http;
+    }
+
+    private static async Task InsertCombinedRowsAsync(KoratDbContext db, string serverId, string sessionId)
+    {
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "McpServers" ("Id", "SpaceId", "DisplayName", "PublisherNodeId", "Transport",
+                "LaunchCommand", "LaunchArguments", "Status", "CreatedAt", "UpdatedAt")
+            VALUES ({serverId}, 'space', {serverId}, 'publisher', 'Stdio', 'fixture', '', 0, {Now}, {Now});
+            INSERT INTO "Sessions" ("Id", "SpaceId", "GrantId", "AgentClientId", "McpServerId",
+                "ClientNodeId", "PublisherNodeId", "HomeGatewayId", "Status", "StartedAt",
+                "BytesClientToServer", "BytesServerToClient", "LargeTransferWarning", "AgentConnectionId")
+            VALUES ({sessionId}, 'space', 'grant', 'consumer', {serverId},
+                'client', 'publisher', 'gateway', 'Active', {Now}, 0, 0, FALSE, 'connection');
+            """);
+    }
 }

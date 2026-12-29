@@ -226,6 +226,43 @@ python3 tests/release/check_product_tests.py /tmp/hub-storage-results \
 
 The runner initializes a temporary cluster with TCP disabled and removes it on exit. Each database test uses a fresh database. The runner rejects skipped results, missing classes and failed cases. Running the storage tests directly with `dotnet test` normally uses Docker. Without a working container runtime, some of those cases can be skipped.
 
+### Older versions
+
+People update the hub and the CLI at different times. [`tests/versions`](../../tests/versions/check_versions.py)
+runs an older CLI with the current hub and the current CLI with an older hub, as real programs with
+PostgreSQL in Docker. It also checks that a current publisher renews its sign-in without reconnecting,
+and that the hub ends a connection whose sign-in has expired. It needs Python 3.12 or newer. The [workflow](../../.github/workflows/test-versions.yml) pins the older version:
+
+| CLI | Hub | Works | Refused |
+|---|---|---|---|
+| older | current | sign in, publish, approve, call a tool | `korat connect` to a server on the older CLI. It says to upgrade korat there |
+| current | older | sign in, publish, approve, call a tool | `korat connect` through the older hub. It says to check the hub's version. An app without encryption, for a server added with `--encrypted-only`: the publisher prints the reason, the app does not see the tools |
+
+```bash
+git worktree add ../older d4786e2e2875fe46be3b64984f5463aacede0012
+for version in . ../older; do for app in Korat.Cloud Korat.Cli; do (cd "$version" && dotnet build "apps/$app"); done; done
+python3 tests/versions/check_versions.py ../older .
+```
+
+### Restart of the hub
+
+[`check_restart.py`](../../tests/versions/check_restart.py) uses the same programs in one version. It ends
+the hub while a publisher and an app with end-to-end encryption are connected, and starts it again with
+the same database: once the hub stops by itself, once it is killed. A request that was under way gets an
+error and is not repeated. Then the same `korat connect` goes on without a new sign-in, approval or key,
+with the first request after the publisher has returned as well. If the owner withdraws the approval before
+the app is back, nothing reaches the server. After a new approval the next request works.
+
+A hub that is asked to stop has five seconds, also while the computer of the app sleeps and while an app
+at `/mcp` listens for events and waits for a server of a computer and for a remote one. Afterwards the
+console lists none of its sessions as active. The remote server needs port 8443. All of it takes about
+four minutes, mostly the waits between two attempts of the publisher to connect.
+
+```bash
+for app in Korat.Cloud Korat.Cli; do dotnet build "apps/$app"; done
+python3 tests/versions/check_restart.py .
+```
+
 ## Branch model
 
 Feature branches target **`main`**.

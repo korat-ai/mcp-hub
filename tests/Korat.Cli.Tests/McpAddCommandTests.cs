@@ -151,6 +151,39 @@ public class McpAddCommandTests
         Assert.Equal(new[] { "--verbose" }, tokens);
     }
 
+    /// <summary>The owner approves the list from TokenizeArgs, so it must be what really starts.</summary>
+    [SkippableTheory]
+    [InlineData("run --project foo")]
+    [InlineData("  a  b  ")]
+    [InlineData("--name \"my server\"")]
+    [InlineData("--empty \"\" last")]
+    [InlineData("a\tb")]
+    [InlineData("a\" \"b c")]
+    [InlineData("\\\"a b\\\"")]
+    [InlineData("\"say \\\"hi\\\" now\" x")]
+    [InlineData("\"say \"\"hi\"\" now\" x")]
+    [InlineData("\"C:\\my dir\\\\\" x\\y \\")]
+    [InlineData("a\\\\\\\"b c")]
+    [InlineData("\"unterminated x")]
+    [InlineData("\"unterminated\\")]
+    [InlineData("a \"")]
+    public async Task TokenizeArgs_gives_the_arguments_the_process_receives(string arguments)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "needs printf from a POSIX shell");
+
+        var start = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "/bin/sh",
+            Arguments = "-c \"printf '<%s>' \\\"$@\\\"\" sh " + arguments,
+            RedirectStandardOutput = true,
+        };
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var received = await process.StandardOutput.ReadToEndAsync();
+        await process.WaitForExitAsync();
+
+        Assert.Equal(received, string.Concat(McpAddCommand.TokenizeArgs(arguments).Select(a => $"<{a}>")));
+    }
+
     // ──────────────────────────────────────────────────────────────────────────
     // #105/#96: TryValidateName
     // ──────────────────────────────────────────────────────────────────────────
