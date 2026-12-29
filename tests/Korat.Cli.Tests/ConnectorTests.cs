@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Korat.Cli.Connector;
+using Korat.Cli.Util;
 
 namespace Korat.Cli.Tests;
 
@@ -142,6 +143,56 @@ public sealed class ConnectorTests
     }
 
     [Fact]
+    public async Task A_pause_between_two_attempts_does_not_hold_up_the_error()
+    {
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), longPause: true);
+        var first = await run.NextServerAsync();
+        await run.StartMcpAsync(first);
+        run.Refuse(new ConnectorException("offline"));
+        first.End("offline");
+        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+        Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
+        await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
+        Assert.Contains("\"id\":2,\"error\"", await run.HearAsync());
+        Assert.Equal(1, run.Attempts);
+
+        run.Refuse(null);
+        var second = await run.NextServerAsync();
+        await second.HearAsync();
+        second.Say(InitializeAnswer);
+        Assert.Equal(Initialized, await second.HearAsync());
+        await run.LoggedAsync("Connected again.");
+        await run.SayAsync("""{"jsonrpc":"2.0","id":3,"method":"ping"}""");
+        Assert.Contains("\"id\":3", await second.HearAsync());
+        second.Say("""{"jsonrpc":"2.0","id":3,"result":{}}""");
+        Assert.Contains("\"id\":3,\"result\"", await run.HearAsync());
+    }
+
+    /// <summary>The attempts go on, but an app that still waits for its first answer hears by then why it has none.</summary>
+    [Fact]
+    public async Task A_pause_before_the_first_session_does_not_hold_up_the_error_either()
+    {
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), refusal: new("offline"), longPause: true);
+        await run.SayAsync(Initialize);
+        Assert.Contains("\"id\":0,\"error\"", await run.HearAsync());
+        Assert.Equal(1, run.Attempts);
+
+        run.Refuse(null);
+        await run.StartMcpAsync(await run.NextServerAsync());
+    }
+
+    [Fact]
+    public async Task A_stop_during_a_pause_starts_no_new_attempt()
+    {
+        await using var run = new Run(refusal: new("offline"), longPause: true);
+        await run.LoggedAsync("offline");
+        run.Stop();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(run.ExitAsync);
+        Assert.Equal(1, run.Attempts);
+    }
+
+    [Fact]
     public async Task A_new_session_that_is_slow_to_open_does_not_keep_requests_waiting()
     {
         await using var run = new Run(patience: TimeSpan.Zero);
@@ -209,33 +260,43 @@ public sealed class ConnectorTests
         private readonly Channel<Server> _servers = Channel.CreateUnbounded<Server>();
         private readonly CancellationTokenSource _stop = new();
         private readonly Task<int> _running;
+        private int _attempts;
         private volatile ConnectorException? _refusal;
         private volatile Task _hold = Task.CompletedTask;
 
         /// <param name="refusal">What the first attempt gets. It starts here, so a later <see cref="Refuse"/> can miss it.</param>
-        public Run(TimeSpan? patience = null, ConnectorException? refusal = null)
+        /// <param name="longPause">The first pause takes four seconds instead of one.</param>
+        public Run(TimeSpan? patience = null, ConnectorException? refusal = null, bool longPause = false)
         {
+            var pauses = new ReconnectBackoff();
+            if (longPause)
+                while (pauses.OnDisconnect() < TimeSpan.FromSeconds(2)) { }
             _refusal = refusal;
             _heard = new StreamReader(_toApp.Reader.AsStream());
             _running = Task.Run(() => new Connector.Connector(
                 async ct =>
                 {
+                    Interlocked.Increment(ref _attempts);
+                    ct.ThrowIfCancellationRequested();
                     await _hold.WaitAsync(ct);
                     if (_refusal is { } refusal) throw refusal;
                     var server = new Server();
                     _servers.Writer.TryWrite(server);
                     return server;
                 }, _toConnector.Reader.AsStream(), _toApp.Writer.AsStream(), TextWriter.Synchronized(_log))
-            { Patience = patience ?? TimeSpan.FromSeconds(20) }.RunAsync(_stop.Token));
+            { Patience = patience ?? TimeSpan.FromSeconds(20), Pauses = pauses }.RunAsync(_stop.Token));
         }
 
         public string Log => _log.ToString();
+        /// <summary>How often the connector tried to open a session.</summary>
+        public int Attempts => Volatile.Read(ref _attempts);
         public void Refuse(ConnectorException? refusal) => _refusal = refusal;
         public void Hold(Task until) => _hold = until;
         public Task<Server> NextServerAsync() => _servers.Reader.ReadAsync().AsTask().WaitAsync(Deadline);
         public async Task SayAsync(string line) => await _toConnector.Writer.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"));
         public async Task<string> HearAsync() => (await _heard.ReadLineAsync().WaitAsync(Deadline))!;
         public async Task CloseAppAsync() => await _toConnector.Writer.CompleteAsync();
+        public void Stop() => _stop.Cancel();
         public Task<int> ExitAsync() => _running.WaitAsync(Deadline);
 
         public async Task LoggedAsync(string text)

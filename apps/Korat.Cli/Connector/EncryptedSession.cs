@@ -102,8 +102,9 @@ internal sealed class EncryptedSession : IServerSession
         {
             return await NodeGatewayConnection.ConnectAsync(identity, app, ct, credentials, nodeKind: "agent");
         }
-        catch (Exception ex) when (IsConnectionLoss(ex) && !ct.IsCancellationRequested)
+        catch (Exception ex) when (IsConnectionLoss(ex))
         {
+            ct.ThrowIfCancellationRequested(); // gRPC reports this program's own stop as a failed call
             throw new ConnectorException($"Cannot reach the hub at {profile.GatewayUrl}: {Describe(ex)}");
         }
     }
@@ -300,8 +301,9 @@ internal sealed class EncryptedSession : IServerSession
         {
             throw new ConnectorException(late);
         }
-        catch (Exception ex) when (IsConnectionLoss(ex) && !ct.IsCancellationRequested)
+        catch (Exception ex) when (IsConnectionLoss(ex))
         {
+            ct.ThrowIfCancellationRequested();
             throw Lost(ex);
         }
     }
@@ -312,8 +314,9 @@ internal sealed class EncryptedSession : IServerSession
         {
             await send();
         }
-        catch (Exception ex) when (IsConnectionLoss(ex) && !ct.IsCancellationRequested)
+        catch (Exception ex) when (IsConnectionLoss(ex))
         {
+            ct.ThrowIfCancellationRequested();
             throw Lost(ex);
         }
     }
