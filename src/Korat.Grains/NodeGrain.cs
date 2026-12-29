@@ -40,14 +40,19 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         await base.OnActivateAsync(cancellationToken);
     }
 
-    public async Task<Node> ConnectAsync(
+    public Task<Node> ConnectAsync(
         SpaceId spaceId, string displayName, GatewayId gatewayId,
         NodeKind kind = NodeKind.Publisher,
         IReadOnlyList<string>? capabilities = null,
         string? hostname = null,
         string? os = null,
         string? arch = null,
-        string? cliVersion = null)
+        string? cliVersion = null) =>
+        ConnectAsync(null, spaceId, displayName, gatewayId, kind, capabilities, hostname, os, arch, cliVersion);
+
+    private async Task<Node> ConnectAsync(ConnectionId? publisherConnection, SpaceId spaceId, string displayName,
+        GatewayId gatewayId, NodeKind kind, IReadOnlyList<string>? capabilities,
+        string? hostname, string? os, string? arch, string? cliVersion)
     {
         _publisherConnection = default;
         var now = Now();
@@ -70,7 +75,8 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
             Status = NodeStatus.Online,
             Kind = kind,
             CurrentGatewayId = gatewayId,
-            LastSeenAt = StoredPrecisely(DateTimeOffset.UtcNow),
+            LastSeenAt = DateTimeOffset.UtcNow,
+            PublisherConnectionId = publisherConnection,
             CreatedAt = _state.CreatedAt == default ? now : _state.CreatedAt,
             UpdatedAt = now,
             // Preserve push-token fields from the previous state so a reconnect doesn't
@@ -104,7 +110,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         GatewayId gateway, IReadOnlyList<string>? capabilities, string? hostname, string? os, string? arch,
         string? version)
     {
-        var node = await ConnectAsync(space, displayName, gateway, NodeKind.Publisher,
+        var node = await ConnectAsync(connection, space, displayName, gateway, NodeKind.Publisher,
             capabilities, hostname, os, arch, version);
         _publisherConnection = connection;
         return node;
@@ -115,50 +121,39 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         _state.Kind == NodeKind.Publisher && _state.Status == NodeStatus.Online;
 
     // For UpdatedAt, which never goes back, also when the clock does or the grain has moved to a machine
-    // whose clock is behind.
+    // whose clock is behind. The database keeps microseconds, and a restart must not change the time.
     private DateTimeOffset Now()
     {
         var next = _state.UpdatedAt.AddMicroseconds(1);
         var now = DateTimeOffset.UtcNow;
         if (now < next) now = next;
-        return StoredPrecisely(now);
+        return now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
     }
-
-    // The database keeps microseconds, and a restart must not change the time.
-    private static DateTimeOffset StoredPrecisely(DateTimeOffset time) =>
-        time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMicrosecond));
 
     public Task<bool> IsCurrentAsync(ConnectionId connection) => Task.FromResult(IsCurrent(connection));
 
-    public Task<bool?> WasReplacedAsync(ConnectionId connection, DateTimeOffset seenAt) =>
-        Task.FromResult(WasReplaced(connection, seenAt));
+    public Task<bool> WasReplacedAsync(ConnectionId connection) => Task.FromResult(WasReplaced(connection));
 
-    private bool? WasReplaced(ConnectionId connection, DateTimeOffset seenAt)
-    {
-        if (!string.IsNullOrEmpty(_publisherConnection.Value)) return connection != _publisherConnection;
-        // The owner's note and a push token change the node as well, but only a connection sets this time.
-        return _state.LastSeenAt == seenAt ? false : null;
-    }
+    private bool WasReplaced(ConnectionId connection) => connection != _state.PublisherConnectionId;
 
-    public async Task<(PublisherPlace Place, DateTimeOffset SeenAt)> HeartbeatPublisherAsync(
-        ConnectionId connection, GatewayId gateway, DateTimeOffset seenAt, bool resume)
+    public async Task<PublisherPlace> HeartbeatPublisherAsync(ConnectionId connection, GatewayId gateway, bool resume)
     {
-        var last = WasReplaced(connection, seenAt) is false;
-        if (last && _state.Id != default && (resume || connection == _publisherConnection))
+        var replaced = WasReplaced(connection);
+        if (!replaced && (resume || connection == _publisherConnection))
         {
             _publisherConnection = connection; // after a restart the grain knows it again
             await HeartbeatAsync(gateway);
-            return (PublisherPlace.Current, _state.LastSeenAt!.Value);
+            return PublisherPlace.Current;
         }
         // A newer connection can go without a word, with the Hub that had it. Its silence tells.
-        return (last || NodePresenceRules.EffectiveStatus(_state) == NodeStatus.Offline
-            ? PublisherPlace.ConnectAgain : PublisherPlace.Waiting, default);
+        return replaced && NodePresenceRules.EffectiveStatus(_state) != NodeStatus.Offline
+            ? PublisherPlace.Waiting : PublisherPlace.ConnectAgain;
     }
 
-    public async Task<bool> DisconnectIfCurrentAsync(ConnectionId connection, DateTimeOffset seenAt)
+    public async Task<bool> DisconnectIfCurrentAsync(ConnectionId connection)
     {
-        if (WasReplaced(connection, seenAt) is not false) return false;
-        if (_state.Id != default) await MarkOfflineAsync(); // its owner may have removed it
+        if (WasReplaced(connection)) return false;
+        await MarkOfflineAsync();
         return true;
     }
 
@@ -173,7 +168,7 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
 
         _state.Status = NodeStatus.Online;
         _state.CurrentGatewayId = gatewayId;
-        _state.LastSeenAt = StoredPrecisely(DateTimeOffset.UtcNow);
+        _state.LastSeenAt = DateTimeOffset.UtcNow;
         _state.UpdatedAt = Now();
         await repository.UpsertNodeAsync(_state);
     }

@@ -21,7 +21,10 @@ public record McpServerSpec(string DisplayName, string Command, string Args, boo
 /// <summary>Space — корень trust-метаданных: запросы доступа, grants, публикация MCP.</summary>
 public interface ISpaceGrain : IGrainWithStringKey
 {
-    /// <summary>Сохраняет или обновляет метаданные узла в Postgres.</summary>
+    /// <summary>
+    /// Makes the node a member of this space. It stores the node only when there is none yet: the node's own
+    /// grain keeps the stored state, and this one can be out of date by now.
+    /// </summary>
     /// <param name="node">Узел с заполненным Id и SpaceId.</param>
     Task RegisterNodeAsync(Node node);
 
@@ -50,8 +53,15 @@ public interface ISpaceGrain : IGrainWithStringKey
     /// Callers that ignore the redefinition leave sessions running against a definition nobody
     /// approved — use this overload anywhere that reacts to publishes from the wire.
     /// </summary>
+    /// <param name="connection">
+    /// The publisher connection that this came over. When a later one of the node has replaced it, nothing
+    /// changes and the call fails with <see cref="KoratErrorCode.PublisherReplaced"/>. A later connection
+    /// declares its servers only after it has replaced the earlier one, and a space does one such call after
+    /// the other. So the servers of the later one stay. Default = no check.
+    /// </param>
     Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(
-        NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false);
+        NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false,
+        ConnectionId connection = default);
 
     /// <summary>
     /// All nodes for this Space, served from the grain's in-memory hydrate cache (SC-6).
@@ -99,7 +109,8 @@ public interface ISpaceGrain : IGrainWithStringKey
     /// </summary>
     /// <param name="publisherNodeId">Узел, инициировавший снятие с публикации.</param>
     /// <param name="serverId">Id сервера, который нужно снять.</param>
-    Task UnpublishMcpServerAsync(NodeId publisherNodeId, McpServerId serverId);
+    /// <param name="connection">As in <see cref="PublishMcpServerWithOutcomeAsync"/>.</param>
+    Task UnpublishMcpServerAsync(NodeId publisherNodeId, McpServerId serverId, ConnectionId connection = default);
 
     /// <summary>
     /// TEST-ONLY: forces the grain to drop its in-memory cache and re-hydrate from the
@@ -220,8 +231,9 @@ public interface ISpaceGrain : IGrainWithStringKey
     /// re-sync is the most likely way a changed definition arrives (the daemon re-declares its whole
     /// config on reconnect), so this is the overload the gateway uses.
     /// </summary>
+    /// <param name="connection">As in <see cref="PublishMcpServerWithOutcomeAsync"/>.</param>
     Task<McpServerSyncOutcome> SyncMcpServersWithOutcomeAsync(
-        NodeId publisherNodeId, IReadOnlyList<McpServerSpec> servers);
+        NodeId publisherNodeId, IReadOnlyList<McpServerSpec> servers, ConnectionId connection = default);
 
     /// <summary>
     /// 021 (Layer 3): owner-initiated hard delete — removes the server row permanently, same path
@@ -627,7 +639,7 @@ public enum PublisherPlace
     Current,
     /// <summary>
     /// Stays open and does nothing. Another program of the same computer serves the apps, for example
-    /// `korat up` beside the service, or the grain cannot tell yet.
+    /// `korat up` beside the service.
     /// </summary>
     Waiting,
     /// <summary>Connects again, and then it can serve the apps: nobody else does.</summary>
@@ -647,27 +659,21 @@ public interface IPublisherRegistrationGrain : IGrainWithStringKey
     Task<bool> IsCurrentAsync(ConnectionId connection);
 
     /// <summary>
-    /// Whether another connection has replaced this one. A restart makes the grain forget its connection.
-    /// Then <paramref name="seenAt"/> decides, the <see cref="Node.LastSeenAt"/> that this connection was told
-    /// last. If the node has not been seen since, nobody else has connected. If it has, the answer is null:
-    /// that can have been another connection.
+    /// Whether another connection has replaced this one. The grain knows it by
+    /// <see cref="Node.PublisherConnectionId"/>, also after a restart.
     /// </summary>
-    Task<bool?> WasReplacedAsync(ConnectionId connection, DateTimeOffset seenAt);
+    Task<bool> WasReplacedAsync(ConnectionId connection);
 
-    /// <summary>
-    /// A heartbeat of any connection. Only that of the current one keeps the node online, and only that one
-    /// gets its <see cref="Node.LastSeenAt"/> with the answer.
-    /// </summary>
+    /// <summary>A heartbeat of any connection. Only that of the last one keeps the node online.</summary>
     /// <param name="resume">After a restart of the grain the last connection goes on. Without it, that one
     /// has to connect again.</param>
-    Task<(PublisherPlace Place, DateTimeOffset SeenAt)> HeartbeatPublisherAsync(
-        ConnectionId connection, GatewayId gateway, DateTimeOffset seenAt, bool resume);
+    Task<PublisherPlace> HeartbeatPublisherAsync(ConnectionId connection, GatewayId gateway, bool resume);
 
     /// <summary>
-    /// Marks the node offline and returns true, unless another connection has replaced this one or may
-    /// have. It also does so after a restart of the grain: otherwise a node that has left would stay online.
+    /// Marks the node offline and returns true, unless another connection has replaced this one. It also
+    /// does so after a restart of the grain: otherwise a node that has left would stay online.
     /// </summary>
-    Task<bool> DisconnectIfCurrentAsync(ConnectionId connection, DateTimeOffset seenAt);
+    Task<bool> DisconnectIfCurrentAsync(ConnectionId connection);
 }
 
 /// <summary>

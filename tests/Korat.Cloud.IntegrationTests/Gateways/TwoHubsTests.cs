@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using Google.Protobuf;
 using Grpc.Core;
@@ -46,6 +47,7 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
     private TestNats _nats = null!;
     private WebApplicationFactory<Program> _publisherHub = null!, _appHub = null!;
     private HeldRemoval? _heldRemoval;
+    private HeldCall? _heldCall;
     private volatile bool _losesAnnouncements;
 
     public async Task InitializeAsync()
@@ -286,15 +288,111 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         up.Dispose();
         await AssertClosesAsync(people.App, during.Id);
         await WentOfflineAsync(people);
-        await service.RequestStream.WriteAsync(new() { Heartbeat = new() { NodeId = people.PublisherNode.Value } });
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        Assert.False(await service.ResponseStream.MoveNext(limit.Token)); // the end, and korat connects again after that
+        await AssertEndsAsync(service, people);
         Assert.Equal(NodeStatus.Offline, await PublisherStatusAsync(people));
 
         using var back = await ConnectAsync(publisherHub, PublisherHub, "first", "publisher", people.PublisherNode);
         await HeartbeatAsync(back, people.PublisherNode); // so its stream is registered
         using var after = await OpenAsync(people with { Publisher = back });
         await after.CallAsync("after");
+    }
+
+    /// <summary>
+    /// The service and `korat up` connect at almost the same time. The hub of the service is slow, and tells
+    /// the space of that connection only when `korat up` already serves. This must not make it the current
+    /// one again, also when the node's grain has restarted and the service is the first to be heard.
+    /// </summary>
+    [Theory]
+    [InlineData(PublisherHub)]
+    [InlineData(AppHub)]
+    public async Task AConnectionThatIsRecordedLateDoesNotTakeThePlaceOfALaterOne(string hub)
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        people.Publisher.Dispose();
+        await WentOfflineAsync(people);
+        var held = _heldCall = new(PublisherHub, nameof(ISpaceGrain.RegisterNodeAsync));
+        var connecting = ConnectAsync(_publisherHub, PublisherHub, "first", "publisher", people.PublisherNode);
+        await held.Begun.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        using var up = await ConnectAsync(hub == AppHub ? _appHub : _publisherHub, hub, "first", "publisher", people.PublisherNode);
+        await HeartbeatAsync(up, people.PublisherNode); // so its stream is registered
+        held.MayGoOn.SetResult();
+        using var service = await connecting;
+        using var session = await OpenAsync(people with { Publisher = up });
+        await session.CallAsync("before");
+        await RestartAsync(fixture.ClusterClient.GetGrain<INodeGrain>(people.PublisherNode.Value));
+
+        await HeartbeatAsync(service, people.PublisherNode);
+        await HeartbeatAsync(up, people.PublisherNode);
+        await session.CallAsync("after");
+        Assert.Equal(new GatewayId(hub), (await PublisherAsync(people)).CurrentGatewayId);
+
+        up.Dispose();
+        await AssertClosesAsync(people.App, session.Id);
+        await WentOfflineAsync(people);
+        await AssertEndsAsync(service, people);
+        using var back = await ConnectAsync(_publisherHub, PublisherHub, "first", "publisher", people.PublisherNode);
+        await HeartbeatAsync(back, people.PublisherNode);
+        using var next = await OpenAsync(people with { Publisher = back });
+        await next.CallAsync("served by the service");
+    }
+
+    /// <summary>
+    /// The service declares its servers. Its hub is slow, and meanwhile `korat up` connects and declares
+    /// other ones. Those stay, whatever the service has sent.
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(ISpaceGrain.SyncMcpServersWithOutcomeAsync))]
+    [InlineData(nameof(ISpaceGrain.PublishMcpServerWithOutcomeAsync))]
+    [InlineData(nameof(ISpaceGrain.UnpublishMcpServerAsync))]
+    public async Task ALateDeclarationDoesNotChangeTheServersOfALaterConnection(string call)
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        using var service = people.Publisher;
+        await DeclareAsync(service, "files", "of the service");
+        var held = _heldCall = new(PublisherHub, call);
+        await service.RequestStream.WriteAsync(call switch
+        {
+            nameof(ISpaceGrain.SyncMcpServersWithOutcomeAsync) => new() { SyncMcpServers = Declaration("of the service", "another one") },
+            nameof(ISpaceGrain.PublishMcpServerWithOutcomeAsync) =>
+                new() { PublishMcpServer = new() { RequestId = "late", DisplayName = "another one", Command = "echo" } },
+            _ => new() { UnpublishMcpServer = new() { McpServerId = people.Server.Value } },
+        });
+        await held.Begun.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        using var up = await ConnectAsync(_appHub, AppHub, "first", "publisher", people.PublisherNode);
+        await DeclareAsync(up, "files", "of korat up");
+        held.MayGoOn.SetResult();
+
+        if (call != nameof(ISpaceGrain.UnpublishMcpServerAsync))
+        {
+            var denied = (await NextAsync(service)).AccessDenied;
+            Assert.Equal(call == nameof(ISpaceGrain.PublishMcpServerWithOutcomeAsync) ? "late" : "", denied.RequestId);
+            Assert.Contains("Another korat program", denied.Reason);
+        }
+        await HeartbeatAsync(service, people.PublisherNode); // so the hub has handled it
+        var servers = await fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value).ListMcpServersAsync();
+        Assert.Equal([("files", true), ("of korat up", true), ("of the service", false)],
+            servers.Select(server => (server.DisplayName, server.IsAsserted)).OrderBy(server => server.DisplayName, StringComparer.Ordinal));
+        Assert.Contains(people.Server, servers.Select(server => server.Id));
+    }
+
+    private static async Task DeclareAsync(Call publisher, params string[] names)
+    {
+        await publisher.RequestStream.WriteAsync(new() { SyncMcpServers = Declaration(names) });
+        foreach (var name in names) Assert.Equal(name, (await NextAsync(publisher)).PublishMcpServerAck.DisplayName);
+    }
+
+    private static SyncMcpServers Declaration(params string[] names) => new()
+    {
+        Servers = { names.Select(name => new ServerDesc { DisplayName = name, Command = "echo", Args = { "x" } }) },
+    };
+
+    /// <summary>Its hub ends the stream at the next heartbeat, and korat connects again after that.</summary>
+    private static async Task AssertEndsAsync(Call publisher, Both people)
+    {
+        await publisher.RequestStream.WriteAsync(new() { Heartbeat = new() { NodeId = people.PublisherNode.Value } });
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Assert.False(await publisher.ResponseStream.MoveNext(limit.Token));
     }
 
     private async Task<Node> PublisherAsync(Both people)
@@ -403,6 +501,43 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         public TaskCompletionSource MayEnd { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    /// <summary>The next such call of this hub to a space has begun, but the space does not get it yet.</summary>
+    private sealed record HeldCall(string Hub, string Method)
+    {
+        public TaskCompletionSource Begun { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource MayGoOn { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>The cluster as a hub sees it, except that <see cref="_heldCall"/> may hold a call.</summary>
+    public class HubsCluster : DispatchProxy
+    {
+        private object _target = null!;
+        private Action<string> _calls = null!;
+
+        public static T Of<T>(T target, Action<string> calls) where T : class
+        {
+            var proxy = Create<T, HubsCluster>();
+            ((HubsCluster)(object)proxy)._target = target;
+            ((HubsCluster)(object)proxy)._calls = calls;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? arguments)
+        {
+            if (_target is ISpaceGrain) _calls(method!.Name);
+            var result = method!.Invoke(_target, BindingFlags.DoNotWrapExceptions, null, arguments, null);
+            return result is ISpaceGrain space ? Of(space, _calls) : result;
+        }
+    }
+
+    private void HoldCall(string hub, string method)
+    {
+        if (_heldCall is not { } held || (held.Hub, held.Method) != (hub, method)) return;
+        _heldCall = null;
+        held.Begun.SetResult();
+        held.MayGoOn.Task.Wait(TimeSpan.FromSeconds(60));
+    }
+
     /// <summary>
     /// NATS as it is, except that <see cref="_heldRemoval"/> may hold the end of an inbox and that
     /// announcements may get lost.
@@ -462,6 +597,7 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
             services.RemoveAll<IRelayBackplane>();
             services.AddSingleton<IRelayBackplane>(hub => new Backplane(
                 new NatsRelayBackplane(Connect(name), hub.GetRequiredService<ILogger<NatsRelayBackplane>>()), this));
+            services.AddSingleton(HubsCluster.Of(fixture.ClusterClient, method => HoldCall(name, method)));
             if (publisherChecks) services.AddSingleton<IMemberSessionAuthority, NoEmployees>();
         }));
 
