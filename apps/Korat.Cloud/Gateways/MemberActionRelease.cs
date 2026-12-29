@@ -100,7 +100,7 @@ internal sealed class MemberActionInvocation(IServiceScopeFactory services, Guid
         return delivered ? MemberReplyOutcome.Delivered : MemberReplyOutcome.Rejected;
     }
 
-    private async Task<bool> RecordAsync(string state)
+    internal async Task<bool> RecordAsync(string state)
     {
         for (var i = 0; i < ProgressAttempts; i++)
         {

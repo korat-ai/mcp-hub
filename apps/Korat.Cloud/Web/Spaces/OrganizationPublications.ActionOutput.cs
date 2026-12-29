@@ -1,4 +1,3 @@
-using System.Data;
 using Korat.Cloud.Mcp.Space;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -18,26 +17,22 @@ internal sealed partial class OrganizationPublications
         if (publication is not null && (publication.Dispatch != dispatch ||
             publication.SourceReservation != start.ReservationId || publication.Publication != reservation ||
             publication.Digest != digest || publication.Handle != start.Ticket.Admission.Handle)) return null;
-        await using var db = await factory.CreateDbContextAsync(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
-
-        var pinned = await PinActionDecisionAsync(db, dispatch, ct);
-        if (pinned is null || pinned.Ticket != start.Ticket ||
-            !await OwnStart(db, dispatch, start.ReservationId, "started").AnyAsync(ct) ||
-            await db.Set<MemberActionOutput>().AnyAsync(r => r.AttemptId == dispatch.AttemptId, ct)) return null;
-
-        db.Add(new MemberActionOutput
+        return await ReserveWhenAvailableAsync<Func<bool>>(dispatch, async (db, pinned) =>
         {
-            Stage = publication is null ? "local" : "publication",
-            AttemptId = dispatch.AttemptId, ReservationId = reservation, Digest = digest,
-            ActivationId = evidence.ActivationId, GrantId = evidence.GrantId, ReservedAt = pinned.CheckedAt
-        });
-        await db.SaveChangesAsync(ct);
-        if (publication is not null && !await MemberTransferStore.InsertActionAsync(db, publication, ct)) return null;
-        if (!pinned.Current() || !start.Current()) return null;
-        await tx.CommitAsync(ct);
-        return () => start.Current() && pinned.Current();
+            if (pinned.Ticket != start.Ticket ||
+                !await OwnStart(db, dispatch, start.ReservationId, "started").AnyAsync(ct) ||
+                await db.Set<MemberActionOutput>().AnyAsync(r => r.AttemptId == dispatch.AttemptId, ct)) return null;
+
+            db.Add(new MemberActionOutput
+            {
+                Stage = publication is null ? "local" : "publication",
+                AttemptId = dispatch.AttemptId, ReservationId = reservation, Digest = digest,
+                ActivationId = evidence.ActivationId, GrantId = evidence.GrantId, ReservedAt = pinned.CheckedAt
+            });
+            await db.SaveChangesAsync(ct);
+            if (publication is not null && !await MemberTransferStore.InsertActionAsync(db, publication, ct)) return null;
+            return () => start.Current() && pinned.Current();
+        }, ct, current: start.Current);
     }
 
     // Build a new permit at the original receiver. A publisher's local
@@ -47,29 +42,25 @@ internal sealed partial class OrganizationPublications
     {
         var d = transfer.Dispatch;
         if (claim == Guid.Empty || reservation == Guid.Empty || DateTimeOffset.UtcNow >= d.ExpiresAt) return null;
-        await using var db = await factory.CreateDbContextAsync(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
-
-        var pinned = await PinActionDecisionAsync(db, d, ct);
-        if (pinned is null || pinned.Ticket.Admission.Handle != transfer.Handle ||
-            !await OwnStart(db, d, transfer.SourceReservation, "started").AnyAsync(ct) ||
-            !await transfer.Match(db).AnyAsync(t => t.ActionClaimId == claim &&
-                t.ClaimedAt != null && t.FinishedAt == null, ct) ||
-            !await db.Set<MemberActionOutput>().AnyAsync(o => o.AttemptId == d.AttemptId &&
-                o.Stage == "publication" && o.ReservationId == transfer.Publication &&
-                o.Digest == transfer.Digest && (o.State == "invoked" || o.State == "returned"), ct))
-            return null;
-
-        db.Add(new MemberActionOutput
+        return await ReserveWhenAvailableAsync<MemberStartPermit>(d, async (db, pinned) =>
         {
-            AttemptId = d.AttemptId, ReservationId = reservation, Stage = "receiver", Digest = transfer.Digest,
-            ActivationId = d.Evidence.ActivationId, GrantId = d.Evidence.GrantId, ReservedAt = pinned.CheckedAt
-        });
-        await db.SaveChangesAsync(ct);
-        if (!pinned.Current()) return null;
-        await tx.CommitAsync(ct);
-        return new(d, transfer.SourceReservation, pinned.Ticket, pinned.Current);
+            if (pinned.Ticket.Admission.Handle != transfer.Handle ||
+                !await OwnStart(db, d, transfer.SourceReservation, "started").AnyAsync(ct) ||
+                !await transfer.Match(db).AnyAsync(t => t.ActionClaimId == claim &&
+                    t.ClaimedAt != null && t.FinishedAt == null, ct) ||
+                !await db.Set<MemberActionOutput>().AnyAsync(o => o.AttemptId == d.AttemptId &&
+                    o.Stage == "publication" && o.ReservationId == transfer.Publication &&
+                    o.Digest == transfer.Digest && (o.State == "invoked" || o.State == "returned"), ct))
+                return null;
+
+            db.Add(new MemberActionOutput
+            {
+                AttemptId = d.AttemptId, ReservationId = reservation, Stage = "receiver", Digest = transfer.Digest,
+                ActivationId = d.Evidence.ActivationId, GrantId = d.Evidence.GrantId, ReservedAt = pinned.CheckedAt
+            });
+            await db.SaveChangesAsync(ct);
+            return new(d, transfer.SourceReservation, pinned.Ticket, pinned.Current);
+        }, ct);
     }
 
     // Only the owner of this exact output may record progress. Repeating the

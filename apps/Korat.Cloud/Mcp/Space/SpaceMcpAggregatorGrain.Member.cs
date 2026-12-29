@@ -149,9 +149,9 @@ public sealed partial class SpaceMcpAggregatorGrain
         return target is null ? [] : [new(target.Server.Id, target.Server.DisplayName, target.Server.IsAsserted, true)];
     }
 
-    private async Task<bool> PrepareMemberCatalogAsync()
+    private async Task<bool> PrepareMemberCatalogAsync(CancellationToken ct = default)
     {
-        if (Member is not { } pin || await ResolveMemberTargetAsync(pin.ServerId, CancellationToken.None) is null)
+        if (Member is not { } pin || await ResolveMemberTargetAsync(pin.ServerId, ct, requestOnly: ct.CanBeCanceled) is null)
             return false;
         // Projection precedes serialization, labels and route lookup; remove even previously
         // populated foreign caches and synthetic access-request tools.

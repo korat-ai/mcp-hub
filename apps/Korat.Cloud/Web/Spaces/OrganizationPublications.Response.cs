@@ -44,15 +44,46 @@ internal sealed partial class OrganizationPublications
         await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
 
         var current = await PinOpeningAsync(db, key, started, ct);
-        if (current is null || MemberServicePolicy.Pin(current) != pin ||
-            current.Target.Grant.ConsumerId != consumer) return null;
+        if (current is null || !await PinResponseIdentityAsync(db, current,
+            new(key, pin, consumer, handle, access, observed), started, ct)) return null;
+
+        // The insert advances coverage in the same transaction. Losing the
+        // commit response leaves a pending write and never grants permission.
+        var write = new MemberResponseWrite
+        {
+            Handle = handle, AttemptId = attemptId, ActivationId = pin.ActivationId,
+            ActivationVersion = current.Binding.ActivationVersion, ConsumerId = consumer.Value,
+            GrantId = pin.GrantId, Stamp = pin.Stamp, ReservedAt = current.CheckedAt
+        };
+        db.Add(write);
+        await db.SaveChangesAsync(ct);
+        var until = new[] { access.ExpiresAt, current.DirectoryUntil, current.Binding.ExpiresAt, current.Binding.Path.ExpiresAt }.Min();
+        var ready = clock.GetUtcNow();
+        if (ready < current.CheckedAt || ready >= until) return null;
+        await tx.CommitAsync(ct);
+        return (ready, until, ReceiptFor(factory, clock, write));
+    }
+
+    private sealed record ResponseRequest(MemberBindingKey Key, MemberServicePin Pin, ConsumerId Consumer,
+        string Handle, MemberAccessEvidence Access, DateTimeOffset Observed)
+    {
+        public override string ToString() => nameof(ResponseRequest);
+    }
+
+    private static async Task<bool> PinResponseIdentityAsync(KoratDbContext db, MemberServiceSnapshot current,
+        ResponseRequest request, DateTimeOffset started, CancellationToken ct, Guid? receiver = null)
+    {
+        var (key, pin, consumer, handle, access, observed) = request;
+        if (current.Binding.Key != key || MemberServicePolicy.Pin(current) != pin ||
+            current.Target.Grant.ConsumerId != consumer || started < observed || started >= access.ExpiresAt)
+            return false;
 
         // Match exchange lock order. Even a valid replacement token for this
         // same activation cannot authorize a response to the original request.
         await db.Database.ExecuteSqlAsync($"""
             SELECT "Id" FROM "OpenIddictTokens" WHERE "Id" = {access.TokenId} FOR SHARE
             """, ct);
-        if (await ReadAccessKeyAsync(db, access, started, ct) != key) return null;
+        if (await ReadAccessKeyAsync(db, access, started, ct) != key) return false;
 
         // Opening intents are append-only. An initialize reply needs no backend.
         var binding = current.Binding;
@@ -63,23 +94,8 @@ internal sealed partial class OrganizationPublications
                         h.GrantId == pin.GrantId && h.ConsumerId == consumer.Value &&
                         h.ActivationVersion == binding.ActivationVersion && h.Stamp == pin.Stamp &&
                         a.IssuedAt <= h.CreatedAt && h.CreatedAt <= started
-                    select h).AnyAsync(ct) || !await MemberConsumerIndex.PinAsync(db, handle, consumer, ct)) return null;
-
-        // The insert advances coverage in the same transaction. Losing the
-        // commit response leaves a pending write and never grants permission.
-        var write = new MemberResponseWrite
-        {
-            Handle = handle, AttemptId = attemptId, ActivationId = pin.ActivationId,
-            ActivationVersion = binding.ActivationVersion, ConsumerId = consumer.Value,
-            GrantId = pin.GrantId, Stamp = pin.Stamp, ReservedAt = current.CheckedAt
-        };
-        db.Add(write);
-        await db.SaveChangesAsync(ct);
-        var until = new[] { access.ExpiresAt, current.DirectoryUntil, binding.ExpiresAt, binding.Path.ExpiresAt }.Min();
-        var ready = clock.GetUtcNow();
-        if (ready < current.CheckedAt || ready >= until) return null;
-        await tx.CommitAsync(ct);
-        return (ready, until, ReceiptFor(factory, clock, write));
+                    select h).AnyAsync(ct) || !await MemberConsumerIndex.PinAsync(db, handle, consumer, ct, receiver)) return false;
+        return true;
     }
 
     // The request scope and assignment may both have ended. Keep only the

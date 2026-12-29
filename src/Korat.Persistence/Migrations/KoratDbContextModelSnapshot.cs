@@ -794,7 +794,7 @@ namespace Korat.Persistence.Migrations
                         {
                             t.HasCheckConstraint("MemberActionOutputIdentity", "\"AttemptId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ReservationId\" <> '00000000-0000-0000-0000-000000000000'\nAND \"ActivationId\" <> '00000000-0000-0000-0000-000000000000'\nAND btrim(\"GrantId\") <> ''\nAND \"Digest\" COLLATE \"C\" ~ '^[0-9A-F]{64}$'");
 
-                            t.HasCheckConstraint("MemberActionOutputStage", "\"Stage\" IN ('local', 'publication', 'receiver')");
+                            t.HasCheckConstraint("MemberActionOutputStage", "\"Stage\" IN ('local', 'publication', 'receiver', 'http')");
 
                             t.HasCheckConstraint("MemberActionOutputState", "isfinite(\"ReservedAt\") AND (\n    (\"State\" IN ('pending', 'uncertain') AND \"InvokedAt\" IS NULL AND \"FinishedAt\" IS NULL) OR\n    (\"State\" = 'skipped' AND \"InvokedAt\" IS NULL AND \"FinishedAt\" IS NOT NULL\n        AND isfinite(\"FinishedAt\") AND \"FinishedAt\" >= \"ReservedAt\") OR\n    (\"State\" = 'invoked' AND \"InvokedAt\" IS NOT NULL AND \"FinishedAt\" IS NULL\n        AND isfinite(\"InvokedAt\") AND \"InvokedAt\" >= \"ReservedAt\") OR\n    (\"State\" = 'returned' AND \"InvokedAt\" IS NOT NULL AND \"FinishedAt\" IS NOT NULL\n        AND isfinite(\"InvokedAt\") AND isfinite(\"FinishedAt\")\n        AND \"InvokedAt\" >= \"ReservedAt\" AND \"FinishedAt\" >= \"InvokedAt\"))");
                         });
