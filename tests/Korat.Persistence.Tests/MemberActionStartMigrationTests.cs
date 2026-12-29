@@ -154,7 +154,8 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(PostgresErrorCodes.CheckViolation, refusal.SqlState);
             Assert.Equal("MemberActionStartHistory", refusal.ConstraintName);
             Assert.Equal(ActionOutputMigration, (await check.Database.GetAppliedMigrationsAsync()).Last());
-            Assert.Empty(await check.Set<MemberActionOutput>().ToListAsync());
+            // The older output table predates the Stage column.
+            Assert.False(await check.Set<MemberActionOutput>().AnyAsync());
             Assert.Equal(outcomes, await check.Set<MemberActionStart>().Where(a => a.ActivationId == first.ActivationId)
                 .OrderBy(a => a.RequestId)
                 .Select(a => a.State).ToArrayAsync());
