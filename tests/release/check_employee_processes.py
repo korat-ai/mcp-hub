@@ -80,10 +80,10 @@ def private_pair(database: str) -> Path:
     return pair
 
 
-def start(command: list[str], env: dict[str, str]) -> subprocess.Popen:
+def start(command: list[str], env: dict[str, str], *, output: int = subprocess.DEVNULL) -> subprocess.Popen:
     return subprocess.Popen(
         command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        stdout=output, stderr=output, start_new_session=True,
     )
 
 
