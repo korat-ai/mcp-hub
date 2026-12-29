@@ -64,12 +64,25 @@ Write-Host "runtimes left: $((Get-Process korat -ErrorAction SilentlyContinue | 
 Say; EndAll
 
 Section 'korat, as from the registry at sign-in (the shell starts it)'
-Watching 6 { Start-Process $korat -ArgumentList 'service run' }
+Watching 6 { Start-Process $korat -ArgumentList 'service run --background' }
 & $watch list
 EndAll; Say
 Section 'korat, as the installation starts the fallback (hidden)'
-Watching 6 { Start-Process $korat -ArgumentList 'service run' -WindowStyle Hidden }
+Watching 6 { Start-Process $korat -ArgumentList 'service run --background' -WindowStyle Hidden }
 & $watch list
+EndAll; Say
+Section 'service run without the option, by the shell and by the Task Scheduler: as before'
+Watching 6 { Start-Process $korat -ArgumentList 'service run' }
+EndAll; Say
+Watching 6 { Task $korat 'service run' }
+EndAll; Say
+Section 'korat is all that a terminal starts'
+$terminal = Get-AppxPackage -AllUsers Microsoft.WindowsTerminal* | ForEach-Object { Join-Path $_.InstallLocation 'wt.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+Write-Host "  Windows Terminal: $terminal"
+if ($terminal) { Watching 9 { Start-Process $terminal -ArgumentList "-w new `"$korat`" service run" }; & $watch list; Picture 'direct-wt'; EndAll; Say }
+Watching 6 { Start-Process conhost.exe -ArgumentList "`"$korat`" service run" }
+& $watch list
+Picture 'direct-conhost'
 EndAll; Say
 Section 'korat, by hand in a terminal'
 Watching 6 { Start-Process cmd.exe -ArgumentList "/d /k `"`"$korat`" service run`"" }

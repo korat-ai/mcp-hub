@@ -5,6 +5,24 @@ on:
 permissions:
   contents: read
 jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: ./tests/try/try.ps1
   service:
     runs-on: windows-2022
     timeout-minutes: 30
@@ -17,7 +35,22 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           global-json-file: global.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - shell: bash
+        env:
+          PACKAGES: ${{ runner.temp }}/korat launchers
+        run: |
+          pipx install uv==0.14.0
+          uv python install 3.13.18
+          mkdir "$PACKAGES"
+          npm pack ./tests/launchers/npm --pack-destination "$PACKAGES"
+          uv build --wheel tests/launchers/python --out-dir "$PACKAGES"
       - shell: pwsh
+        env:
+          KORAT_TEST_LAUNCHERS: ${{ runner.temp }}\korat launchers
         run: ./tests/service/check_windows_service.ps1
       - if: always()
         shell: pwsh
