@@ -165,10 +165,11 @@ public sealed partial class OrganizationPublicationWebTests
     {
         // This entry point is compiled only in the alternate test artifact.
         RequireProcessFixture();
-        if (args is ["recovery-exit", "pending" or "skipped"])
-            return await PrepareRecoveryExitAsync(args[1]);
-        if (args is ["recovery-resume", "pending" or "skipped"])
-            return await RunRecoveryResumeAsync(args[1]);
+        if (args is ["recovery-exit" or "recovery-resume", var name] &&
+            RecoveryCases.SingleOrDefault(sample => sample.Name == name) is { } recovery)
+            return args[0] == "recovery-exit"
+                ? await PrepareRecoveryExitAsync(recovery)
+                : await RunRecoveryResumeAsync(recovery);
         if (args is ["capacity-exit"]) return await RunCapacityExitChildAsync();
         if (args is ["start-exit", "reserved" or "invoked" or "committed"])
             return await RunStartExitChildAsync(args[1]);

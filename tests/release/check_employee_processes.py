@@ -229,6 +229,8 @@ def verify_recovery_exit(pair: Path) -> None:
     verify_exit_receipts(pair, "recovery-exit", {
         "pending": b"confirmation-required",
         "skipped": b"completed-once",
+        "held-pending": b"expired-confirmation-required",
+        "held-skipped": b"expired-completed-once",
     })
 
 
@@ -279,7 +281,7 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
         print("Verified both observation workers, four capacity orders and stopped worker recovery", file=sys.stderr)
         print("Verified HTTP writer exit at three checkpoints with telemetry off and on", file=sys.stderr)
         print("Verified three action worker exits and one lost acknowledgement without a repeated call", file=sys.stderr)
-        print("Verified recovery in a new process for pending and skipped actions", file=sys.stderr)
+        print("Verified recovery in a new process for pending and skipped actions with released and expired claims", file=sys.stderr)
     print(json.dumps(discovery, sort_keys=True, separators=(",", ":")))
 
 

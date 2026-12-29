@@ -12,7 +12,7 @@ public sealed partial class OrganizationPublicationWebTests
 {
     // The same clean shutdown evidence exists in both cases. Only the original
     // sender can record that it did not invoke the tool.
-    private static async Task<int> PrepareRecoveryExitAsync(string stage)
+    private static async Task<int> PrepareRecoveryExitAsync(RecoveryCase sample)
     {
         await WithEmployeeListStatusAsync(seed => WithQueuedConnectionAsync(seed, async (source, queue) =>
         {
@@ -28,24 +28,35 @@ public sealed partial class OrganizationPublicationWebTests
             var recovery = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
             var claim = await DrainActionOpeningAsync(seed, source, dispatch, recovery);
             Assert.False(await sender.ActionStartCurrentAsync(permit, false, ct));
-            if (stage == "skipped")
+            if (sample.State == "skipped")
                 Assert.True(await sender.FinishActionStartAsync(dispatch, reservation, "skipped", ct));
 
-            // Leave a real, due checkpoint. The next process must claim it
-            // through the queue, without modifying any timestamps.
-            Assert.True(await new MemberInvalidationQueue(seed.Opening.Databases).SaveAsync(claim, TimeSpan.Zero, ct));
+            var work = new MemberInvalidationQueue(seed.Opening.Databases);
+            Assert.True(await work.SaveAsync(claim, TimeSpan.Zero, ct));
+            RecoveryLease? lease = null;
+            if (sample.Held)
+            {
+                // Take the next turn through the real queue and disappear
+                // before saving its first page. Never move the database clock.
+                var held = Assert.IsType<MemberInvalidationProgress>(
+                    await work.ClaimAsync(TimeSpan.FromSeconds(15), ct));
+                Assert.Equal((claim.OrganizationId, claim.ActivationId), (held.OrganizationId, held.ActivationId));
+                Assert.NotNull(held.ClaimId);
+                Assert.NotEqual(claim.ClaimId, held.ClaimId);
+                lease = new(held.ClaimId.Value, held.DueAt);
+            }
             queue.AssertReceived(source);
             var ready = new RecoveryReady(Environment.ProcessId, seed.Db.Database.GetDbConnection().Database,
-                dispatch.AttemptId);
-            Signal(RecoveryReadyFile(stage), JsonSerializer.Serialize(ready));
+                dispatch.AttemptId, lease);
+            Signal(sample.ReadyFile, JsonSerializer.Serialize(ready));
             await Task.Delay(Timeout.InfiniteTimeSpan, ct);
         }), reviewSeconds: 3600, restrictedEnrollment: true);
         return 5;
     }
 
-    private static async Task<int> RunRecoveryResumeAsync(string stage)
+    private static async Task<int> RunRecoveryResumeAsync(RecoveryCase sample)
     {
-        var ready = JsonSerializer.Deserialize<RecoveryReady>(await AwaitSignalAsync(RecoveryReadyFile(stage)))!;
+        var ready = JsonSerializer.Deserialize<RecoveryReady>(await AwaitSignalAsync(sample.ReadyFile))!;
         Assert.NotEqual(ready.Pid, Environment.ProcessId);
         Assert.Matches("^korat_orleans_[0-9a-f]{32}$", ready.Database);
         var address = new NpgsqlConnectionStringBuilder(RequireProcessFixture())
@@ -59,7 +70,7 @@ public sealed partial class OrganizationPublicationWebTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var ct = timeout.Token;
         await using var db = await factory.CreateDbContextAsync(ct);
-        var prior = await ReadWithdrawalStartAsync(ready, stage, db, resumed: false, ct);
+        var prior = await ReadWithdrawalStartAsync(ready, sample, db, resumed: false, ct);
         var registry = RecoveryRegistry();
         // Even with an empty live registry, the recovery scan must visit
         // each durable handle once. A peer may only receive a matching close.
@@ -80,15 +91,19 @@ public sealed partial class OrganizationPublicationWebTests
                 throw new InvalidOperationException("Expected one conditional close per original handle.");
             });
         var backendStops = 0;
-        var runner = new MemberInvalidationRunner(new(factory),
+        var work = new MemberInvalidationQueue(factory);
+        var recovery = RecoveryPublications(factory, TimeProvider.System);
+        var runner = new MemberInvalidationRunner(work,
             new(factory, _ => registry, Peer, (_, _) =>
             {
                 Interlocked.Increment(ref backendStops);
                 throw new InvalidOperationException("These backends are already closed.");
-            }), RecoveryPublications(factory, TimeProvider.System))
+            }), recovery)
         {
             CompletionEnabled = true, CompletionTimeout = TimeSpan.FromSeconds(10), RetryDelay = TimeSpan.FromHours(1)
         };
+        if (sample.Held)
+            await CheckAbandonedTurnAsync(db, runner, work, recovery, ct);
         for (var page = 0; page < 5; page++)
         {
             var turn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));
@@ -99,7 +114,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(turn.Page.ConfirmedHttpStops, turn.Page.Unknown);
             confirmedStops += turn.Page.ConfirmedHttpStops;
             if (!turn.PassEnded) continue;
-            Assert.Equal(stage == "skipped", turn.Completed);
+            Assert.Equal(sample.State == "skipped", turn.Completed);
             Assert.Null(await runner.RunOnceAsync(ct));
             Assert.Equal(expectedStops, confirmedStops);
             Assert.Empty(handles);
@@ -108,5 +123,31 @@ public sealed partial class OrganizationPublicationWebTests
             return 0;
         }
         throw new InvalidOperationException("The recovery pass did not finish.");
+    }
+
+    private static async Task CheckAbandonedTurnAsync(KoratDbContext db, MemberInvalidationRunner runner,
+        MemberInvalidationQueue work, OrganizationPublications recovery, CancellationToken ct)
+    {
+        var stale = await db.Set<MemberInvalidationProgress>().AsNoTracking().SingleAsync(ct);
+        var before = await ReadPendingCompletionAsync(db, ct);
+        Assert.Null(await runner.RunOnceAsync(ct));
+        // An already expired lease could make the pre-expiry check vacuous.
+        Task<DateTimeOffset> NowAsync() => db.Database.SqlQueryRaw<DateTimeOffset>(
+            """SELECT clock_timestamp() AS "Value" """).SingleAsync(ct);
+        Assert.True(await NowAsync() < stale.DueAt);
+        await db.Database.ExecuteSqlAsync($"""
+            SELECT pg_sleep(GREATEST(0, EXTRACT(epoch FROM ("DueAt" - clock_timestamp()))::double precision))
+            FROM "MemberInvalidationProgress" WHERE "ActivationId" = {stale.ActivationId}
+            """, ct);
+        Assert.True(await NowAsync() >= stale.DueAt);
+
+        // Even before a successor claims the item, a late checkpoint,
+        // observation or completion from the previous turn must be rejected.
+        stale.BackendNext = !stale.BackendNext;
+        Assert.False(await work.SaveAsync(stale, TimeSpan.Zero, ct));
+        Assert.False(await work.SaveAsync(stale, TimeSpan.FromHours(1), ct, MemberInvalidationDecision.Timeout));
+        Assert.False(await recovery.TryCompleteMemberInvalidationAsync(stale, ct));
+        Assert.Equivalent(before, await ReadPendingCompletionAsync(db, ct), strict: true);
+        Assert.False(await db.Set<MemberInvalidationObservation>().AnyAsync(ct));
     }
 }

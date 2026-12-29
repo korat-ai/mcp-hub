@@ -54,6 +54,8 @@ def recovery_exit_fixture(pair):
     for name, expected in {
         "pending": b"confirmation-required",
         "skipped": b"completed-once",
+        "held-pending": b"expired-confirmation-required",
+        "held-skipped": b"expired-completed-once",
     }.items():
         (pair / f"recovery-exit.{name}").write_bytes(expected)
 
@@ -209,7 +211,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     item.write_bytes(expected)
             runner.verify_start_exit(pair)
 
-    def test_recovery_exit_requires_both_exact_receipts_from_restarted_processes(self):
+    def test_recovery_exit_requires_all_four_exact_receipts_from_restarted_processes(self):
         with TemporaryDirectory() as directory:
             pair = Path(directory)
             recovery_exit_fixture(pair)
@@ -242,8 +244,8 @@ class EmployeeProcessTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, missing):
                         runner.verify_recovery_exit(pair)
                     item.unlink()
-                    other_state = next(value for value in receipts.values() if value != expected)
-                    for invalid in (b"", expected + b"\n", b"error", b"\xff", other_state):
+                    other_states = sorted(set(receipts.values()) - {expected})
+                    for invalid in (b"", expected + b"\n", b"error", b"\xff", *other_states):
                         item.write_bytes(invalid)
                         with self.assertRaisesRegex(RuntimeError, unexpected):
                             runner.verify_recovery_exit(pair)
@@ -502,7 +504,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     recovery_exit.assert_called_once_with(pair)
                     self.assertIn("Verified three action worker exits and one lost acknowledgement without a repeated call\n", errors.getvalue())
                     self.assertIn("Verified HTTP writer exit at three checkpoints with telemetry off and on\n", errors.getvalue())
-                    self.assertIn("Verified recovery in a new process for pending and skipped actions\n", errors.getvalue())
+                    self.assertIn("Verified recovery in a new process for pending and skipped actions with released and expired claims\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
                 self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
@@ -548,7 +550,7 @@ class EmployeeProcessTests(unittest.TestCase):
             receipt.write_bytes(b"started-one-call")
             self.assert_rehearsal_rejects_receipt(pair, "^Unexpected start exit confirmation for committed$")
 
-    def test_rehearsal_without_both_valid_recovery_exit_receipts_emits_no_success(self):
+    def test_rehearsal_without_all_four_valid_recovery_exit_receipts_emits_no_success(self):
         with TemporaryDirectory() as directory:
             pair = Path(directory)
             writer_exit_fixture(pair)
@@ -560,9 +562,10 @@ class EmployeeProcessTests(unittest.TestCase):
                     state = item.name.removeprefix("recovery-exit.")
                     item.unlink()
                     self.assert_rehearsal_rejects_receipt(pair, f"^Missing recovery exit confirmation for {state}$")
-                    other_state = next(value for value in receipts.values() if value != expected)
-                    item.write_bytes(other_state)
-                    self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected recovery exit confirmation for {state}$")
+                    other_states = sorted(set(receipts.values()) - {expected})
+                    for other_state in other_states:
+                        item.write_bytes(other_state)
+                        self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected recovery exit confirmation for {state}$")
                     item.write_bytes(expected)
 
     def test_failure_cleans_both_processes_without_waiting(self):
