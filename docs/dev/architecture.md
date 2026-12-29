@@ -200,6 +200,8 @@ stream only, and the grain marks the node offline only if no newer connection
 has replaced it. A restart makes the grain forget the connection. It then compares
 the time of the node's last change, which the stream has kept. If somebody else has
 changed the node since, the cleanup leaves the status and the other sessions alone.
+A new stream asks the grain before it takes its place. Until the answer has come,
+and also when it does not come, it ends no session.
 
 Sessions of `korat connect` are end-to-end encrypted with keys from an ECDH
 exchange that the publisher signs. HTTP and Space-MCP legs terminate at the Cloud
