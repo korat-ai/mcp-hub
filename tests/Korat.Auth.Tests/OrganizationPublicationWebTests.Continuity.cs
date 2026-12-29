@@ -162,7 +162,30 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed class ReviewClock : TimeProvider
     {
-        public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+        private readonly object gate = new();
+        private DateTimeOffset now = DateTimeOffset.UtcNow;
+        private DateTimeOffset updated = DateTimeOffset.UtcNow;
+
+        // The default is the frozen business clock used by the existing fixtures.
+        internal bool AdvanceWithSystem { get; set; }
+
+        public DateTimeOffset Now
+        {
+            get
+            {
+                lock (gate)
+                    return AdvanceWithSystem ? now + (DateTimeOffset.UtcNow - updated) : now;
+            }
+            set
+            {
+                lock (gate)
+                {
+                    now = value;
+                    updated = DateTimeOffset.UtcNow;
+                }
+            }
+        }
+
         public override DateTimeOffset GetUtcNow() => Now;
     }
 

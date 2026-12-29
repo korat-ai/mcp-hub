@@ -74,6 +74,9 @@ internal sealed partial class MemberServicePolicy(IServiceScopeFactory scopes, T
             Member = pin,
             CheckMember = CheckRequestAsync,
             AdmitResponse = AdmitResponseAsync,
+            AdmitAction = (handle, result, token) => WithinDeadline()
+                ? AdmitActionAsync(key, pin, client.Consumer, handle, evidence, checkedAt, result, token)
+                : Task.FromResult<MemberActionHttpAdmission?>(null),
             WithinDeadline = WithinDeadline
         };
 
