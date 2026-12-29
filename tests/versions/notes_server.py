@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 
 
 def note(event: str) -> None:
@@ -26,6 +27,7 @@ for line in sys.stdin:
             result = {"tools": [TOOL]}
         case "tools/call" if request["params"]["name"] == TOOL["name"]:
             note("called")
+            time.sleep(request["params"]["arguments"].get("seconds", 0))
             result = {"content": [{"type": "text", "text": f"note {request['params']['arguments']['id']}"}]}
         case _:
             result = {}

@@ -2,6 +2,7 @@ name: Test mixed versions
 
 # A person updates the hub and the CLI at different times. This runs an older CLI with the current
 # hub and the current CLI with an older hub, as real programs.
+# The second job ends the current hub and starts it again while the current CLI is connected.
 
 on:
   pull_request:
@@ -56,3 +57,28 @@ jobs:
 
       - name: Test
         run: python3 current/tests/versions/check_versions.py older current
+
+  restart:
+    name: Hub restart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: |
+          dotnet build apps/Korat.Cloud
+          dotnet build apps/Korat.Cli
+
+      - name: Test
+        run: python3 tests/versions/check_restart.py .

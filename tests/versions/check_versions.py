@@ -15,9 +15,11 @@ import html
 import http.client
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -26,6 +28,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -85,14 +88,102 @@ class Program:
     def exit_code(self) -> int | None:
         return self._process.poll()
 
-    def stop(self) -> None:
+    def stop(self, seconds: float = 10) -> None:
         if self._process.poll() is None:
             self._process.terminate()
             try:
-                self._process.wait(10)
+                self._process.wait(seconds)
             except subprocess.TimeoutExpired:
-                self._process.kill()
-                self._process.wait()
+                self.kill()
+
+    def kill(self) -> None:
+        self._process.kill()
+        self._process.wait()
+
+
+RESULT, PROTOCOL_ERROR, TOOL_ERROR = "result", "protocol error", "tool error"
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What an app gets for a request. A tool that fails sends a result too, marked as an error."""
+    kind: str
+    text: str
+
+    @staticmethod
+    def read(message: dict[str, object]) -> "Answer":
+        if error := message.get("error"):
+            return Answer(PROTOCOL_ERROR, error["message"])
+        result = message["result"]
+        text = " ".join(part.get("text", "") for part in result.get("content", []))
+        return Answer(TOOL_ERROR if result.get("isError") else RESULT, text)
+
+
+class Connector:
+    """`korat connect` as an app runs it. It stays open, and the app talks to it on stdin and stdout."""
+
+    def __init__(self, arguments: list[str], environment: dict[str, str], directory: Path, log: Path) -> None:
+        with log.open("wb") as output:
+            self._process = subprocess.Popen(
+                arguments, env=environment, cwd=directory, text=True,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=output)
+        self._lines: queue.Queue[str] = queue.Queue()
+        self._id = 0
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def __enter__(self) -> "Connector":
+        try:
+            opened = self.answer(self._ask("initialize", {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "checker", "version": "1"}}))
+            expect(opened.kind == RESULT, f"The app could not open its session: {opened}")
+            self._send({"method": "notifications/initialized"})
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._process.kill()
+        self._process.wait()
+
+    def _read(self) -> None:
+        for line in self._process.stdout:
+            self._lines.put(line)
+        self._lines.put("")
+
+    def _send(self, message: dict[str, object]) -> None:
+        self._process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        self._process.stdin.flush()
+
+    def _ask(self, method: str, parameters: dict[str, object]) -> int:
+        self._id += 1
+        self._send({"id": self._id, "method": method, "params": parameters})
+        return self._id
+
+    def answer(self, request: int, seconds: float = WAIT) -> Answer:
+        try:
+            line = self._lines.get(timeout=seconds)
+        except queue.Empty:
+            raise Failure(f"The app got no answer within {seconds:.0f} s.") from None
+        expect(line, "The connector ended without an answer.")
+        message = json.loads(line)
+        expect(message.get("id") == request, f"The app got something else than the answer to {request}: {line}")
+        return Answer.read(message)
+
+    def ask_for_note(self, **more: object) -> int:
+        return self._ask("tools/call", {"name": "read_note", "arguments": {"id": "7", **more}})
+
+    def read_note(self, seconds: float = WAIT) -> Answer:
+        return self.answer(self.ask_for_note(), seconds)
+
+    def pause(self) -> None:
+        self._process.send_signal(signal.SIGSTOP)
+
+    def resume(self) -> None:
+        self._process.send_signal(signal.SIGCONT)
 
 
 class Browser:
@@ -152,15 +243,23 @@ class Browser:
         expect(status in (302, 303), f"The hub did not accept the consent: {status} {text[:500]}")
         return headers["Location"]
 
+    def _change(self, path: str) -> None:
+        self.send("GET", "/app/access")  # any page of the console hands out the token that a change needs
+        status, _, text = self.send("POST", path, b"", {"X-XSRF-TOKEN": self._cookies["__Host-XSRF-TOKEN"]})
+        expect(status in (200, 204), f"POST {path}: {status} {text[:500]}")
+
     def approve_pending(self, server: str) -> bool:
         """Approves a request for the server, if there is one."""
         requests = [item for item in self.get("/api/access-requests") if server in json.dumps(item)]
         for request in requests:
-            self.send("GET", "/app/access")  # any page of the console hands out the token that a change needs
-            status, _, text = self.send("POST", f"/api/access-requests/{request['id']['value']}/approve", b"",
-                                        {"X-XSRF-TOKEN": self._cookies["__Host-XSRF-TOKEN"]})
-            expect(status == 200, f"The approval failed: {status} {text[:500]}")
+            self._change(f"/api/access-requests/{request['id']['value']}/approve")
         return bool(requests)
+
+    def approvals(self) -> list[str]:
+        return [grant["id"] for grant in self.get("/api/grants") if grant["status"] == "Active"]
+
+    def withdraw(self, approval: str) -> None:
+        self._change(f"/api/grants/{approval}/revoke")
 
 
 class App:
@@ -210,13 +309,8 @@ class App:
     def tools(self) -> list[str]:
         return [tool["name"] for tool in self._call("tools/list", {})["result"]["tools"]]
 
-    def use(self, tool: str, arguments: dict[str, object]) -> str:
-        """The answer as the app shows it, errors included."""
-        answer = self._call("tools/call", {"name": tool, "arguments": arguments})
-        if error := answer.get("error"):
-            return f"error: {error['message']}"
-        text = " ".join(part.get("text", "") for part in answer["result"]["content"])
-        return f"error: {text}" if answer["result"].get("isError") else text
+    def use(self, tool: str, arguments: dict[str, object]) -> Answer:
+        return Answer.read(self._call("tools/call", {"name": tool, "arguments": arguments}))
 
 
 class Database:
@@ -268,10 +362,12 @@ class Computer:
             "SSL_CERT_FILE": str(stage.certificate.file), "NO_PROXY": "127.0.0.1,localhost"}
         self._runs = 0
 
-    def start(self, *arguments: str) -> Program:
+    def _log(self, command: str) -> Path:
         self._runs += 1
-        program = Program(["dotnet", str(self._dll), *arguments], self._environment, self.home,
-                          self._stage.directory / f"{self._name}-{self._runs}-{arguments[0]}.log")
+        return self._stage.directory / f"{self._name}-{self._runs}-{command}.log"
+
+    def start(self, *arguments: str) -> Program:
+        program = Program(["dotnet", str(self._dll), *arguments], self._environment, self.home, self._log(arguments[0]))
         self._stage.programs.append(program)
         return program
 
@@ -295,39 +391,26 @@ class Computer:
             program.says(f"published: '{server}'")
         return program
 
-    def call_encrypted(self, server: str) -> str:
-        """Calls the tool the way an app does, through `korat connect` on stdin and stdout."""
-        messages = [
-            {"id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "checker", "version": "1"}}},
-            {"method": "notifications/initialized"},
-            {"id": 2, "method": "tools/call", "params": {"name": "read_note", "arguments": {"id": "7"}}}]
-        process = subprocess.Popen(["dotnet", str(self._dll), "connect", server, "--agent", "checker"],
-                                   env=self._environment, cwd=self.home, text=True,
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        limit = threading.Timer(WAIT, process.kill)
-        limit.start()
-        try:
-            for message in messages:
-                process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
-            process.stdin.flush()
-            for line in process.stdout:
-                answer = json.loads(line)
-                if answer.get("id") == 2:
-                    return answer["result"]["content"][0]["text"]
-            raise Failure("The connector ended without an answer.")
-        finally:
-            limit.cancel()
-            process.kill()
-            process.communicate()
+    def connect(self, server: str) -> Connector:
+        return Connector(["dotnet", str(self._dll), "connect", server, "--agent", "checker"],
+                         self._environment, self.home, self._log("connect"))
+
+    def call_encrypted(self, server: str) -> Answer:
+        with self.connect(server) as connector:
+            return connector.read_note()
+
+    @property
+    def profile(self) -> str:
+        """What `korat connect` keeps for the app: its sign-in and the keys that it trusts."""
+        return self._profile.read_text(encoding="utf-8")
 
     @property
     def app_token(self) -> str:
-        return json.loads(self._profile.read_text(encoding="utf-8"))["AccessToken"]
+        return json.loads(self.profile)["AccessToken"]
 
     @app_token.setter
     def app_token(self, token: str) -> None:
-        saved = json.loads(self._profile.read_text(encoding="utf-8"))
+        saved = json.loads(self.profile)
         self._profile.write_text(json.dumps(saved | {"AccessToken": token}), encoding="utf-8")
 
     @property
@@ -355,8 +438,9 @@ class Stage:
         self.provider = Provider(self.certificate)
         self._proxy = Proxy(self.certificate, port)
         self.hub, self.gateway = self._proxy.address, f"http://localhost:{grpc}"
-        app = checkout / "apps" / "Korat.Cloud"
-        environment = {
+        self._app = checkout / "apps" / "Korat.Cloud"
+        self._dll = built(checkout, "Korat.Cloud")
+        self._environment = {
             **{key: value for key, value in os.environ.items() if not key.startswith("KORAT_")},
             "ASPNETCORE_ENVIRONMENT": "Development", "ASPNETCORE_URLS": f"http://127.0.0.1:{port}",
             "Korat__Cloud__GrpcPort": str(grpc), "ConnectionStrings__Korat": database.create(directory.name),
@@ -366,14 +450,19 @@ class Stage:
             "Korat__Cloud__TrustForwardedIp": "true", "Korat__Cloud__TrustedProxies__0": "127.0.0.1",
             "NO_PROXY": "127.0.0.1,localhost"}
         try:
-            hub = Program(["dotnet", str(built(checkout, "Korat.Cloud"))], environment, app, self.directory / "hub.log")
-            self.programs.append(hub)
-            hub.says("Application started")
+            self.start_hub()
             self.owner = Browser(self.hub, self.certificate)
             self.owner.sign_in(self.provider)
         except BaseException:
             self.close()
             raise
+
+    def start_hub(self) -> None:
+        """Starts the hub. After it has ended, starts it again with the same address and database."""
+        self.running = Program(["dotnet", str(self._dll)], self._environment, self._app,
+                               self.directory / f"hub-{len(self.programs)}.log")
+        self.programs.append(self.running)
+        self.running.says("Application started")
 
     def __enter__(self) -> "Stage":
         return self
@@ -390,7 +479,7 @@ class Stage:
 
 # ── What a person does ────────────────────────────────────────────────────────
 
-def use_without_encryption(owner: Browser, server: str) -> str:
+def use_without_encryption(owner: Browser, server: str) -> Answer:
     """An app at the hub's own endpoint asks for access, the owner agrees, and it calls the tool."""
     app = App(owner)
     ask, tool = f"request-access__{server}", f"{server}__read_note"
@@ -414,8 +503,11 @@ def set_up_encryption(stage: Stage, app: Computer, server: str) -> tuple[int, st
     return wait_for("the end of the setup", ended), program.text
 
 
-def expect_call(answer: str) -> None:
-    expect(answer == "note 7", f"The tool answered {answer!r}.")
+THE_NOTE = Answer(RESULT, "note 7")
+
+
+def expect_call(answer: Answer) -> None:
+    expect(answer == THE_NOTE, f"The app got {answer}.")
 
 
 # ── Checks ────────────────────────────────────────────────────────────────────
@@ -552,20 +644,13 @@ def with_older_hub(stage: Stage, current: Path, report: Report) -> None:
                           "the publisher says why, the app does not see the tool", in_the_open)
 
 
-def main() -> int:
-    if len(sys.argv) != 3:
-        print(__doc__, file=sys.stderr)
-        return 2
-    older, current = (Path(argument).resolve() for argument in sys.argv[1:])
+def run(checks: Callable[[Database, Path, Report], None]) -> int:
+    """Gives the checks a database and a directory. Returns the exit code."""
     report = Report()
     directory = Path(tempfile.mkdtemp(prefix="korat-versions-"))
     database = Database()
     try:
-        # One hub at a time: every hub takes the same two ports for its cluster.
-        with Stage(current, database, directory / "current_hub") as stage:
-            with_current_hub(stage, older, current, report)
-        with Stage(older, database, directory / "older_hub") as stage:
-            with_older_hub(stage, current, report)
+        checks(database, directory, report)
     finally:
         database.close()
     if report.failed:
@@ -575,6 +660,21 @@ def main() -> int:
         return 1
     shutil.rmtree(directory)
     return 0
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    older, current = (Path(argument).resolve() for argument in sys.argv[1:])
+
+    def checks(database: Database, directory: Path, report: Report) -> None:
+        # One hub at a time: every hub takes the same two ports for its cluster.
+        with Stage(current, database, directory / "current_hub") as stage:
+            with_current_hub(stage, older, current, report)
+        with Stage(older, database, directory / "older_hub") as stage:
+            with_older_hub(stage, current, report)
+    return run(checks)
 
 
 if __name__ == "__main__":
