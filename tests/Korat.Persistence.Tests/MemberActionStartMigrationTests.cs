@@ -1,5 +1,7 @@
 using Korat.Domain;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
 
 namespace Korat.Persistence.Tests;
@@ -7,6 +9,17 @@ namespace Korat.Persistence.Tests;
 public sealed partial class MemberActivationStorageTests
 {
     private const string StartMigration = "20261226091700_AddMemberActionStarts";
+
+    private static async Task RunActionRollbackScriptAsync(KoratDbContext db)
+    {
+        // The file joins each Down command to the history update. Executing
+        // isolated operations via MigrateAsync cannot detect a missing delimiter.
+        var script = db.GetService<IMigrator>().GenerateScript(ActionOutputMigration, EnrollmentMigration,
+            MigrationsSqlGenerationOptions.NoTransactions);
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync(script);
+        await transaction.CommitAsync();
+    }
 
     [SkippableFact]
     public Task MemberActionStartUpgradeAndEmptyRollbackPreserveExistingApprovals() =>
@@ -22,6 +35,12 @@ public sealed partial class MemberActivationStorageTests
             await CheckSchemaAsync(true);
             await db.Database.MigrateAsync(EnrollmentMigration);
             await CheckSchemaAsync(false);
+            await db.Database.MigrateAsync(ActionOutputMigration);
+            await RunActionRollbackScriptAsync(db);
+            await CheckSchemaAsync(false);
+            Assert.False(await db.Database.SqlQueryRaw<bool>("""
+                SELECT to_regclass('"MemberActionOutputs"') IS NOT NULL AS "Value"
+                """).SingleAsync());
             await db.Database.MigrateAsync(StartMigration);
             await CheckSchemaAsync(true);
 
@@ -128,6 +147,14 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal("MemberActionStartHistory", rollback.ConstraintName);
             await using var check = factory.CreateDbContext();
             Assert.Equal(StartMigration, (await check.Database.GetAppliedMigrationsAsync()).Last());
+            // The output table is empty. If the next step refuses, the same
+            // transaction must preserve its table and history entry as well.
+            await check.Database.MigrateAsync(ActionOutputMigration);
+            var refusal = await Assert.ThrowsAsync<PostgresException>(() => RunActionRollbackScriptAsync(check));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, refusal.SqlState);
+            Assert.Equal("MemberActionStartHistory", refusal.ConstraintName);
+            Assert.Equal(ActionOutputMigration, (await check.Database.GetAppliedMigrationsAsync()).Last());
+            Assert.Empty(await check.Set<MemberActionOutput>().ToListAsync());
             Assert.Equal(outcomes, await check.Set<MemberActionStart>().Where(a => a.ActivationId == first.ActivationId)
                 .OrderBy(a => a.RequestId)
                 .Select(a => a.State).ToArrayAsync());
