@@ -118,7 +118,7 @@ public sealed partial class OrganizationPublicationWebTests
                             await installation;
                         var installed = await ready.Task.WaitAsync(ct);
                         fixture = new(writer, reader, member, peer, transport, key, peerHandle, installed, output,
-                            ReplaceAsync, WithPeerAppAsync);
+                            ReplaceAsync, WithPeerAppAsync, next => WithMemberAsync(member, transport, next));
                         return fixture.Aggregator;
                     }, ct);
                     var entry = Assert.IsType<ActionHttpEntry>(fixture);
@@ -149,7 +149,8 @@ public sealed partial class OrganizationPublicationWebTests
         RegisteredRunbookApproval member, RegisteredRunbookApproval peer,
         HttpClient client, string handle, string peerHandle, InstalledConnection source, ActionHttpOutputProbe output,
         Func<Func<Task>?, Func<ActionHttpEntry, Task>, Task> replace,
-        Func<string, Func<ActionHttpEntry, Task>, Task> withPeerApp)
+        Func<string, Func<ActionHttpEntry, Task>, Task> withPeerApp,
+        Func<Func<ActionHttpEntry, Task>, Task> withSameApproval)
     {
         internal WebApplication Writer => writer;
         internal WebApplication Reader => reader;
@@ -172,6 +173,7 @@ public sealed partial class OrganizationPublicationWebTests
         internal Action? BeforeCall { get; set; }
 
         internal ActionHttpOutputProbe Output => output;
+        internal Task WithSameApprovalAsync(Func<ActionHttpEntry, Task> check) => withSameApproval(check);
         internal Task WithPeerAppAsync(string clientId, Func<ActionHttpEntry, Task> check) => withPeerApp(clientId, check);
         internal Task WithReplacementAsync(Func<ActionHttpEntry, Task> check, Func<Task>? afterRevoke = null) =>
             replace(afterRevoke, check);
