@@ -70,5 +70,6 @@ and can become expensive. Use it for scoped checks, never on the request path.
 This report sets no retention limit. Preserve original decisions, duplicate
 protection, cleanup evidence and audit records. No count or size here
 authorizes deletion, compaction, another invocation or release of a pending
-operation. Capacity enforcement and recovery across application versions
-remain open in [#349](https://github.com/korat-ai/mcp-hub/issues/349).
+operation. The [separate start ceiling](member-action-start-capacity.md)
+limits the number of starts when configured. Recovery across application
+versions remains open in [#349](https://github.com/korat-ai/mcp-hub/issues/349).
