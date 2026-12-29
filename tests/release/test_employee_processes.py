@@ -28,6 +28,18 @@ def trx(method, *, outcome="Passed", total=1, extra_result=False):
     </TestRun>"""
 
 
+def writer_exit_fixture(pair):
+    for name, expected in {
+        "invoked.off": b"progress-not-recorded",
+        "invoked.on": b"progress-not-recorded",
+        "returned.off": b"returned-pending",
+        "returned.on": b"returned-pending",
+        "confirmed.off": b"returned-confirmed",
+        "confirmed.on": b"returned-confirmed",
+    }.items():
+        (pair / f"writer-exit.{name}").write_bytes(expected)
+
+
 def discovery_fixture(rounds):
     result = {"rounds": rounds}
     for mode in ("off", "on"):
@@ -110,6 +122,33 @@ class EmployeeProcessTests(unittest.TestCase):
                             runner.verify_capacity(pair)
                     item.write_bytes(expected)
 
+    def test_writer_exit_requires_a_distinct_exact_receipt_for_each_stage_and_mode(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            receipts = {item: item.read_bytes() for item in pair.iterdir()}
+            runner.verify_writer_exit(pair)
+            for item, expected in receipts.items():
+                with self.subTest(receipt=item.name):
+                    state = item.name.removeprefix("writer-exit.").replace(".", r"\.")
+                    item.unlink()
+                    ready = pair / f"{item.name}.ready"
+                    ready.write_bytes(expected)
+                    with self.assertRaisesRegex(RuntimeError, f"^Missing writer exit confirmation for {state}$"):
+                        runner.verify_writer_exit(pair)
+                    ready.unlink()
+                    item.mkdir()
+                    with self.assertRaisesRegex(RuntimeError, f"^Missing writer exit confirmation for {state}$"):
+                        runner.verify_writer_exit(pair)
+                    item.rmdir()
+                    other_states = sorted(set(receipts.values()) - {expected})
+                    for invalid in (b"", expected + b"\n", b"error", b"\xff", *other_states):
+                        item.write_bytes(invalid)
+                        with self.assertRaisesRegex(RuntimeError, f"^Unexpected writer exit confirmation for {state}$"):
+                            runner.verify_writer_exit(pair)
+                    item.write_bytes(expected)
+            runner.verify_writer_exit(pair)
+
     def test_report_requires_exactly_one_passing_expected_method(self):
         method = runner.METHODS[0]
         with TemporaryDirectory() as directory:
@@ -181,13 +220,15 @@ class EmployeeProcessTests(unittest.TestCase):
                     patch.object(runner, "verify_report") as verify, patch.object(runner, "stop") as stop:
                 runner.run_tests(Path(directory), {"PATH": "/bin"}, ["--artifacts-path", "/artifacts"])
             self.assertEqual(start.call_count, 2)
-            for call, method in zip(start.call_args_list, runner.METHODS):
+            methods = ("EmployeeProcessRecorder", "EmployeeProcessOperator")
+            self.assertEqual(runner.METHODS, methods)
+            for call, method in zip(start.call_args_list, methods):
                 command, env = call.args
                 self.assertEqual(command[:4], ["dotnet", "test", runner.PROJECT, "--no-build"])
                 self.assertIn(f"FullyQualifiedName={runner.PILOT_WEB_CLASS}.{method}", command)
                 self.assertIn("/artifacts", command)
                 self.assertEqual(env, {"PATH": "/bin"})
-            self.assertEqual([call.args[1] for call in verify.call_args_list], list(runner.METHODS))
+            self.assertEqual([call.args[1] for call in verify.call_args_list], list(methods))
             stop.assert_called_once_with([])
 
     def test_optional_measurement_uses_single_exact_method(self):
@@ -322,9 +363,12 @@ class EmployeeProcessTests(unittest.TestCase):
                 expected = discovery_fixture(rounds)
                 receipt = pair / "discovery.json"
                 receipt.write_text(json.dumps(expected))
+                if not measure_discovery:
+                    writer_exit_fixture(pair)
                 build = Mock()
                 build.wait.return_value = 0
                 output = io.StringIO()
+                errors = io.StringIO()
                 with patch.object(runner, "validate_postgres"), patch.object(runner.os, "geteuid", return_value=pair.stat().st_uid or 1000), \
                         patch.object(runner, "start", return_value=build), \
                         patch.object(runner, "auth_postgres", return_value=nullcontext("database")), \
@@ -332,16 +376,49 @@ class EmployeeProcessTests(unittest.TestCase):
                         patch.object(runner, "run_tests") as run, \
                         patch.object(runner, "verify_budget") as budget, \
                         patch.object(runner, "verify_capacity") as capacity, \
+                        patch.object(runner, "verify_writer_exit", wraps=runner.verify_writer_exit) as writer_exit, \
                         patch.object(runner, "verify_reservation_order") as reserved, \
                         patch.object(runner, "verify_discovery", return_value=expected) as discovery, \
-                        redirect_stdout(output), redirect_stderr(io.StringIO()):
+                        redirect_stdout(output), redirect_stderr(errors):
                     runner.rehearse(Path("/bin"), measure_discovery=measure_discovery)
                 self.assertEqual(run.call_args.kwargs, {"measure_discovery": measure_discovery})
                 self.assertEqual(budget.call_count, int(not measure_discovery))
                 self.assertEqual(capacity.call_count, int(not measure_discovery))
+                if measure_discovery:
+                    writer_exit.assert_not_called()
+                    self.assertNotIn("Verified HTTP writer exit", errors.getvalue())
+                else:
+                    writer_exit.assert_called_once_with(pair)
+                    self.assertIn("Verified HTTP writer exit at three checkpoints with telemetry off and on\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
                 self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
+
+    def test_rehearsal_with_missing_writer_exit_receipt_emits_no_success(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            (pair / "writer-exit.confirmed.on").unlink()
+            build = Mock()
+            build.wait.return_value = 0
+            output = io.StringIO()
+            errors = io.StringIO()
+            with patch.object(runner, "validate_postgres"), patch.object(runner.os, "geteuid", return_value=1000), \
+                    patch.object(runner, "start", return_value=build), \
+                    patch.object(runner, "auth_postgres", return_value=nullcontext("database")), \
+                    patch.object(runner, "private_pair", return_value=pair), \
+                    patch.object(runner, "run_tests") as run, \
+                    patch.object(runner, "verify_budget"), patch.object(runner, "verify_capacity"), \
+                    patch.object(runner, "verify_reservation_order") as reserved, \
+                    patch.object(runner, "verify_discovery") as discovery, \
+                    redirect_stdout(output), redirect_stderr(errors):
+                with self.assertRaisesRegex(RuntimeError, r"^Missing writer exit confirmation for confirmed\.on$"):
+                    runner.rehearse(Path("/bin"))
+            run.assert_called_once()
+            reserved.assert_not_called()
+            discovery.assert_not_called()
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(errors.getvalue(), "")
 
     def test_failure_cleans_both_processes_without_waiting(self):
         failed = Mock()

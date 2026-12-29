@@ -64,6 +64,7 @@ public sealed partial class OrganizationPublicationWebTests
         await WithEmployeeListStatusAsync(CheckCapacityExitAsync, reviewSeconds: CapacityExitReviewSeconds,
             maintenance: true, budget: true, capacity: true);
         await MeasureDiscoveryAsync(3);
+        await CheckWriterExitAsync();
     }
 
     private static async Task CheckOrderingAsync(string name, EmployeeListCard card, MemberToolObservation before)

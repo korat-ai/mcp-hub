@@ -187,6 +187,22 @@ def verify_capacity(pair: Path) -> None:
         raise RuntimeError(f"Missing observation confirmation for {name}") from None
 
 
+def verify_writer_exit(pair: Path) -> None:
+    receipts = {
+        "invoked": b"progress-not-recorded",
+        "returned": b"returned-pending",
+        "confirmed": b"returned-confirmed",
+    }
+    try:
+        for stage, expected in receipts.items():
+            for mode in ("off", "on"):
+                name = f"{stage}.{mode}"
+                if (pair / f"writer-exit.{name}").read_bytes() != expected:
+                    raise RuntimeError(f"Unexpected writer exit confirmation for {name}")
+    except OSError:
+        raise RuntimeError(f"Missing writer exit confirmation for {name}") from None
+
+
 def verify_reservation_order(pair: Path) -> None:
     try:
         if (pair / "reservation-order").read_bytes() != b"both-confirmed":
@@ -222,6 +238,7 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
             if not measure_discovery:
                 verify_budget(pair)
                 verify_capacity(pair)
+                verify_writer_exit(pair)
             verify_reservation_order(pair)
             discovery = verify_discovery(pair, rounds=64 if measure_discovery else 3)
     print("Verified both organizations during overlapping reservations", file=sys.stderr)
@@ -229,6 +246,7 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
         print("Verified both employee maintenance processes", file=sys.stderr)
         print("Verified both organization budget orders and both shared table controls", file=sys.stderr)
         print("Verified both observation workers, four capacity orders and stopped worker recovery", file=sys.stderr)
+        print("Verified HTTP writer exit at three checkpoints with telemetry off and on", file=sys.stderr)
     print(json.dumps(discovery, sort_keys=True, separators=(",", ":")))
 
 

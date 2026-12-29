@@ -164,6 +164,8 @@ public sealed partial class OrganizationPublicationWebTests
         // This entry point is compiled only in the alternate test artifact.
         RequireProcessFixture();
         if (args is ["capacity-exit"]) return await RunCapacityExitChildAsync();
+        if (args is ["writer-exit", "invoked" or "returned" or "confirmed", "on" or "off"])
+            return await RunWriterExitChildAsync(args[1], args[2]);
         if (args.Length != 0) return 2;
         var plan = JsonSerializer.Deserialize<Plan>(await AwaitSignalAsync("exit.plan"))!;
         var interruption = new StopAfterUpdate();
