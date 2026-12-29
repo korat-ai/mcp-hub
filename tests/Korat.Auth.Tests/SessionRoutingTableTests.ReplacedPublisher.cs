@@ -219,6 +219,86 @@ public partial class SessionRoutingTableTests
         Assert.Empty(dead.Sessions);
     }
 
+    public enum Answer { Comes, Fails, IsNotAwaited }
+
+    /// <summary>
+    /// The slow one hears neither the newer one nor itself. It still has to learn from the grain that it
+    /// is late, and until then a message of a live session reaches its inbox, too.
+    /// </summary>
+    [Theory]
+    [InlineData(Answer.Comes)]
+    [InlineData(Answer.Fails)]
+    [InlineData(Answer.IsNotAwaited)]
+    public async Task WhileASlowPublisherStreamAsksWhetherItIsLate_TheNewerOneKeepsItsSessions(Answer answer)
+    {
+        var bus = new Bus();
+        await using var one = new Hub(bus);
+        await using var two = new Hub(bus);
+        await using var third = new Hub(bus);
+        var (dead, live) = (new Inbox(), new Inbox());
+        var given = bus.Grain.Connect();
+        await two.RegisterAsync(Publisher, live);
+        Assert.True(await third.SendAsync("still-live"));
+        await live.WaitForAsync(1);
+        bus.LosesAnnouncements = true;
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mayAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var leaves = new CancellationTokenSource();
+
+        var registration = one.RegisterAsync(Publisher, dead, given, () => { asked.SetResult(); return mayAnswer.Task; }, leaves.Token);
+        await asked.Task.WaitAsync(Deadline);
+        Assert.True(await third.SendAsync("still-live"));
+        await live.WaitForAsync(2);
+        await bus.SettleAsync();
+        if (answer is Answer.IsNotAwaited) await leaves.CancelAsync();
+        else if (answer is Answer.Fails) mayAnswer.SetException(new TimeoutException());
+        else mayAnswer.SetResult();
+
+        if (answer is Answer.Comes) await registration.WaitAsync(Deadline);
+        else if (answer is Answer.Fails) await Assert.ThrowsAsync<TimeoutException>(() => registration.WaitAsync(Deadline));
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration.WaitAsync(Deadline));
+        await WaitForCountAsync(() => -bus.Inboxes, -1); // the slow one is gone
+        await bus.SettleAsync();
+        Assert.True(await third.SendAsync("still-live"));
+        await live.WaitForAsync(3);
+        Assert.Empty(one.Ended);
+        Assert.Empty(two.Ended);
+        Assert.Empty(dead.Sessions);
+    }
+
+    /// <summary>
+    /// The first message of a session arrives after the stream has announced itself. Then the registration
+    /// fails, so that nobody serves the session. The next stream ends it, and the app hears it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatWaitsForARegistrationThatFails_IsNotForgotten(bool sameHub)
+    {
+        var bus = new Bus();
+        await using var one = new Hub(bus);
+        await using var two = new Hub(bus);
+        await using var third = new Hub(bus);
+        var (dead, live) = (new Inbox(), new Inbox());
+        var registration = one.RegisterAsync(Publisher, dead, beforeAnswer: async () =>
+        {
+            Assert.True(await third.SendAsync("waits"));
+            throw new TimeoutException();
+        });
+        await Assert.ThrowsAsync<TimeoutException>(() => registration.WaitAsync(Deadline));
+
+        var next = sameHub ? one : two;
+        await next.RegisterAsync(Publisher, live);
+        await next.WaitForEndedAsync(1);
+        await bus.SettleAsync();
+
+        Assert.Equal(["waits"], next.Ended);
+        Assert.Equal(1, bus.Inboxes);
+        Assert.True(await third.SendAsync("new"));
+        await live.WaitForAsync(1);
+        Assert.Empty(dead.Sessions);
+    }
+
     /// <summary>
     /// A stream is busy with a write. The first message of a session waits in its inbox, and so does the
     /// question of a slow earlier stream whether it serves another one. Then the publisher connects anew.
@@ -432,6 +512,21 @@ public partial class SessionRoutingTableTests
         Assert.False(PublisherAnnouncement.TryRead(new() { CloseSession = new() { SessionId = SessionId.New().Value } }, out _));
     }
 
+    /// <summary>The same for the question. That version ends whatever session the message names, for any reason.</summary>
+    [Fact]
+    public void TheQuestionWhetherASessionIsServed_DoesNotNameTheSession()
+    {
+        var session = SessionId.New();
+        var message = PublisherAnnouncement.Unserved(session);
+
+        Assert.Equal(GatewayToNodeMessage.PayloadOneofCase.CloseSession, message.PayloadCase);
+        Assert.NotEqual(session.Value, message.CloseSession.SessionId);
+        Assert.True(PublisherAnnouncement.TryReadUnserved(message, out var asked));
+        Assert.Equal(session, asked);
+        Assert.False(PublisherAnnouncement.TryRead(message, out _));
+        Assert.False(PublisherAnnouncement.TryReadUnserved(new() { CloseSession = new() { SessionId = session.Value } }, out _));
+    }
+
     /// <summary>How two announcements that are sent at the same moment reach the inboxes.</summary>
     public enum Meeting { AsItComes, OwnFirst, OwnLast, OthersLate }
 
@@ -450,10 +545,16 @@ public partial class SessionRoutingTableTests
         public IReadOnlyCollection<string> Ended => _ended;
 
         /// <param name="connectedAt">When the stream said hello. The default is now.</param>
-        public Task<Guid> RegisterAsync(NodeId node, IAsyncStreamWriter<GatewayToNodeMessage> stream, DateTimeOffset? connectedAt = null)
+        /// <param name="beforeAnswer">Runs after the hub has asked the grain and before the grain answers.</param>
+        public Task<Guid> RegisterAsync(NodeId node, IAsyncStreamWriter<GatewayToNodeMessage> stream, DateTimeOffset? connectedAt = null,
+            Func<Task>? beforeAnswer = null, CancellationToken cancellationToken = default)
         {
             var at = connectedAt ?? _grain.Connect(node);
-            return Table.RegisterStreamAsync(node, stream, default, null, new(at, () => Task.FromResult(_grain.WasReplaced(node, at)), sessions =>
+            return Table.RegisterStreamAsync(node, stream, cancellationToken, null, new(at, async () =>
+            {
+                if (beforeAnswer is not null) await beforeAnswer();
+                return _grain.WasReplaced(node, at);
+            }, sessions =>
             {
                 foreach (var session in sessions) _ended.Enqueue(session.Value);
                 return Task.CompletedTask;

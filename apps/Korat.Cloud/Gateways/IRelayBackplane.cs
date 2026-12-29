@@ -45,14 +45,16 @@ internal readonly record struct PublisherOrder(long ConnectedAt, Guid Epoch)
 }
 
 /// <summary>
-/// The announcement closes a session that never existed. During a rolling upgrade an earlier version
-/// of the hub hands it to its publisher, and both ignore it, while an unknown message stops the Rust
-/// publisher.
+/// The announcement closes a session that never existed, and so does the question. During a rolling
+/// upgrade an earlier version of the hub hands them to its publisher, and both ignore them, while an
+/// unknown message stops the Rust publisher.
 /// </summary>
 internal static class PublisherAnnouncement
 {
     private const string Reason = "publisher-connected";
     private const string UnservedReason = "publisher-session-unserved";
+    // An earlier version does not look at the reason. It must not take this for the end of the session.
+    private const string UnservedPrefix = "unserved-";
 
     internal static GatewayToNodeMessage Create(PublisherOrder stream) => new()
     {
@@ -61,13 +63,13 @@ internal static class PublisherAnnouncement
 
     internal static GatewayToNodeMessage Unserved(SessionId session) => new()
     {
-        CloseSession = new CloseSession { SessionId = session.Value, Reason = UnservedReason }
+        CloseSession = new CloseSession { SessionId = UnservedPrefix + session.Value, Reason = UnservedReason }
     };
 
     internal static bool TryReadUnserved(GatewayToNodeMessage message, out SessionId session)
     {
-        var unserved = message.CloseSession is { Reason: UnservedReason };
-        session = unserved ? new(message.CloseSession.SessionId) : default;
+        var unserved = message.CloseSession is { Reason: UnservedReason } close && close.SessionId.StartsWith(UnservedPrefix, StringComparison.Ordinal);
+        session = unserved ? new(message.CloseSession.SessionId[UnservedPrefix.Length..]) : default;
         return unserved;
     }
 

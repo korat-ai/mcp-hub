@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using Grpc.Core;
 using Korat.Cloud.Observability;
 using Korat.Domain;
@@ -241,8 +242,26 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         var stream = new StreamEntry(writer, order, member, connection?.EndSessions);
         var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var early = new ConcurrentQueue<SessionId>();
         var others = _backplane as IPublisherAnnouncements;
+        // Until this stream has its place or a newer one keeps it, messages belong to somebody else.
+        var early = new HashSet<SessionId>();
+        var started = false;
+        bool IsEarly(SessionId? id)
+        {
+            lock (early)
+            {
+                if (!started && id is { } session) early.Add(session);
+                return !started;
+            }
+        }
+        SessionId[] Start()
+        {
+            lock (early)
+            {
+                started = true;
+                return [.. early.Where(id => !_ended.ContainsKey(id))];
+            }
+        }
 
         // cloud-m6 fix: subscribe BEFORE inserting into the map so that if SubscribeNodeAsync
         // throws, _streamsByNode is not left with a dangling entry (the old code set the map
@@ -277,10 +296,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 // An earlier stream got a message of this session. It cannot tell whether this one did, too.
                 if (PublisherAnnouncement.TryReadUnserved(message, out var asked))
                 {
-                    if (!announced.Task.IsCompleted) early.Enqueue(asked);
-                    else if (stream.InboxDone.Task.IsCompleted || _ended.ContainsKey(asked)) return;
+                    if (stream.InboxDone.Task.IsCompleted || _ended.ContainsKey(asked) || IsEarly(asked)) return;
                     // The next one may have no inbox yet, so it has not been asked.
-                    else if (stream.Replaced) _ = LeaveAsync(nodeId, stream, [asked]);
+                    if (stream.Replaced) _ = LeaveAsync(nodeId, stream, [asked]);
                     else if (!stream.Sessions.ContainsKey(asked.Value)) _ = EndAsync(stream, [asked]);
                     return;
                 }
@@ -291,11 +309,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 if (message.MemberForward is not null || stream.InboxDone.Task.IsCompleted)
                     return; // for another inbox
                 var session = SessionOf(message) is { } id ? new SessionId(id) : (SessionId?)null;
-                if (!announced.Task.IsCompleted)
-                {
-                    if (session is { } before) early.Enqueue(before);
-                    return;
-                }
+                if (IsEarly(session)) return;
                 // The sender cannot see that a message found its stream gone. Without an end of the
                 // session, the app would wait for the answer.
                 if (await WriteLocalAsync(nodeId, message, ct, stream) is not true && session is { } unserved
@@ -306,6 +320,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
         var heard = false;
         var late = false;
+        ExceptionDispatchInfo? failure = null;
         try
         {
             if (member is not null && _backplane is IMemberBackplane members)
@@ -325,20 +340,21 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             // A publisher that does not serve is worse than an earlier stream that still does.
             if (!heard && others is not null)
                 _logger.LogWarning("Publisher announcement did not come back node={NodeId}", nodeId.Value);
-            announced.TrySetResult();
             // The publisher may have connected again meanwhile. Then that stream is the one in use.
             late = connection is not null && await connection.WasReplaced().WaitAsync(cancellationToken);
         }
-        catch
+        catch (Exception ex)
         {
-            await subscription.DisposeAsync();
-            throw;
+            // Its inbox may already hold messages that nobody else got. The next stream decides about them.
+            failure = ExceptionDispatchInfo.Capture(ex);
         }
         (StreamEntry Stream, IAsyncDisposable Sub) replaced;
         IReadOnlyCollection<SessionId> ended = [];
+        SessionId[] before;
         lock (_registrationGate)
         {
-            if ((_subscriptions.TryGetValue(nodeId, out replaced) && replaced.Stream.Order.IsNewerThan(order)) || late)
+            if ((_subscriptions.TryGetValue(nodeId, out replaced) && replaced.Stream.Order.IsNewerThan(order))
+                || late || failure is not null)
             {
                 stream.Replaced = true;
                 replaced = (stream, subscription);
@@ -349,11 +365,11 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 if (!stream.Replaced) _streamsByNode[nodeId] = stream;
                 _subscriptions[nodeId] = (stream, subscription);
             }
+            before = Start();
         }
         registered.SetResult();
         // They belong to an earlier stream, so they are over. That stream may not have got the message:
         // NATS keeps the order of one sender only, and there it may have come after the announcement.
-        SessionId[] before = [.. early.Distinct().Where(id => !_ended.ContainsKey(id))];
         _ = stream.Replaced ? LeaveAsync(nodeId, stream, before) : EndAsync(stream, before);
         if (replaced.Stream is not null)
         {
@@ -365,6 +381,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             _retiring[replaced.Stream] = replaced.Sub;
             _ = RetireAsync(replaced.Stream);
         }
+        failure?.Throw();
 
         return epoch;
     }
