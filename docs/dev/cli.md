@@ -458,7 +458,7 @@ entry starts, and closing it would end the service together with its MCP servers
 Windows 11 24H2 and Windows Server 2025), and all other commands ask for it again
 where Windows would have opened it. Earlier versions of Windows do not know that
 setting. There `service run` closes the window at its start, so it shows for about a
-tenth of a second.
+quarter of a second.
 
 Without a console the service writes to `~/.korat/logs/service.log`, and
 `korat service status` names the file. It holds at most 1 MB. A full one becomes
