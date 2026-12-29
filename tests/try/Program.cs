@@ -31,6 +31,13 @@ switch (args)
         Console.WriteLine($"  watch ends with {known.Count} visible");
         return 0;
     }
+    case ["close", var title]:
+        foreach (var w in Native.Consoles().Where(w => w.Title.EndsWith(title) && w.Visible))
+        {
+            Console.WriteLine($"  closing {w}");
+            Native.PostMessageW(w.Handle, 0x10, 0, 0);
+        }
+        return 0;
     case ["list"]:
         foreach (var w in Native.Consoles()) Console.WriteLine($"  {w}");
         return 0;
@@ -89,6 +96,7 @@ internal static class Native
             $"out {GetFileType(GetStdHandle(-11))} err {GetFileType(GetStdHandle(-12))}";
     }
 
+    [DllImport("user32.dll")] public static extern bool PostMessageW(nint w, uint m, nint a, nint b);
     private delegate bool Each(nint window, nint more);
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] private static extern bool EnumWindows(Each each, nint more);

@@ -27,6 +27,7 @@ function Picture($name) {
   $m = New-Object IO.MemoryStream; $i.Save($m, [Drawing.Imaging.ImageFormat]::Png)
   Write-Host "PICTURE $name $([Convert]::ToBase64String($m.ToArray()))"
 }
+function Say { if (Test-Path $log) { Get-Content $log | Write-Host; Remove-Item $log } else { Write-Host "  IT SAID NOTHING" } }
 function EndAll { Get-Process korat, try -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }
 function Task($command, $arguments) {
   $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -46,7 +47,6 @@ Get-CimInstance Win32_OperatingSystem | ForEach-Object { Write-Host "$($_.Captio
 Write-Host "session $((Get-Process -Id $PID).SessionId), explorer: $((Get-Process explorer -ErrorAction SilentlyContinue | Measure-Object).Count)"
 Get-ItemProperty 'HKCU:\Console\%%Startup' -ErrorAction SilentlyContinue | Select-Object Delegation* | Out-String | Write-Host
 & $watch list
-Picture 'before'
 
 Section 'korat of main, started by the Task Scheduler (service install)'
 Watching 8 { & $korat service install | Out-Host }
@@ -55,16 +55,12 @@ Picture 'task'
 Section 'the same, status'
 & $korat service status | Out-Host
 Section 'its window is closed'
-Add-Type 'using System; using System.Runtime.InteropServices; public class Post { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t); }'
-$runtime = Get-Process korat -ErrorAction SilentlyContinue
-Write-Host "runtime $($runtime.Id) main window $($runtime.MainWindowHandle) '$($runtime.MainWindowTitle)'"
-if ($runtime.MainWindowHandle -ne 0) {
-  [void][Post]::PostMessage($runtime.MainWindowHandle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-  Start-Sleep 6
-  Write-Host "runtime left: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
-  Watching 62 { }
-  Write-Host "runtimes after a minute: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
-}
+Write-Host "runtime $((Get-Process korat).Id), its own processes: $((Get-CimInstance Win32_Process -Filter "Name='korat.exe'").CommandLine)"
+& $watch close 'korat.exe'
+Start-Sleep 5
+Write-Host "runtimes left: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
+Watching 62 { }
+Write-Host "runtimes after a minute: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
 & $korat service uninstall | Out-Host
 EndAll
 
@@ -79,32 +75,33 @@ EndAll
 Section 'korat of main, by hand in a terminal'
 Watching 6 { Start-Process cmd.exe -ArgumentList "/d /k `"`"$korat`" service run`"" }
 & $watch list
-Picture 'terminal'
 EndAll
-Get-Process cmd -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | Stop-Process -Force
+Get-Process cmd -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
 
-$log = "$place\self.txt"
+$log = "$env:USERPROFILE\self.txt"
 foreach ($kind in 'plain', 'detached') {
   foreach ($what in 'keep', 'free') {
     Section "$kind $what, started by the Task Scheduler"
     Watching 6 { Task "$place\$kind\try.exe" "self $what `"$log`"" }
-    Get-Content $log | Write-Host; Remove-Item $log; EndAll
+    Say; EndAll
     Section "$kind $what, started by the shell"
     Watching 5 { Start-Process "$place\$kind\try.exe" -ArgumentList "self $what `"$log`"" }
-    Get-Content $log | Write-Host; Remove-Item $log; EndAll
+    Say; EndAll
   }
   Section "$kind keep, in a terminal"
   Watching 5 { Start-Process cmd.exe -ArgumentList "/d /k `"`"$place\$kind\try.exe`" self keep `"$log`"`"" }
-  Get-Content $log | Write-Host; Remove-Item $log; EndAll
-  Get-Process cmd -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | Stop-Process -Force
+  Say; EndAll
+  Get-Process cmd -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
   Section "$kind keep, output redirected, without a window"
   $i = New-Object Diagnostics.ProcessStartInfo "$place\$kind\try.exe", "self keep `"$log`""
   $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true; $i.CreateNoWindow = $true; $i.UseShellExecute = $false
   $p = [Diagnostics.Process]::Start($i); Start-Sleep 3; Write-Host "  read: $($p.StandardOutput.ReadLine())"
-  Get-Content $log | Write-Host; Remove-Item $log; EndAll
+  Say; EndAll
 }
 Section 'plain keep behind conhost --headless, started by the Task Scheduler'
 Watching 6 { Task "$env:SystemRoot\System32\conhost.exe" "--headless `"$place\plain\try.exe`" self keep `"$log`"" }
-if (Test-Path $log) { Get-Content $log | Write-Host }
+& $watch list
+Say
+Write-Host "  ended by the Task Scheduler:"; Stop-ScheduledTask TryWindow; Start-Sleep 2; Write-Host "  left: $((Get-Process try -ErrorAction SilentlyContinue | Measure-Object).Count)"
 EndAll
 Unregister-ScheduledTask TryWindow -Confirm:$false
