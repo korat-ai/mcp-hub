@@ -111,7 +111,7 @@ public sealed partial class OrganizationPublicationWebTests
                     var entry = Assert.IsType<ActionHttpEntry>(fixture);
                     Assert.Equal(handle, entry.Handle);
                     await check(entry).WaitAsync(ct);
-                    }
+                }
                 finally
                 {
                     finished.TrySetResult();
