@@ -269,6 +269,18 @@ publisher notices the silence.
 python3 tests/versions/check_network.py .
 ```
 
+### `korat up` beside the service
+
+[`check_service_and_up.py`](../../tests/versions/check_service_and_up.py) uses the same programs. A publisher
+runs as the service does, and `korat up` starts beside it on the same computer. `korat up` serves two apps for
+a minute, one through `korat connect` with encryption and one at `/mcp`, while the other publisher waits and
+runs no MCP server. Then `korat up` ends, and later another one stops without a word. Each time the same apps
+work again without a restart. The check prints how long that took for each app. It takes about three minutes.
+
+```bash
+python3 tests/versions/check_service_and_up.py .
+```
+
 ## Branch model
 
 Feature branches target **`main`**.

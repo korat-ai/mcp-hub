@@ -286,13 +286,13 @@ public partial class SessionAdmissionCharacterizationTests
 
         public Task RegisterNodeAsync(Node node) => throw new NotSupportedException();
         public Task<McpServer?> PublishMcpServerAsync(NodeId publisherNodeId, string displayName, string command, string args) => throw new NotSupportedException();
-        public Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false) => throw new NotSupportedException();
+        public Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false, ConnectionId connection = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<Node>> ListNodesAsync() => throw new NotSupportedException();
         public Task<Node?> SetNodeNoteAsync(NodeId nodeId, string? note) => throw new NotSupportedException();
         public Task<IReadOnlyList<McpServer>> ListMcpServersAsync() => throw new NotSupportedException();
         public Task<McpServer?> GetMcpServerAsync(McpServerId serverId) => throw new NotSupportedException();
         public Task<IReadOnlyList<RelaySession>> ListSessionsAsync(bool includeClosed = true) => throw new NotSupportedException();
-        public Task UnpublishMcpServerAsync(NodeId publisherNodeId, McpServerId serverId) => throw new NotSupportedException();
+        public Task UnpublishMcpServerAsync(NodeId publisherNodeId, McpServerId serverId, ConnectionId connection = default) => throw new NotSupportedException();
         public Task InvalidateCacheAsync() => throw new NotSupportedException();
         public Task<McpServer> CreateHttpMcpServerAsync(string displayName, string remoteUrl, string authMode, string? authHeaderName, string? secretHint) => throw new NotSupportedException();
         public Task<Grant> ApproveAccessRequestAsync(AccessRequestId accessRequestId, Korat.Domain.Auth.UserId userId) => throw new NotSupportedException();
@@ -303,7 +303,7 @@ public partial class SessionAdmissionCharacterizationTests
         public Task<IReadOnlyList<SessionId>> RevokeGrantAsync(GrantId grantId, Korat.Domain.Auth.UserId userId) => throw new NotSupportedException();
         public Task<IReadOnlyList<AccessRequest>> ListAccessRequestsAsync() => throw new NotSupportedException();
         public Task<IReadOnlyList<McpServer>> SyncMcpServersAsync(NodeId publisherNodeId, IReadOnlyList<McpServerSpec> servers) => throw new NotSupportedException();
-        public Task<McpServerSyncOutcome> SyncMcpServersWithOutcomeAsync(NodeId publisherNodeId, IReadOnlyList<McpServerSpec> servers) => throw new NotSupportedException();
+        public Task<McpServerSyncOutcome> SyncMcpServersWithOutcomeAsync(NodeId publisherNodeId, IReadOnlyList<McpServerSpec> servers, ConnectionId connection = default) => throw new NotSupportedException();
         public Task<DeleteMcpServerResult> DeleteMcpServerAsync(McpServerId serverId, Korat.Domain.Auth.UserId userId, bool writeTombstone = true) => throw new NotSupportedException();
         public Task<PruneAgentNodesResult> PruneAgentNodesAsync(Korat.Domain.Auth.UserId userId, DateTimeOffset olderThan) => throw new NotSupportedException();
         public Task<DeleteAgentResult> DeleteAgentAsync(AgentId id, Korat.Domain.Auth.UserId userId) => throw new NotSupportedException();

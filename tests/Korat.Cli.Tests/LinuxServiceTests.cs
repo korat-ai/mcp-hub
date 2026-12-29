@@ -70,6 +70,9 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         var fourth = await ServeAsync();
         await AssertGoneAsync(third);
 
+        await AssertUpNamesTheServiceAsync();
+        Assert.Equal(fourth.Service, await MainProcessAsync());
+
         await KoratAsync(0, "uninstalled", "service", "uninstall");
         await AssertGoneAsync(fourth);
         Assert.False(File.Exists(SystemdController.UnitPath));
@@ -209,6 +212,25 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         Assert.True(connection.IsOpen);
         Assert.Equal(unit, await File.ReadAllTextAsync(SystemdController.UnitPath));
         Assert.Equal("enabled", (await RunAsync("systemctl", "--user", "is-enabled", SystemdController.UnitName)).Output.Trim());
+    }
+
+    /// <summary><c>korat up</c> starts beside the service and says that it takes its place.</summary>
+    private async Task AssertUpNamesTheServiceAsync()
+    {
+        using var up = Process.Start(new ProcessStartInfo(Korat!, "up") { RedirectStandardError = true })!;
+        try
+        {
+            var said = "";
+            while (!said.Contains("The korat service is running", StringComparison.Ordinal))
+                said += await up.StandardError.ReadLineAsync().WaitAsync(Patience) ?? throw new InvalidOperationException($"It ended: {said}");
+            await _hub.NextConnectionAsync();
+            Assert.False(up.HasExited);
+        }
+        finally
+        {
+            up.Kill(entireProcessTree: true);
+            await up.WaitForExitAsync().WaitAsync(Patience);
+        }
     }
 
     private static void SkipWithoutPracticeUser() =>
