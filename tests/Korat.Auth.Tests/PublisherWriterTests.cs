@@ -106,6 +106,36 @@ public sealed class PublisherWriterTests
         await connection.EndedByTheHubAsync();
     }
 
+    [Fact]
+    public async Task ReceiverThatLosesItsAccessDuringAWrite_IsDisconnectedAtOnce()
+    {
+        using var access = new CancellationTokenSource();
+        await using var connection = await Connection.OpenAsync(TimeSpan.FromMinutes(1), access.Token);
+
+        var write = connection.Writer.WriteAsync(Message("large", 1024 * 1024), default);
+        Assert.False(write.IsCompleted);
+        await access.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => write.WaitAsync(Deadline));
+        await connection.EndedByTheHubAsync();
+    }
+
+    [Fact]
+    public async Task MessageAfterTheReceiverLostItsAccess_IsNotSentAndDoesNotCutTheCall()
+    {
+        using var access = new CancellationTokenSource();
+        await using var connection = await Connection.OpenAsync(accessLost: access.Token);
+        await access.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => connection.Writer.WriteAsync(Message("too late"), default).WaitAsync(Deadline));
+
+        // The gateway still tells the receiver why its call ends.
+        connection.EndWith(new Status(StatusCode.Unauthenticated, "its access is over"));
+        var error = await Assert.ThrowsAsync<RpcException>(connection.ReadAsync);
+        Assert.Equal(StatusCode.Unauthenticated, error.StatusCode);
+    }
+
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(20);
 
     private static GatewayToNodeMessage Message(string session, int size = 0) => new()
@@ -120,16 +150,18 @@ public sealed class PublisherWriterTests
         private readonly TaskCompletionSource _stalled = new();
         private readonly TaskCompletionSource _over = new();
         private TimeSpan? _stallLimit;
+        private CancellationToken _accessLost;
         private WebApplication _app = null!;
         private GrpcChannel _channel = null!;
         private AsyncDuplexStreamingCall<NodeToGatewayMessage, GatewayToNodeMessage> _call = null!;
 
         public PublisherWriter Writer { get; private set; } = null!;
         public Task Stalled => _stalled.Task;
+        public void EndWith(Status status) => _over.TrySetException(new RpcException(status));
 
-        public static async Task<Connection> OpenAsync(TimeSpan? stallLimit = null)
+        public static async Task<Connection> OpenAsync(TimeSpan? stallLimit = null, CancellationToken accessLost = default)
         {
-            var connection = new Connection { _stallLimit = stallLimit };
+            var connection = new Connection { _stallLimit = stallLimit, _accessLost = accessLost };
             var builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
             builder.WebHost.ConfigureKestrel(kestrel =>
@@ -148,7 +180,7 @@ public sealed class PublisherWriterTests
         public override async Task Connect(IAsyncStreamReader<NodeToGatewayMessage> requestStream,
             IServerStreamWriter<GatewayToNodeMessage> responseStream, ServerCallContext context)
         {
-            _opened.SetResult(new PublisherWriter(responseStream, () => _stalled.TrySetResult(), _stallLimit));
+            _opened.SetResult(new PublisherWriter(responseStream, () => _stalled.TrySetResult(), _stallLimit, _accessLost));
             await _over.Task;
         }
 

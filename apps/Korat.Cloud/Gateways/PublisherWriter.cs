@@ -12,17 +12,18 @@ namespace Korat.Cloud.Gateways;
 /// every other session of that publisher. After <paramref name="stallLimit"/> the write fails, the
 /// call ends and <paramref name="onStalled"/> tells its handler.
 ///
-/// gRPC ends the whole call when a write is cancelled. So only the limit cancels one. A sender can
-/// cancel its message until its turn comes: otherwise an app that leaves would take the peer's other
-/// sessions with it.
+/// gRPC ends the whole call when a write is cancelled. So a write is cancelled only to end the call:
+/// at the limit, or when the peer itself loses its access (<paramref name="accessLost"/>). A sender
+/// can cancel its message until its turn comes. Otherwise an app that leaves would take the peer's
+/// other sessions with it.
 /// </summary>
 internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> inner,
-    Action? onStalled = null, TimeSpan? stallLimit = null)
+    Action? onStalled = null, TimeSpan? stallLimit = null, CancellationToken accessLost = default)
     : IServerStreamWriter<GatewayToNodeMessage>
 {
     private static readonly TimeSpan DefaultStallLimit = TimeSpan.FromSeconds(20);
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly CancellationTokenSource _stalled = new();
+    private readonly CancellationTokenSource _ended = CancellationTokenSource.CreateLinkedTokenSource(accessLost);
     public WriteOptions? WriteOptions { get => inner.WriteOptions; set => inner.WriteOptions = value; }
 
     public Task WriteAsync(GatewayToNodeMessage message) => WriteAsync(message, default);
@@ -48,8 +49,9 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
 
     private async Task WriteOrFailAsync(GatewayToNodeMessage message)
     {
-        // Also cancels whoever waited behind the write that reached the limit.
-        var write = inner.WriteAsync(message, _stalled.Token);
+        // A message that did not start must not cut the call: its handler may still say why it ends.
+        _ended.Token.ThrowIfCancellationRequested();
+        var write = inner.WriteAsync(message, _ended.Token);
         try
         {
             await write.WaitAsync(stallLimit ?? DefaultStallLimit);
@@ -60,7 +62,7 @@ internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> 
             _ = write.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
             onStalled?.Invoke();
             // The caller still holds its locks here, so what follows must not run on this thread.
-            _ = _stalled.CancelAsync();
+            _ = _ended.CancelAsync();
             throw;
         }
     }

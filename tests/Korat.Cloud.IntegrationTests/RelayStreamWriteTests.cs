@@ -1,15 +1,9 @@
 using System.Diagnostics;
 using Google.Protobuf;
 using Grpc.Core;
-using Grpc.Net.Client;
-using Korat.Cloud.Gateways;
 using Korat.Domain;
 using Korat.GrainInterfaces;
 using Korat.Relay.V1;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Hosting.Server;
-using Microsoft.AspNetCore.Hosting.Server.Features;
-using Microsoft.Extensions.DependencyInjection;
 using Client = Korat.Relay.V1.NodeGatewayService.NodeGatewayServiceClient;
 using Stream = Grpc.Core.AsyncDuplexStreamingCall<Korat.Relay.V1.NodeToGatewayMessage, Korat.Relay.V1.GatewayToNodeMessage>;
 
@@ -67,18 +61,12 @@ public sealed class RelayStreamWriteTests(KoratIntegrationFixture fixture) : ICl
     [Fact]
     public async Task PublisherThatStopsReading_IsDisconnectedAtTheLimitAlsoWhenTheAppHasLeft()
     {
-        // On a socket, where the hub can send only as much ahead as in production.
-        using var hub = fixture.Factory.WithWebHostBuilder(web => web
-            .UseSetting("urls", "http://127.0.0.1:0").UseSetting("Korat:Cloud:GrpcPort", "0"));
-        hub.UseKestrel();
-        hub.StartServer();
-        var addresses = hub.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses;
-        using var channel = GrpcChannel.ForAddress(addresses.Last());
-        var (publisher, agent, session, publisherNode) = await OpenSessionAsync(new Client(channel));
+        using var hub = new SocketHub(fixture.Factory);
+        var (publisher, agent, session, publisherNode) = await OpenSessionAsync(hub.Client);
         using var _1 = publisher;
 
         await agent.RequestStream.WriteAsync(LargeFrame(session, 1));
-        await WaitUntilOthersWaitAsync(hub.Services.GetRequiredService<SessionRoutingTable>(), publisherNode);
+        await hub.WaitUntilOthersWaitAsync(publisherNode);
         agent.Dispose();
 
         // The publisher goes on with its heartbeats, as the CLI does, and reads nothing. The replies
@@ -93,24 +81,7 @@ public sealed class RelayStreamWriteTests(KoratIntegrationFixture fixture) : ICl
         }
         Assert.InRange(sinceTheAppLeft.Elapsed, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30));
 
-        // The client cancels nothing here, so this error comes from the hub.
-        await Assert.ThrowsAsync<RpcException>(async () =>
-        {
-            while (await publisher.ResponseStream.MoveNext().WaitAsync(TimeSpan.FromSeconds(20))) { }
-        });
-    }
-
-    /// <summary>A message is on its way to the node once the next one has to wait behind it.</summary>
-    private static async Task WaitUntilOthersWaitAsync(SessionRoutingTable routes, NodeId node)
-    {
-        for (var i = 0; i < 100; i++)
-        {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-            try { Assert.True(await routes.SendToNodeAsync(node, new() { HeartbeatAck = new() }, limit.Token)); }
-            catch (OperationCanceledException) { return; }
-            await Task.Delay(50);
-        }
-        Assert.Fail("The large frame did not reach the publisher's connection.");
+        await SocketHub.EndedByTheHubAsync(publisher);
     }
 
     private static NodeToGatewayMessage LargeFrame(string session, int number) => new()
