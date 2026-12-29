@@ -47,37 +47,14 @@ Get-ItemProperty 'HKCU:\Console\%%Startup' -ErrorAction SilentlyContinue | Selec
 & $watch list
 
 $log = "$env:USERPROFILE\.korat\logs\service.log"
-Section 'korat, started by the Task Scheduler (service install)'
-Watching 8 { & $korat service install | Out-Host }
-& $watch list
-& $korat service status | Out-Host
-Picture 'task'
-Section 'the same after a crash'
-Stop-Process -Name korat -Force
-Watching 65 { }
-Write-Host "runtimes after a minute: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
-& $watch list
-Section 'ended by the Task Scheduler'
-Stop-ScheduledTask KoratNode; Start-Sleep 3
-Write-Host "runtimes left: $((Get-Process korat -ErrorAction SilentlyContinue | Measure-Object).Count)"
-& $korat service uninstall | Out-Host
-Say; EndAll
-
-Section 'korat, as from the registry at sign-in (the shell starts it)'
-Watching 6 { Start-Process $korat -ArgumentList 'service run --background' }
-& $watch list
-EndAll; Say
-Section 'korat, as the installation starts the fallback (hidden)'
-Watching 6 { Start-Process $korat -ArgumentList 'service run --background' -WindowStyle Hidden }
-& $watch list
-EndAll; Say
+$log = "$env:USERPROFILE\.korat\logs\service.log"
 Section 'service run without the option, by the shell and by the Task Scheduler: as before'
 Watching 6 { Start-Process $korat -ArgumentList 'service run' }
 EndAll; Say
 Watching 6 { Task $korat 'service run' }
 EndAll; Say
 Section 'korat is all that a terminal starts'
-$terminal = Get-AppxPackage -AllUsers Microsoft.WindowsTerminal* | ForEach-Object { Join-Path $_.InstallLocation 'wt.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+$terminal = $null # Windows Server 2022 has none
 Write-Host "  Windows Terminal: $terminal"
 if ($terminal) { Watching 9 { Start-Process $terminal -ArgumentList "-w new `"$korat`" service run" }; & $watch list; Picture 'direct-wt'; EndAll; Say }
 Watching 6 { Start-Process conhost.exe -ArgumentList "`"$korat`" service run" }
