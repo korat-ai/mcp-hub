@@ -151,8 +151,7 @@ public sealed class SpaceMcpDispatcher(
         }
 
         // Servers may take a while to answer, and the hub waits for its open answers when it stops.
-        using var open = CancellationTokenSource.CreateLinkedTokenSource(ct, hub.ApplicationStopping);
-        ct = open.Token;
+        using var untilStop = CancellationTokenSource.CreateLinkedTokenSource(ct, hub.ApplicationStopping);
 
         // Never route initialization using a caller-provided session handle.
         var sessionId = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -160,37 +159,32 @@ public sealed class SpaceMcpDispatcher(
         Task<string>? opening = null;
         try
         {
+            untilStop.Token.ThrowIfCancellationRequested();
             var context = new SpaceMcpSessionContext(principal.ConsumerIdentity, principal.SpaceId, principal.Owner);
-            string bareResult;
-            if (principal.Member is { } member)
-            {
-                opening = grain.InitializeMemberAsync(context, member, bodyText, ct);
-                // Interrupt our wait even if a registration ignores cooperative cancellation.
-                bareResult = await opening.WaitAsync(ct);
-            }
-            else
-            {
-                bareResult = await grain.InitializeAsync(context, bodyText).WaitAsync(ct);
-            }
-            var response = JsonRpcMessage.Result(msg.Id, bareResult);
+            opening = principal.Member is { } member
+                ? grain.InitializeMemberAsync(context, member, bodyText, untilStop.Token)
+                : grain.InitializeAsync(context, bodyText);
+            // Interrupt our wait even if a registration ignores cooperative cancellation.
+            var response = JsonRpcMessage.Result(msg.Id, await opening.WaitAsync(untilStop.Token));
             if (!await MayWriteResponseAsync(grain, principal, sessionId, ct))
             {
                 await CleanUpNewMemberSessionAsync(grain, principal);
                 ctx.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
+            untilStop.Token.ThrowIfCancellationRequested(); // from here on the answer is on its way
             ctx.Response.Headers[McpSessionIdHeader] = sessionId;
             ctx.Response.StatusCode = StatusCodes.Status200OK;
             ctx.Response.ContentType = "application/json";
             await ctx.Response.WriteAsync(response, ct);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (untilStop.IsCancellationRequested)
         {
-            if (principal.Member is { } pin)
+            if (opening is not null && principal.Member is { } pin)
             {
                 // The RPC can still be waiting for a consumer registration or subscription.
                 // Terminate only this handle + pin now, then observe any late completion.
-                if (opening is not null) _ = ObserveCancelledOpeningAsync(opening, grain, pin);
+                if (!opening.IsCompleted) _ = ObserveCancelledOpeningAsync(opening, grain, pin);
                 await CleanUpNewMemberSessionAsync(grain, principal);
             }
             if (!ctx.Response.HasStarted)
@@ -208,7 +202,8 @@ public sealed class SpaceMcpDispatcher(
             if (!ctx.Response.HasStarted)
             {
                 ctx.Response.Headers.Remove(McpSessionIdHeader);
-                ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                ctx.Response.StatusCode = hub.ApplicationStopping.IsCancellationRequested
+                    ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status500InternalServerError;
             }
         }
     }
@@ -283,6 +278,15 @@ public sealed class SpaceMcpDispatcher(
         var trackCall = telemetry.Enabled && isToolCall;
         var started = trackCall ? Stopwatch.GetTimestamp() : 0;
 
+        // As long as nothing of the answer is sent, the app hears that the hub is gone.
+        bool EndedByStop()
+        {
+            if (!hub.ApplicationStopping.IsCancellationRequested) return false;
+            ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.InternalError, started);
+            return true;
+        }
+
         // Every non-initialize POST requires an existing session — SF-5: the session id alone is
         // never trusted, so every one of these calls re-derives consumerIdentity from THIS
         // request's own bearer (already done in AuthenticateAndGateAsync above) and re-checks the
@@ -330,6 +334,7 @@ public sealed class SpaceMcpDispatcher(
             ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
+        if (EndedByStop()) return; // the call does not begin any more
 
         string? result;
         SpaceMcpToolCallResult? observedCall = null;
@@ -347,14 +352,9 @@ public sealed class SpaceMcpDispatcher(
                 result = await existingGrain.DispatchAsync(bodyText).WaitAsync(hub.ApplicationStopping);
             }
         }
-        catch (OperationCanceledException) when (hub.ApplicationStopping.IsCancellationRequested)
-        {
-            ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-            if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.InternalError, started);
-            return;
-        }
         catch (Exception ex)
         {
+            if (EndedByStop()) return;
             if (trackCall)
                 telemetry.Record(principal, SpaceMcpToolCallReason.InternalError, started);
 
@@ -375,6 +375,7 @@ public sealed class SpaceMcpDispatcher(
             if (trackCall) telemetry.Record(principal, SpaceMcpToolCallReason.GrantUnavailable, started);
             return;
         }
+        if (EndedByStop()) return; // from here on the answer is on its way
 
         if (result is null)
         {
@@ -432,11 +433,17 @@ public sealed class SpaceMcpDispatcher(
             return;
         }
 
-        // Neither side ever ends this stream by itself, and the hub waits for it when it stops.
-        using var open = CancellationTokenSource.CreateLinkedTokenSource(ct, hub.ApplicationStopping);
-        ct = open.Token;
+        if (hub.ApplicationStopping.IsCancellationRequested)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
         SseWriter.SetSseHeaders(ctx.Response);
         await ctx.Response.StartAsync(ct);
+
+        // Neither side ever ends this stream by itself, and the hub waits for it when it stops.
+        using var untilStop = CancellationTokenSource.CreateLinkedTokenSource(ct, hub.ApplicationStopping);
+        ct = untilStop.Token;
 
         // Task 8 (SF-6): the grain's own NextListChangedAsync now BLOCKS (bounded by its internal
         // heartbeat, well under Orleans' 30s response timeout) until either a real bump lands or
