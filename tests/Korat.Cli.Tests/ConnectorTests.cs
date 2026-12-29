@@ -255,7 +255,8 @@ public sealed class ConnectorTests
     [Fact]
     public async Task An_app_that_is_slow_to_read_holds_up_neither_the_next_session_nor_the_clock()
     {
-        await using var run = new Run(patience: TimeSpan.FromSeconds(3), appReadsAtOnce: false);
+        // The new server answers 1.5 seconds after the time of the first two and as long before that of the third.
+        await using var run = new Run(patience: TimeSpan.FromSeconds(4), appReadsAtOnce: false);
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         first.End("offline");
@@ -265,9 +266,9 @@ public sealed class ConnectorTests
         run.HoldLog(read.Task); // as on Linux while a line for the app is being written
         await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
         await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
-        await Task.Delay(TimeSpan.FromMilliseconds(2300));
+        await Task.Delay(TimeSpan.FromSeconds(3));
         await run.SayAsync("""{"jsonrpc":"2.0","id":3,"method":"ping"}""");
-        await Task.Delay(TimeSpan.FromMilliseconds(1000));
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
         const string note = """{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"ready"}}""";
         second.Say(note);
         second.Say(InitializeAnswer);
