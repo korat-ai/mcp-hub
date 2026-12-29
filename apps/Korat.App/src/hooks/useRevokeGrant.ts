@@ -2,7 +2,7 @@ import { immediateWrite, WriteOfflineError } from '@/lib/immediateWrite';
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { accessMessages } from '@/i18n/access';
 import { getLocale } from '@/i18n';
-import { api, ApiError, getIdValue } from '@/lib/api';
+import { api, ApiError, apiProblem, getIdValue } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import { toastReceipt } from '@/lib/toast';
 import type { MeDto, SpaceDto } from '@/types/api';
@@ -106,6 +106,17 @@ interface RevokeArgs {
   serverName: string;
 }
 
+/**
+ * The permission is revoked, but the server could not confirm that all of its sessions are closed.
+ * Revoking again finishes it. Returns the server's explanation, empty when it gave none, and
+ * undefined for every other error.
+ */
+export function unfinishedRevoke(error: unknown): string | undefined {
+  const problem = apiProblem(error, 503);
+  if (problem?.code !== 'teardown_incomplete') return undefined;
+  return typeof problem.detail === 'string' ? problem.detail : '';
+}
+
 export function useRevokeGrant() {
   const qc = useQueryClient();
   return useMutation({
@@ -123,12 +134,18 @@ export function useRevokeGrant() {
         vars.deliverReceipt();
         return;
       }
+      const unfinished = unfinishedRevoke(error) !== undefined;
+      if (unfinished) {
+        qc.invalidateQueries({ queryKey: queryKeys.grants.all });
+        qc.invalidateQueries({ queryKey: queryKeys.space.all });
+      }
       vars.deliverReceipt(() => {
-        const subject =
-          vars.agentName && vars.serverName
-            ? `${vars.agentName} → ${vars.serverName}`
-            : accessMessages[getLocale()].unknown;
-        toastReceipt('bad', accessMessages[getLocale()][error instanceof WriteOfflineError ? 'offline' : 'grantFailed'], subject);
+        const subject = vars.agentName && vars.serverName
+          ? `${vars.agentName} → ${vars.serverName}`
+          : accessMessages[getLocale()].unknown;
+        toastReceipt('bad', accessMessages[getLocale()][
+          error instanceof WriteOfflineError ? 'offline' : unfinished ? 'grantUnfinished' : 'grantFailed'
+        ], subject);
       });
     },
   });

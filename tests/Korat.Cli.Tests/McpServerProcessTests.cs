@@ -133,11 +133,8 @@ public class McpServerProcessTests
     }
 
     [Fact]
-    public void Spawning_a_bogus_command_throws_rather_than_hanging()
-    {
-        Assert.ThrowsAny<Exception>(() =>
-            new McpServerProcess("this-command-does-not-exist-korat-test", string.Empty));
-    }
+    public void Spawning_a_bogus_command_fails_rather_than_hanging() =>
+        Assert.ThrowsAny<Exception>(() => new McpServerProcess("this-command-does-not-exist-korat-test", string.Empty));
 
     [Fact]
     public void Empty_launch_command_throws_ArgumentException()

@@ -9,6 +9,7 @@ namespace Korat.Cli.Tests;
 /// Verifies that reinstall = uninstall (ignore-absent) then install,
 /// using a stub <see cref="IServiceController"/> so no OS interaction occurs.
 /// </summary>
+[Collection("Console state")]
 public class ServiceReinstallTests
 {
     // ──────────────────────────────────────────────────────────────────────────
@@ -20,6 +21,9 @@ public class ServiceReinstallTests
         public List<string> Calls { get; } = [];
         public bool ThrowOnUninstall { get; init; }
         public bool ThrowOnInstall { get; init; }
+        public bool RunsThisCommand { get; init; }
+
+        public bool StoppingEndsThisCommand() => RunsThisCommand;
 
         public Task InstallAsync(CancellationToken ct = default)
         {
@@ -74,6 +78,55 @@ public class ServiceReinstallTests
         Assert.Equal(1, Environment.ExitCode);
         // Clean up so other tests are not affected.
         Environment.ExitCode = 0;
+    }
+
+    [Theory]
+    [InlineData("reinstall")]
+    [InlineData("uninstall")]
+    public async Task A_command_that_the_service_itself_runs_changes_nothing(string command)
+    {
+        // Stopping the service would end the command halfway, with the autostart already removed.
+        var ctrl = new StubController { RunsThisCommand = true };
+
+        var (exitCode, errors) = await RunAsync(command, ctrl);
+
+        Assert.Empty(ctrl.Calls);
+        Assert.Equal(1, exitCode);
+        Assert.Contains("Nothing was changed. Run the command in a terminal of its own.", errors);
+    }
+
+    [Theory]
+    [InlineData("reinstall", "uninstall", "install")]
+    [InlineData("uninstall", "uninstall")]
+    public async Task A_command_from_outside_the_service_does_its_work(string command, params string[] calls)
+    {
+        var ctrl = new StubController();
+
+        var (exitCode, errors) = await RunAsync(command, ctrl);
+
+        Assert.Equal(calls, ctrl.Calls);
+        Assert.Equal(0, exitCode);
+        Assert.Empty(errors);
+    }
+
+    private static async Task<(int ExitCode, string Errors)> RunAsync(string command, IServiceController ctrl)
+    {
+        var (exitCode, stderr) = (Environment.ExitCode, Console.Error);
+        using var errors = new StringWriter();
+        Environment.ExitCode = 0;
+        Console.SetError(errors);
+        try
+        {
+            await (command == "reinstall"
+                ? ServiceCommand.ReinstallWithControllerAsync(ctrl)
+                : ServiceCommand.UninstallWithControllerAsync(ctrl));
+            return (Environment.ExitCode, errors.ToString());
+        }
+        finally
+        {
+            Console.SetError(stderr);
+            Environment.ExitCode = exitCode;
+        }
     }
 
     // ──────────────────────────────────────────────────────────────────────────

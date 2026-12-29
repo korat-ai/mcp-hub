@@ -155,6 +155,9 @@ PRODUCT_CASES = {
         "EmployeeActionFieldsCompareBothSidesWithoutChangingSearchOrAudit",
         "EmployeeActionFieldsRequireUnambiguousHeadersAndTwoEligibleVersions",
         "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions",
+        *(("ServiceDeliveryChecksDirectoryDeadlineAcrossTheFinalBindingRead", f"expired: {expired}")
+          for expired in (False, True)),
+        "ActionHttpRpcStoppingTheAggregatorCancelsTheSourceWhileTheCallerRemainsLive",
         "ActionHttpRpcPreservesOneSelectedCallAndValidatesBothWireForms",
         "ActionHttpRpcHiddenAndUnknownAreIdenticalAndNotificationHasNoWrite",
         *((method, f"telemetry: {telemetry}")
@@ -183,10 +186,13 @@ PRODUCT_CASES = {
            f'telemetry: {telemetry}, outcome: "{outcome}"')
           for telemetry in (False, True)
           for outcome in ("return", "lost-commit", "cancel", "expire", "withdraw")),
+        *(("RegisteredActionHttpStopsBeforeSendingTheAnswer",
+           f'telemetry: {telemetry}, stage: "{stage}"')
+          for telemetry in (False, True) for stage in ("binding", "admission")),
         *(("RegisteredActionHttpOrdersTheEditWithWriterInvocation",
            f'telemetry: {telemetry}, outcome: "{outcome}"')
           for telemetry in (False, True)
-          for outcome in ("return", "withdraw", "partial", "cancel")),
+          for outcome in ("return", "withdraw", "partial", "cancel", "stop", "stop-partial")),
         *(("RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody",
            f"telemetry: {telemetry}, afterUpdate: {after}, transient: {transient}")
           for telemetry in (False, True) for after in (False, True) for transient in (False, True)),
@@ -689,7 +695,13 @@ PRODUCT_CASES = {
         "Get_CarriesThePresenceContract_TheConsoleComputesFrom",
         "Get_Unauthenticated_Returns401",
     ),
+    f"{PERSISTENCE_PROJECT}.GrantRepositoryTests": (
+        "ApproveAccessRequest_ReplacesAGrantOfAnotherDefinition_InPostgres",
+    ),
     f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
+        "MemberCombinedLatestMigrationTargetMatchesSnapshot",
+        "MemberCombinedUpgradePreservesActionHistoryAndSupportsBothFlags",
+        "MemberCombinedUpgradePreservesExistingOwnerFlagsWhenAddingEarlierEmployeeMigrations",
         "MemberActionHttpOutputUpgradePreservesOrdinaryWritesAndLocalHistory",
         "MemberActionHttpOutputBindsOneWriteAndRollsBackMismatchesAndCoverage",
         "MemberActionHttpOutputRequiresReceiverInvocationAndNeverConfirmsSkipOrUncertainty",

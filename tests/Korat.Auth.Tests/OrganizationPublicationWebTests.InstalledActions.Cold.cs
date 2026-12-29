@@ -11,6 +11,7 @@ using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.Persistence;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Orleans.Runtime;
 
@@ -239,7 +240,7 @@ public sealed partial class OrganizationPublicationWebTests
                         opening.Pin.ActivationId, opening.Pin.GrantId, token);
                     if (source?.BeforeStampReturn is { } hold) await hold(token);
                     return stamp;
-                }, cold: true, logger: aggregatorLog);
+                }, cold: true, logger: aggregatorLog, hub: seed.WriterServices.GetRequiredService<IHostApplicationLifetime>());
             source = new(seed, receiver, grain, backend, probe, session, stream, transport, http, table);
             if (listing is not null) source.Listing = listing;
             if (queuedReads && replyTarget != "missing")

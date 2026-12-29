@@ -12,7 +12,12 @@
  * instructions for a local-node-published stdio server). See McpServerCreateForm.tsx for the form.
  */
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
-import { useContext, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { getIdValue } from '@/lib/api';
+import { queryKeys } from '@/lib/queryKeys';
+import type { MeDto, SpaceDto } from '@/types/api';
+import { useCreateHttpMcpServer } from '@/hooks/useCreateHttpMcpServer';
 import { ServerCreateWorkspace } from '@/hooks/serverCreateWorkspace';
 import { useMessages } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
@@ -37,14 +42,14 @@ export const Route = createFileRoute('/servers/new')({
 export { AddHttpMcpServerModal };
 
 function AddHttpMcpServerModal() {
-  const { scope } = useContext(ServerCreateWorkspace);
-  return <ServerCreateDraft key={scope ?? 'unconfirmed'} />;
+  const { scope, formResetCount } = useContext(ServerCreateWorkspace);
+  return <ServerCreateDraft key={JSON.stringify([scope, formResetCount])} />;
 }
 
 function ServerCreateDraft() {
   const {
     available, fetching, pending, profileFailed, retrying, awaitingRecovery, retry,
-    scope, formResetCount, displayName, setDisplayName,
+    scope, displayName, setDisplayName,
   } = useContext(ServerCreateWorkspace);
   const verified = !!scope;
   const t = useMessages(serversMessages);
@@ -60,6 +65,22 @@ function ServerCreateDraft() {
   if (retryingProfileError && !retrying) setRetryingProfileError(false);
   const showProfileError = profileFailed || (retryingProfileError && retrying);
   const navigate = useNavigate();
+  // This viewer-scoped observer survives temporary unavailability of the form.
+  // A completed write cannot trigger navigation before the same viewer and Space recover.
+  const client = useQueryClient();
+  const create = useCreateHttpMcpServer(() => {
+    const me = client.getQueryState<MeDto>(queryKeys.auth.me());
+    const space = client.getQueryState<SpaceDto>(queryKeys.space.all);
+    if (!scope || me?.status !== 'success' || space?.status !== 'success' || !me.data || !space.data) return false;
+    if (space.data.viewerId !== undefined && space.data.viewerId !== me.data.userId) return false;
+    return scope === JSON.stringify([me.data.userId, getIdValue(space.data.id)]);
+  });
+  const [created, setCreated] = useState<{ serverId: string; authorizeUrl?: string }>();
+  useEffect(() => {
+    if (!created || !available || suspended || showProfileError) return;
+    if (created.authorizeUrl) window.location.href = created.authorizeUrl;
+    else void navigate({ to: '/servers/$serverId', params: { serverId: created.serverId } });
+  }, [created, available, suspended, showProfileError, navigate]);
 
   function handleClose(open: boolean) {
     if (!open) void navigate({ to: '/servers' });
@@ -94,12 +115,12 @@ function ServerCreateDraft() {
                 >{access.retry}</Button>
               </div>
             : suspended && <p role="status">{text.loading}</p>}
-          {!showProfileError && verified && <McpServerCreateForm
-            key={formResetCount}
+          {!showProfileError && verified && !created && <McpServerCreateForm
             displayName={displayName}
             onDisplayNameChange={setDisplayName}
             suspended={suspended}
-            onCreated={(serverId) => void navigate({ to: '/servers/$serverId', params: { serverId } })}
+            create={create}
+            onCreated={(serverId, authorizeUrl) => setCreated({ serverId, authorizeUrl })}
           />}
         </div>
       </DialogContent>

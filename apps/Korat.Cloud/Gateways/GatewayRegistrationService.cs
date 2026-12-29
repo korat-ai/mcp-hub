@@ -8,10 +8,15 @@ namespace Korat.Cloud.Gateways;
 /// This satisfies G2: the gateway id is stable per silo so that sessions opened
 /// during a connection resolve to a real, registered gateway rather than a
 /// brand-new random GUID that has never been registered anywhere.
+///
+/// When the hub stops, it ends the sessions that are left. It runs after the web server, whose calls
+/// end the sessions of their nodes, and before Orleans, which has to be there to record the end.
 /// </summary>
 public sealed class GatewayRegistrationService(
     IClusterClient clusterClient,
     IConfiguration configuration,
+    SessionRoutingTable routes,
+    SessionTerminator terminator,
     ILogger<GatewayRegistrationService> logger) : BackgroundService
 {
     private GatewayId StableGatewayId =>
@@ -48,5 +53,14 @@ public sealed class GatewayRegistrationService(
                     gatewayId.Value, ex.GetType().Name);
             }
         }
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        // A grain that goes down together with Orleans cannot record the end of its sessions any more.
+        Task ending = terminator.TerminateSessionsAsync(
+            routes.FindSessionsOfLocalConsumers(), SessionCloseReason.ServiceRestart);
+        await ending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await base.StopAsync(cancellationToken);
     }
 }

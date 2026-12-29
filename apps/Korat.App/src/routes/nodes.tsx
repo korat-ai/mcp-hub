@@ -54,12 +54,18 @@ function AddRuntimeLink({ label }: { label: string }) {
   );
 }
 
+/** The list hides itself while its data is not current. The child route stays mounted beside it,
+ * so a failed poll cannot discard an open dialog. */
 function NodesPage() {
+  const atDetail = useAtChildRoute('/nodes/$name');
+  return <>{!atDetail && <NodesList />}<Outlet /></>;
+}
+
+function NodesList() {
   const locale = useLocale();
   const t = runtimesMessages[locale];
   const common = serversMessages[locale];
   const numbers = new Intl.NumberFormat(locale);
-  const atDetail = useAtChildRoute('/nodes/$name');
 
   const space = useSpace();
   const sessions = useSessions();
@@ -75,8 +81,6 @@ function NodesPage() {
      
     [space.data?.serverTime],
   );
-
-  if (atDetail) return <Outlet />;
 
   const title = <h1 className="sr-only">{t.runtimes}</h1>;
 
@@ -105,8 +109,6 @@ function NodesPage() {
           title={t.empty}
           hint={t.emptyHint}
         />
-        {/* Outlet renders the how_to_add child route as a modal overlay when navigated to */}
-        <Outlet />
       </>
     );
   }
@@ -242,9 +244,6 @@ function NodesPage() {
           </TableBody>
         </Table>
       )}
-
-      {/* Outlet renders the how_to_add child route as a modal overlay when navigated to */}
-      <Outlet />
     </div>
   );
 }

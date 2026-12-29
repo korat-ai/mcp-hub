@@ -232,6 +232,8 @@ internal sealed class StatusDocument
     public string RuntimeId { get; set; } = string.Empty;
     // Released alias retained for script compatibility.
     public string NodeId { get; set; } = string.Empty;
+    /// <summary>Fingerprint of the key that signs this computer's encrypted sessions. Null before it has published.</summary>
+    public string? PublisherKey { get; set; }
     public string CloudUrl { get; set; } = string.Empty;
     public string? SpaceName { get; set; }
     public int RuntimesOnline { get; set; }

@@ -4,11 +4,11 @@
 #
 # Or with flags (wrap in a script-block so iex can forward arguments):
 #   irm https://get.korat.ai/install.ps1 | iex          # stable (default)
-#   & ([scriptblock]::Create((irm https://get.korat.ai/install.ps1))) --dev  # latest pre-release
+#   & ([scriptblock]::Create((irm https://get.korat.ai/install.ps1))) -Dev  # latest pre-release
 #
 # Environment overrides (all optional):
 #   $env:KORAT_VERSION      Tag to install, e.g. v0.1.0.  Default: latest (of the channel)
-#   $env:KORAT_CHANNEL      stable | dev.                  Default: stable. --dev is shorthand.
+#   $env:KORAT_CHANNEL      stable | dev.                  Default: stable. -Dev is shorthand.
 #   $env:KORAT_INSTALL_DIR  Where to put the binary.       Default: %LOCALAPPDATA%\Programs\korat
 #
 # The script:
@@ -16,7 +16,8 @@
 #   2. Resolves the exact release version.
 #   3. Downloads korat-cli-<version>-win-x64.zip + SHA256SUMS.
 #   4. Verifies SHA-256 (mandatory; no skip path).
-#   5. Extracts Korat.Cli.exe to KORAT_INSTALL_DIR, renames to korat.exe.
+#   5. Extracts Korat.Cli.exe to KORAT_INSTALL_DIR, renames to korat.exe. A korat that is running
+#      goes on with the old file, which the next installation removes.
 #   6. Adds KORAT_INSTALL_DIR to the user-scope PATH (persisted in registry).
 #   7. Prints next steps.
 
@@ -94,9 +95,17 @@ if ($pinnedVersion) {
             -MaximumRedirection 0 `
             -UseBasicParsing `
             -ErrorAction SilentlyContinue
-        $location = $resp.Headers['Location']
-    } catch [System.Net.WebException] {
-        $location = $_.Exception.Response.Headers['Location']
+        $location = @($resp.Headers['Location'])[0]
+    } catch {
+        # PowerShell 7 always reports a redirect it may not follow as an error, and its response
+        # has other header types than the one of Windows PowerShell 5.1.
+        $redirect = $_.Exception.Response
+        if (-not $redirect) { throw }
+        $location = if ($redirect.Headers.Location) {
+            $redirect.Headers.Location.ToString()
+        } else {
+            $redirect.Headers['Location']
+        }
     }
     if (-not $location) {
         Write-Error 'Could not resolve latest version (no Location header in redirect).'
@@ -118,6 +127,57 @@ $assetName = "korat-cli-${resolvedVersion}-${platform}.zip"
 $baseUrl = "https://github.com/korat-ai/homebrew-tap/releases/download/${resolvedVersion}"
 $assetUrl = "${baseUrl}/${assetName}"
 $sumsUrl  = "${baseUrl}/SHA256SUMS"
+
+# ── Exchange of an installed program ──────────────────────────────────────────
+
+# Windows changes in one step where a name leads to, so that it never leads nowhere. Neither .NET nor
+# PowerShell offers that step for a program that runs: it needs a second name before.
+$exchange = @'
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileExW(string from, string to, uint flags);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateHardLinkW(string name, string file, IntPtr security);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+        string file, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file, int kind, byte[] info, int size);
+
+    /// False when Windows refuses it, as it does while the program there runs.
+    public static bool Replace(string from, string to)
+    {
+        const uint ReplaceExisting = 1;
+        return MoveFileExW(from, to, ReplaceExisting);
+    }
+
+    public static void AddName(string name, string file)
+    {
+        if (!CreateHardLinkW(name, file, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception();
+    }
+
+    /// The program there runs and has another name.
+    public static void ReplaceRunning(string from, string to)
+    {
+        const uint Delete = 0x10000, ShareAll = 7, OpenExisting = 3, ReplaceExisting = 1, PosixSemantics = 2;
+        const int FileRenameInfoEx = 22;
+        using (var file = CreateFileW(from, Delete, ShareAll, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero))
+        {
+            // FILE_RENAME_INFO: the flags, a handle that is not used, the length of the name and the name.
+            var name = System.Text.Encoding.Unicode.GetBytes(to);
+            var length = 2 * IntPtr.Size;
+            var info = new byte[length + 4 + name.Length + 2];
+            BitConverter.GetBytes(ReplaceExisting | PosixSemantics).CopyTo(info, 0);
+            BitConverter.GetBytes(name.Length).CopyTo(info, length);
+            name.CopyTo(info, length + 4);
+            if (file.IsInvalid || !SetFileInformationByHandle(file, FileRenameInfoEx, info, info.Length))
+                throw new System.ComponentModel.Win32Exception();
+        }
+    }
+'@
 
 # ── Temp dir + cleanup ────────────────────────────────────────────────────────
 
@@ -175,10 +235,44 @@ try {
         exit 1
     }
 
-    $exeDst = Join-Path $installDir 'korat.exe'
-    Move-Item -Path $exeSrc -Destination $exeDst -Force
+    # Windows does not know the current directory of PowerShell.
+    $exeDst = Join-Path (Convert-Path -LiteralPath $installDir) 'korat.exe'
+    $unique = [System.Guid]::NewGuid().ToString('N')
+    $exeNew = "$exeDst.$unique.new"
+    $exeOld = "$exeDst.$unique.old"
+    # A moved file would keep the permissions of the temporary directory, where nobody else can start it.
+    Copy-Item -LiteralPath $exeSrc -Destination $exeNew
+    # On the disk before it gets the name, so that a power failure does not leave an empty korat.exe.
+    $written = [System.IO.File]::Open($exeNew, 'Open', 'ReadWrite')
+    $written.Flush($true)
+    $written.Dispose()
+    $isUpdate = Test-Path -LiteralPath $exeDst
+    if (-not $isUpdate) {
+        Move-Item -LiteralPath $exeNew -Destination $exeDst
+    } else {
+        # At every moment korat.exe is the old or the new program, wherever this script is stopped.
+        try {
+            Add-Type -Namespace KoratInstaller -Name Program -MemberDefinition $exchange
+            if (-not [KoratInstaller.Program]::Replace($exeNew, $exeDst)) {
+                [KoratInstaller.Program]::AddName($exeOld, $exeDst)
+                [KoratInstaller.Program]::ReplaceRunning($exeNew, $exeDst)
+            }
+        } catch {
+            Remove-Item -LiteralPath $exeNew, $exeOld -Force -ErrorAction SilentlyContinue
+            throw "korat was not updated, and the version before is still there. " +
+                "End every korat that runs and try again. Windows says: $($_.Exception.GetBaseException().Message)"
+        }
+    }
+    # What earlier installations have left. A program that still runs cannot be removed yet.
+    Get-ChildItem -LiteralPath (Split-Path $exeDst) |
+        Where-Object { $_.Name -cmatch '^korat\.exe\.[0-9a-f]{32}\.(old|new)$' } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
 
     Write-Host "Installed korat to $exeDst"
+    if ($isUpdate -and (& $exeDst service status) -contains 'Installed : True') {
+        Write-Host 'The background service is installed. If it runs, it is still the version before. Start the new one with:'
+        Write-Host '  korat service reinstall   (ends the sessions that are open)'
+    }
 
     # ── Add to user PATH (persisted) ──────────────────────────────────────────
 

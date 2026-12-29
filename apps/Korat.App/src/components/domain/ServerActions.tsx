@@ -4,6 +4,8 @@
 //   NeedsReauth → Reconnect  (starts a fresh oauth authorize round trip — full-page redirect)
 //   Unavailable → Delete     (destructive, confirm dialog — purges an orphan
 //                             server whose publishing node is gone for good)
+// `deletable` offers Delete in every state. An http_cloud server never becomes Unavailable by
+// itself, so without it a wrong or unneeded one could not be removed at all.
 //
 // Shared between servers.tsx (list row) and servers.$serverId.tsx (detail
 // header) so the availability→action mapping, the per-server isPending
@@ -29,6 +31,8 @@ interface Props {
   enable: ReturnType<typeof useEnableServer>;
   deleteSrv: ReturnType<typeof useDeleteServer>;
   reconnect: ReturnType<typeof useReconnectServer>;
+  /** Offer Delete next to the action for the current state, whatever that state is. */
+  deletable?: boolean;
   /** Called after a successful delete — e.g. the detail page navigates back to /servers. */
   onDeleted?: () => void;
 }
@@ -40,7 +44,7 @@ export function ServerActions(props: Props) {
 }
 
 function ServerActionControls({
-  serverId, displayName, availability, disable, enable, deleteSrv, reconnect, onDeleted,
+  serverId, displayName, availability, disable, enable, deleteSrv, reconnect, deletable, onDeleted,
 }: Props) {
   const t = useMessages(serversMessages);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -85,7 +89,8 @@ function ServerActionControls({
         >
           {reconnectPending ? t.reconnecting : t.reconnect}
         </Button>
-      ) : (
+      ) : null}
+      {(deletable || availability === 'Unavailable') && (
         // Unavailable (published but node offline/not asserting): offer delete
         // to purge orphan servers (spec 021 Layer 3).
         <Button

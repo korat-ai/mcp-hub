@@ -137,12 +137,13 @@ jobs:
           skopeo inspect --config "$source" | jq -e --arg sha "$GITHUB_SHA" '
             .os == "linux" and .architecture == "amd64" and
             .config.Entrypoint == ["dotnet", "Korat.Cloud.dll"] and
+            (.config.User | test("^[1-9][0-9]*$")) and
             .config.Labels["org.opencontainers.image.revision"] == $sha and
             (.config.Env | index("KORAT_GIT_SHA=" + $sha) != null)'
           skopeo copy "$source" docker-daemon:reviewed-image:check
           runtime=$(sed -n 's/^ARG ASPNET_RUNTIME_VERSION=//p' Dockerfile)
           [[ "$runtime" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          docker run --rm --network none --entrypoint dotnet reviewed-image:check --list-runtimes \
+          docker run --rm --read-only --network none --entrypoint dotnet reviewed-image:check --list-runtimes \
             | awk -v version="$runtime" '$1 == "Microsoft.AspNetCore.App" && $2 == version { found=1 } END { exit !found }'
           container=$(docker create reviewed-image:check)
           trap 'docker rm "$container" >/dev/null' EXIT

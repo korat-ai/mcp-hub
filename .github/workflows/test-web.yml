@@ -40,5 +40,6 @@ jobs:
           npm run lint
           npm test -- --maxWorkers 4 --passWithNoTests=false
           npm run test:dialogs
+          node tests/browser/reapproval-reason.mjs
           npm run test:catalog
           npm run test:employee-access

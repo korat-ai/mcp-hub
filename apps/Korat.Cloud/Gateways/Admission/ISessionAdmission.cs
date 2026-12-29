@@ -5,7 +5,7 @@ namespace Korat.Cloud.Gateways.Admission;
 
 /// <summary>
 /// How a consumer identity's TOFU bind (to a NodeId) is trusted before a session is admitted.
-/// See <see cref="SessionAdmission.AdmitAsync"/> for exactly where the two variants diverge.
+/// See <see cref="SessionAdmission.AdmitAsync"/> for exactly where the variants diverge.
 /// </summary>
 public enum ConsumerBindPolicy
 {
@@ -25,7 +25,15 @@ public enum ConsumerBindPolicy
     /// and forces <c>PeerSupportsE2e=false</c> (the cloud is always the plaintext terminus for
     /// this path — SF-8).
     /// </summary>
-    ServerMinted
+    ServerMinted,
+
+    /// <summary>
+    /// An app on its own gRPC stream (<see cref="AppStream"/>). The identity is the one that
+    /// <see cref="ServerMinted"/> uses for the same app and binds to the same sentinel, so a
+    /// permission works on both paths. The session belongs to the stream's own node, as for
+    /// <see cref="NodeTofu"/>, and can be encrypted up to the publisher.
+    /// </summary>
+    AppStream
 }
 
 /// <summary>

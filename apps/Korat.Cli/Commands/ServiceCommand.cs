@@ -37,6 +37,9 @@ public static class ServiceCommand
     private static Command CreateRunCommand()
     {
         var run = new Command("run", "Start the publisher runtime daemon (invoked by the OS unit)");
+        if (OperatingSystem.IsWindows()) // Program.cs acts on it before the command line is parsed
+            run.AddOption(new Option<bool>("--background",
+                $"Without a window, and with the messages in {ServiceLog.DefaultFile} (used by the installed service)"));
         run.SetHandler(RunDaemonAsync);
         return run;
     }
@@ -96,6 +99,9 @@ public static class ServiceCommand
             return;
         }
 
+        // There it replaces the runtime that runs, and that would end this command as well.
+        if (OperatingSystem.IsWindows() && RefusesToEndItself(ctrl)) return;
+
         try
         {
             await ctrl.InstallAsync();
@@ -120,6 +126,12 @@ public static class ServiceCommand
             return;
         }
 
+        await UninstallWithControllerAsync(ctrl);
+    }
+
+    internal static async Task UninstallWithControllerAsync(IServiceController ctrl)
+    {
+        if (RefusesToEndItself(ctrl)) return;
         try
         {
             await ctrl.UninstallAsync();
@@ -146,11 +158,27 @@ public static class ServiceCommand
     }
 
     /// <summary>
+    /// The command would end in the middle, and the service could stay stopped or without its
+    /// autostart. So it says no before it changes anything.
+    /// </summary>
+    private static bool RefusesToEndItself(IServiceController ctrl)
+    {
+        if (!ctrl.StoppingEndsThisCommand()) return false;
+        Console.Error.WriteLine(
+            "An MCP server of the publisher runtime runs this command, and stopping the runtime would end both. " +
+            "Nothing was changed. Run the command in a terminal of its own.");
+        Environment.ExitCode = 1;
+        return true;
+    }
+
+    /// <summary>
     /// Core reinstall logic: uninstall (ignore absent), then install.
     /// Extracted as an internal method so tests can inject a stub controller.
     /// </summary>
     internal static async Task ReinstallWithControllerAsync(IServiceController ctrl)
     {
+        if (RefusesToEndItself(ctrl)) return;
+
         // Uninstall (best-effort — ignore "not installed" / "not found" errors).
         try
         {
@@ -173,6 +201,19 @@ public static class ServiceCommand
         {
             Console.Error.WriteLine($"Install step failed: {ex.Message}");
             Environment.ExitCode = 1;
+        }
+    }
+
+    /// <summary><see langword="false"/> also when the system does not tell.</summary>
+    internal static async Task<bool> IsInstalledAsync()
+    {
+        try
+        {
+            return TryGetController() is { } controller && (await controller.GetStatusAsync()).IsInstalled;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -201,12 +242,14 @@ public static class ServiceCommand
         Console.WriteLine($"Running   : {status.IsRunning}");
         if (status.Detail is not null)
             Console.WriteLine($"Detail    : {status.Detail}");
+        if (status.Log is not null)
+            Console.WriteLine($"Log       : {status.Log}");
 
-        // Show locally-registered MCP server count.
-        var identityStore = new LocalIdentityStore();
-        var identity = identityStore.LoadOrCreate();
-        Console.WriteLine($"Servers   : {identity.McpServers.Count} registered locally");
-        foreach (var s in identity.McpServers)
+        // Show locally-registered MCP server count. The installers ask for the status on every
+        // computer, and a question does not make it a publisher.
+        var servers = new LocalIdentityStore().Load()?.McpServers ?? [];
+        Console.WriteLine($"Servers   : {servers.Count} registered locally");
+        foreach (var s in servers)
             Console.WriteLine($"            - {s.DisplayName}");
     }
 
@@ -215,6 +258,7 @@ public static class ServiceCommand
     // ─────────────────────────────────────────────────────────────────────────
 
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(25);
+    private static readonly TimeSpan SignInCheckInterval = TimeSpan.FromSeconds(5);
 
     // Hello precedes sync. Refresh only the local server list on each attempt, keeping
     // the original publisher and endpoint. Sync still requires its own authoritative
@@ -233,14 +277,32 @@ public static class ServiceCommand
 
     private static async Task RunDaemonAsync()
     {
+        // Before anything that waits: `korat service uninstall` has to find this process, and only this one.
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                ScheduledTaskController.TakeOver();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[service] This process cannot become the only publisher runtime: {ex.Message}");
+                Environment.ExitCode = 1;
+                return;
+            }
+        }
+        ProgramFile.LoadAll();
+
         // ── Credentials & identity ──────────────────────────────────────────
         var credStore = new CredentialStore();
         var cliCreds = await credStore.LoadAsync();
         if (cliCreds is null)
         {
             Console.Error.WriteLine("[service] Not authenticated. Run `korat login` first.");
-            Environment.ExitCode = 1;
-            return;
+            using var stop = new CancellationTokenSource();
+            using var stopSignals = new ShutdownSignals(stop);
+            cliCreds = await WaitForSignInAsync(credStore, null, stop.Token);
+            if (cliCreds is null) return;
         }
 
         var identityStore = new LocalIdentityStore();
@@ -252,21 +314,13 @@ public static class ServiceCommand
             return;
         }
 
+        if (UpCommand.LoadPublisherKey("[service] ") is not { } publisherKey) return;
+        using var publisherKeyLifetime = publisherKey;
+
         // ── Cancellation (SIGINT/SIGTERM) ────────────────────────────────────
         using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) =>
-        {
-            e.Cancel = true;
-            cts.Cancel();
-        };
-        // On Unix, SIGTERM (e.g. launchd/systemd stopping the service) is raised as
-        // AppDomain.ProcessExit. Guard against the disposal race: on a clean Ctrl+C exit
-        // `using var cts` may already be disposed when ProcessExit fires, and Cancel() would
-        // then throw ObjectDisposedException → the process aborts with a stack trace.
-        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
-        {
-            try { cts.Cancel(); } catch (ObjectDisposedException) { /* already shutting down */ }
-        };
+        using var signals = new ShutdownSignals(cts);
+        using var job = WindowsJob.Start();
 
         var nodeName = Environment.MachineName;
 
@@ -280,20 +334,21 @@ public static class ServiceCommand
         // real cancellation (SIGINT/SIGTERM). The backoff resets after a connection
         // that was live for at least 60 s (normal cloud restart scenario).
         var backoff = new ReconnectBackoff();
+        var credentialRejected = false; // why the hub ended the last stream
 
         while (!cts.IsCancellationRequested)
         {
-            // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
-            // Демон живёт неделями, а пропуск провайдера — часы: со снимком служба после
-            // первого же истечения переподключалась бы с мёртвым пропуском и оставалась
-            // офлайн до перезапуска руками. Чтение заодно обновляет истёкший
-            // (см. CredentialStore.LoadAsync).
-            cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
-
             // ── gRPC connection ──────────────────────────────────────────────
             NodeGatewayConnection connection;
             try
             {
+                // Пропуск перечитывается на каждой попытке, а не берётся снимком со старта.
+                // Демон живёт неделями, а пропуск провайдера — часы: со снимком служба после
+                // первого же истечения переподключалась бы с мёртвым пропуском и оставалась
+                // офлайн до перезапуска руками. Чтение заодно обновляет истёкший
+                // (см. CredentialStore.LoadAsync).
+                cliCreds = await credStore.LoadAsync(cts.Token) ?? cliCreds;
+                identity = identityStore.FollowSignIn(identity, cliCreds);
                 RefreshPublisherProfiles(identityStore, identity);
                 connection = await NodeGatewayConnection.ConnectAsync(
                     identity, nodeName, cts.Token, cliCreds, nodeKind: "publisher");
@@ -301,6 +356,19 @@ public static class ServiceCommand
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
                 break;
+            }
+            catch (GatewayRefusedException ex) when (credentialRejected && !CredentialStore.IsExpiring(cliCreds))
+            {
+                // The hub ended the last stream because of its credential and turned down the one
+                // on disk now. Only a person can fix that. An expired one is different: the provider
+                // may have failed to renew it just now, so the runtime tries again below.
+                Console.Error.WriteLine(
+                    $"[service] The hub at {identity.CloudUrl} no longer accepts this sign-in: {ex.Reason}. " +
+                    "Run `korat login` to sign in again.");
+                cliCreds = await WaitForSignInAsync(credStore, cliCreds, cts.Token);
+                if (cliCreds is null) break;
+                credentialRejected = false;
+                continue;
             }
             catch (Exception ex)
             {
@@ -314,7 +382,15 @@ public static class ServiceCommand
             Korat.Cli.Util.UpgradeNotice.MaybeWarn(connection.GatewayHello.CurrentCliVersion);
             // fix/default-space-placeholder: persist the server-authoritative SpaceId on first
             // successful connect so the client no longer stores the "default" placeholder.
-            identityStore.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            try
+            {
+                identityStore.PersistResolvedSpaceId(identity, connection.GatewayHello.ResolvedSpaceId);
+            }
+            catch (Exception ex)
+            {
+                // The connection works without it. The next one tries again.
+                Console.Error.WriteLine($"[service] Could not save the Space id: {ex.Message}");
+            }
             Console.WriteLine(
                 $"[service] Publisher runtime {identity.NodeId} online -> {identity.CloudUrl}");
             Console.WriteLine(
@@ -330,8 +406,25 @@ public static class ServiceCommand
                     await using var bridge = new SessionBridge(connection, emptyMap,
                         readServers: connection.MemberDispatchEnabled
                             ? () => identityStore.ReadPublisherServers(identity)
-                            : null);
+                            : null,
+                        identity: publisherKey,
+                        exitUnconfirmed: () => job?.KeepForUnconfirmedExit());
                     var host = new NodeServiceHost(connection, bridge, identity.NodeId);
+
+                    // ── Config watcher (phase 2: live reconcile) ──────────────────────
+                    // Reconcile requests are serialized via a channel so they run on the same
+                    // task that owns the bridge, avoiding concurrent mutations.
+                    // Watch before the sync reads the file: a change made while the sync waits for
+                    // its acks would otherwise go unnoticed until the next one.
+                    var reconcileChannel = System.Threading.Channels.Channel.CreateUnbounded<LocalIdentity>(
+                        new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
+
+                    using var configWatcher = new ConfigWatcher(configPath);
+                    configWatcher.Changed += newIdentity =>
+                    {
+                        Console.WriteLine("[service] config.json changed — scheduling reconcile.");
+                        reconcileChannel.Writer.TryWrite(newIdentity);
+                    };
 
                     // ── 021 (Layer 1): declarative sync on (re)connect (#13 ghost fix) ──────
                     // Replace the old PublishMcpServer-per-server bootstrap with ONE
@@ -351,8 +444,8 @@ public static class ServiceCommand
                     try
                     {
                         // Authoritative config read: try to read and parse config.json directly.
-                        // We do NOT use LocalIdentityStore.LoadOrCreate() here because on parse
-                        // error it mints a fresh identity (empty McpServers) that is
+                        // We do NOT use LocalIdentityStore.LoadOrCreate() here because for a
+                        // missing file it mints a fresh identity (empty McpServers) that is
                         // indistinguishable from a genuine authoritative-empty config — which
                         // would silently retire all cloud servers. Instead we attempt the raw
                         // read and only proceed with sync when it fully succeeds.
@@ -442,19 +535,6 @@ public static class ServiceCommand
                         // wrongly reset backoff on a connect-then-publish-fail hot-loop.
                         backoff.OnConnected();
 
-                        // ── Config watcher (phase 2: live reconcile) ──────────────────────
-                        // Reconcile requests are serialized via a channel so they run on the same
-                        // task that owns the bridge, avoiding concurrent mutations.
-                        var reconcileChannel = System.Threading.Channels.Channel.CreateUnbounded<LocalIdentity>(
-                            new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
-
-                        using var configWatcher = new ConfigWatcher(configPath);
-                        configWatcher.Changed += newIdentity =>
-                        {
-                            Console.WriteLine("[service] config.json changed — scheduling reconcile.");
-                            reconcileChannel.Writer.TryWrite(newIdentity);
-                        };
-
                         // C2: per-iteration linked CTS so frame/heartbeat tasks can be
                         // cancelled independently of the outer cts on stream loss.
                         // The shared cts must remain uncancelled so the outer loop reconnects;
@@ -463,9 +543,13 @@ public static class ServiceCommand
 
                         // ── Frame dispatch + reconcile loop ───────────────────────────────
                         var frameTask = Task.Run(() =>
-                            FrameDispatchLoopAsync(connection, bridge, host, identity, buffered!, reconcileChannel.Reader, iterCts.Token));
+                            FrameDispatchLoopAsync(connection, bridge, host, identity, buffered!, reconcileChannel.Reader,
+                                latest => SignedInElsewhereAsync(credStore, identity, latest, iterCts.Token), iterCts.Token));
 
                         var heartbeatTask = Task.Run(() => HeartbeatLoopAsync(connection, iterCts.Token));
+                        var signedInWith = cliCreds;
+                        var renewalTask = Task.Run(() => SignInRenewal.RunAsync(connection, credStore, signedInWith,
+                            message => Console.Error.WriteLine($"[service] {message}"), iterCts.Token));
 
                         try
                         {
@@ -479,6 +563,7 @@ public static class ServiceCommand
                             reconcileChannel.Writer.TryComplete();
                             try { await frameTask; } catch { /* swallow on shutdown */ }
                             try { await heartbeatTask; } catch { /* swallow on shutdown */ }
+                            try { await renewalTask; } catch { /* swallow on shutdown */ }
                         }
 
                         // If cancelled cleanly, exit the outer loop.
@@ -504,6 +589,7 @@ public static class ServiceCommand
             if (!lostConnection || cts.IsCancellationRequested)
                 break;
 
+            credentialRejected = connection.CredentialRejected;
             var retryDelay = backoff.OnDisconnect();
             Console.Error.WriteLine(
                 $"[service] Disconnected from cloud — reconnecting in {retryDelay.TotalSeconds:F0}s");
@@ -512,6 +598,41 @@ public static class ServiceCommand
 
         Console.WriteLine("[service] Publisher runtime stopped.");
     }
+
+    /// <summary>
+    /// Only a person can go on from here. launchd and systemd start the runtime again after its exit
+    /// and nobody sees it. An earlier Windows shows a window for a moment at every start, so there the runtime
+    /// stays and looks for a sign-in other than <paramref name="refused"/>. Returns null when it has to end.
+    /// </summary>
+    private static async Task<CliCredentials?> WaitForSignInAsync(
+        CredentialStore store, CliCredentials? refused, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Environment.ExitCode = 1;
+            return null;
+        }
+
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(SignInCheckInterval, ct);
+                if (await store.LoadAsync(ct) is { } found && found.AccessToken != refused?.AccessToken)
+                    return found;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Did `korat login` switch this machine to a hub other than the connected one?</summary>
+    private static async Task<bool> SignedInElsewhereAsync(
+        CredentialStore credentials, LocalIdentity connected, LocalIdentity latest, CancellationToken ct) =>
+        !CloudOrigin.Same(connected.CloudUrl, latest.CloudUrl) &&
+        CloudOrigin.Same((await credentials.LoadAsync(ct))?.CloudUrl, latest.CloudUrl);
 
     // ─────────────────────────────────────────────────────────────────────────
     // Heartbeat loop (identical pattern to UpCommand)
@@ -532,17 +653,15 @@ public static class ServiceCommand
             {
                 return;
             }
-            catch (GatewayDisconnectedException)
+            catch (GatewayDisconnectedException ex)
             {
-                Console.Error.WriteLine("[service] Lost connection to cloud gateway — exiting.");
-                Environment.ExitCode = 1;
-                return;
+                Console.Error.WriteLine($"[service] Lost connection to cloud gateway: {ex.Message}");
+                return; // triggers reconnect via Task.WhenAny → iterCts.Cancel()
             }
             catch (RpcException ex)
             {
                 Console.Error.WriteLine(
                     $"[service] Lost connection to cloud gateway: {ex.Status.Detail}");
-                Environment.ExitCode = 1;
                 return;
             }
         }
@@ -559,6 +678,7 @@ public static class ServiceCommand
         LocalIdentity identity,
         IReadOnlyList<GatewayToNodeMessage> bufferedMessages,
         System.Threading.Channels.ChannelReader<LocalIdentity> reconcileRequests,
+        Func<LocalIdentity, Task<bool>> signedInElsewhere,
         CancellationToken ct)
     {
         // Track current identity so E2E handshakes use the latest NodeId even after reconcile.
@@ -595,6 +715,11 @@ public static class ServiceCommand
                         latest = req;
                     if (latest is not null)
                     {
+                        if (await signedInElsewhere(latest))
+                        {
+                            Console.WriteLine($"[service] Signed in to {latest.CloudUrl} — moving there.");
+                            return; // the reconnect loop follows
+                        }
                         currentIdentity = latest;
                         try
                         {
@@ -630,14 +755,33 @@ public static class ServiceCommand
         {
             Console.Error.WriteLine(
                 $"[service] Frame dispatch failed errorType={ex.GetType().Name}: {ex.Message}");
-            Environment.ExitCode = 1;
         }
     }
 
-    internal static async Task DispatchMessageAsync(
+    internal static Task DispatchMessageAsync(
         NodeGatewayConnection connection,
         SessionBridge bridge,
         NodeServiceHost host,
+        LocalIdentity identity,
+        GatewayToNodeMessage msg,
+        CancellationToken ct)
+    {
+        try
+        {
+            Dispatch(bridge, identity, msg, ct);
+        }
+        catch (Exception ex)
+        {
+            // Every session shares this loop, so one message must not end it.
+            Console.Error.WriteLine(
+                $"[service] Could not handle {msg.PayloadCase} errorType={ex.GetType().Name}: {ex.Message}");
+        }
+        return Task.CompletedTask;
+    }
+
+    // Runs on the dispatch loop: hand work over, never wait for it here.
+    private static void Dispatch(
+        SessionBridge bridge,
         LocalIdentity identity,
         GatewayToNodeMessage msg,
         CancellationToken ct)
@@ -655,7 +799,7 @@ public static class ServiceCommand
                 break;
             case GatewayToNodeMessage.PayloadOneofCase.Frame:
                 // 031: pass enc + meta + sequenceNumber so the bridge can decrypt E2E frames.
-                await bridge.OnFrameReceivedAsync(
+                _ = bridge.OnFrameReceivedAsync(
                     msg.Frame.SessionId,
                     msg.Frame.McpServerId,
                     msg.Frame.Ciphertext.Memory,
@@ -700,7 +844,7 @@ public static class ServiceCommand
                 break;
 
             case GatewayToNodeMessage.PayloadOneofCase.CloseSession:
-                await bridge.CloseSessionAsync(msg.CloseSession.SessionId);
+                _ = bridge.CloseSessionAsync(msg.CloseSession.SessionId);
                 break;
 
             // PublishMcpServerAck arriving here means a reconcile publish completed;

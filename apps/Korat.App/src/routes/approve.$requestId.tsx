@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { useMessages, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
 import { shell } from '@/i18n/shell';
@@ -11,14 +12,15 @@ import { EmptyState } from '@/components/domain/EmptyState';
 import { ErrorState } from '@/components/domain/ErrorState';
 import { AccessRequestStatusBadge } from '@/components/domain/StatusBadges';
 import { DefinitionChangeNotice } from '@/components/domain/DefinitionChangeNotice';
+import { ServerChangedNotice } from '@/components/domain/ServerChangedNotice';
 import { EntityLink } from '@/components/domain/EntityLink';
 import { useAccessRequest } from '@/hooks/useAccessRequest';
 import { usePersonalDecision } from '@/hooks/usePersonalDecision';
+import { useReviewedRequest } from '@/hooks/useReviewedRequest';
 import { useMe } from '@/account/hooks';
 import { useSpace } from '@/hooks/useSpace';
 import { ApiError, getIdValue } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { shortId } from '@/lib/format';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
 import { useNow } from '@/hooks/useNow';
 
@@ -28,17 +30,33 @@ export const Route = createFileRoute('/approve/$requestId')({
 });
 
 export function ApprovePage() {
-  const t = useMessages(accessMessages);
-  const shellText = useMessages(shell);
   const { requestId } = Route.useParams();
-
+  // Another request starts over: neither the version read nor an outcome carries across.
   const me = useMe();
   const space = useSpace();
+  const viewerKey = JSON.stringify([requestId, me.data?.userId, space.data && getIdValue(space.data.id)]);
+  // Subscribe to the profile refresh at the observer, including while the keyed child
+  // is loading details. Otherwise a completed refresh can leave its approval disabled.
+  return <ApproveRequest key={viewerKey} requestId={requestId} me={me} space={space} checkingProfile={me.isFetching} />;
+}
+
+function ApproveRequest({ requestId, me, space, checkingProfile }: {
+  checkingProfile: boolean;
+  requestId: string;
+  me: ReturnType<typeof useMe>;
+  space: ReturnType<typeof useSpace>;
+}) {
+  const t = useMessages(accessMessages);
+  const shellText = useMessages(shell);
   const accountId = me.isSuccess ? me.data.userId : undefined;
   const spaceId = space.isSuccess ? getIdValue(space.data.id) : undefined;
   const req = useAccessRequest(requestId, accountId, spaceId);
-  const { decision, decide, unavailable } = usePersonalDecision(accountId, spaceId, requestId);
+  const { decision, decide, reset, unavailable } = usePersonalDecision(accountId, spaceId, requestId);
   const nowMs = useNow(8_000);
+  const settled = req.isFetchedAfterMount || !req.isFetching;
+  const { shown, changed, review } = useReviewedRequest(
+    settled && req.data?.status === 'Pending' ? req.data : undefined, { error: decision?.error, reset });
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   // "← Overview" affordance shown above the request card in every state
   // (loading/error/not-found/resolved/pending), mirroring the -3 prototype's back button.
@@ -61,7 +79,7 @@ export function ApprovePage() {
     return <>{title}<ErrorState message={failed.isPaused ? t.offline : t.requestError} onRetry={() => void failed.refetch()} /></>;
   }
 
-  if (req.isPending || (!req.isFetchedAfterMount && req.isFetching)) {
+  if (req.isPending || !settled) {
     return (
       <div className="max-w-2xl mx-auto space-y-4">
         {title}
@@ -105,10 +123,10 @@ export function ApprovePage() {
     );
   }
 
-  const r = req.data;
+  const current = req.data;
 
-  const status = r.status === 'Pending' && decision?.status === 'success'
-    ? (decision.action === 'approve' ? 'Approved' : 'Denied') : r.status;
+  const status = current.status === 'Pending' && decision?.status === 'success'
+    ? (decision.action === 'approve' ? 'Approved' : 'Denied') : current.status;
   if (status !== 'Pending') {
     const isApproved = status === 'Approved';
     const outcome = { Approved: t.approved, Denied: t.denied, Canceled: t.canceled, Expired: t.expired };
@@ -128,7 +146,7 @@ export function ApprovePage() {
           </span>
           <h1 className="text-base font-semibold">{outcome[status] ?? t.resolved}</h1>
           <p className="font-mono text-xs text-muted-foreground">
-            {r.agentNodeName} → {r.mcpServerName} · {r.id}
+            {current.agentNodeName} → {current.mcpServerName} · {current.id}
           </p>
           <Button variant="outline" asChild className="mt-1.5">
             <Link to="/">{t.back}</Link>
@@ -138,10 +156,12 @@ export function ApprovePage() {
     );
   }
 
+  const r = shown ?? current;
+
   // Note: deliberately excludes req.isFetching — the 5s background poll on a
   // Pending request would otherwise briefly disable Deny/Allow on every tick.
-  const busy = unavailable || me.isFetching || decision?.status === 'pending';
-  const labels = { agentLabel: shortId(r.consumerId), serverLabel: r.mcpServerName };
+  const busy = unavailable || checkingProfile || decision?.status === 'pending';
+  const labels = { agentLabel: r.agentNodeName, serverLabel: r.mcpServerName };
 
   const relTime = relativeFromNow(r.requestedAt, nowMs);
   // "just now" → "requester is waiting now"; otherwise "requester has been waiting N ago"
@@ -155,7 +175,7 @@ export function ApprovePage() {
       <Card className="p-4 sm:p-8 space-y-6 [overflow-wrap:anywhere]">
         <header className="space-y-2">
           {/* Primary heading uses friendly consumer/server names; raw client id is secondary. */}
-          <h1 className="text-lg font-semibold">
+          <h1 ref={headingRef} tabIndex={-1} className="text-lg font-semibold">
             <span>{r.agentNodeName}</span>
             {' → '}
             <span>{r.mcpServerName}</span>
@@ -191,6 +211,12 @@ export function ApprovePage() {
               search={{ server: r.mcpServerId }}
             />
           </dd>
+          {r.definition?.remoteUrl && (
+            <>
+              <dt className="text-muted-foreground">{t.serverUrl}</dt>
+              <dd dir="ltr" className="font-mono text-xs">{r.definition.remoteUrl}</dd>
+            </>
+          )}
           <dt className="text-muted-foreground">{t.publisher}</dt>
           {/* #117: publisher node links to servers published by this node. Increment 1 (HTTP MCP
               direct-to-Space): publisherNodeId/-Name are null for an http_cloud server's request
@@ -226,7 +252,18 @@ export function ApprovePage() {
           </Link>.
         </div>
 
-        {r.definitionChange && <DefinitionChangeNotice change={r.definitionChange} />}
+        {r.definitionChange ? <DefinitionChangeNotice change={r.definitionChange} /> : r.reapprovalReason != null && (
+          <p className="rounded-md border bg-muted/40 p-4 text-sm font-semibold">
+            {r.reapprovalReason === 'older_hub_approval' ? t.olderHubApproval : t.reapprovalRequired}
+          </p>
+        )}
+
+        {changed && decision?.status !== 'pending' && (
+          <ServerChangedNotice onReview={() => {
+            review();
+            headingRef.current?.focus();
+          }} />
+        )}
 
         <footer className="flex flex-wrap justify-end gap-3">
           <Button
@@ -238,8 +275,8 @@ export function ApprovePage() {
           </Button>
           <Button
             aria-label={t.allow}
-            disabled={busy}
-            onClick={() => void decide('approve', labels)}
+            disabled={busy || changed}
+            onClick={() => void decide('approve', { ...labels, definitionDigest: r.definition?.digest })}
           >
             {decision?.status === 'pending' && decision.action === 'approve' ? t.approving : t.allow}
           </Button>

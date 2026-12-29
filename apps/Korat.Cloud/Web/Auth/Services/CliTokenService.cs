@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Korat.Cloud.Gateways;
 using Korat.Cloud.Security.Audit;
 using Korat.Domain.Auth;
 using Korat.Persistence;
@@ -14,7 +15,8 @@ public sealed class CliTokenService(
     KoratDbContext db,
     ILogger<CliTokenService> logger,
     TimeProvider time,
-    IAuditLog? auditLog = null) : ICliTokenService
+    IAuditLog? auditLog = null,
+    NodeStreamCredentials? streams = null) : ICliTokenService
 {
     /// <summary>Raw-token prefix. Public since inc-2a: SpaceMcpAuth discriminates the inc-1
     /// CLI-token path from the OAuth-token path on this prefix (an OpenIddict reference token
@@ -251,7 +253,7 @@ public sealed class CliTokenService(
             db.Entry(token).CurrentValues.SetValues(token with { RevokedAt = now });
             await db.SaveChangesAsync(ct);
             logger.LogInformation("CLI token {TokenId} for user {UserId} revoked", token.Id, token.UserId.Value);
-            await AuditRevokeAsync(token.Id, token.UserId.Value, ct);
+            await FinishRevokeAsync(token.Id, token.UserId.Value, ct);
             return true;
         }
 
@@ -265,13 +267,18 @@ public sealed class CliTokenService(
 
         if (rows.Count == 0) return false;
         logger.LogInformation("CLI token {TokenId} for user {UserId} revoked", rows[0].Id, rows[0].UserId);
-        await AuditRevokeAsync(rows[0].Id, rows[0].UserId, ct);
+        await FinishRevokeAsync(rows[0].Id, rows[0].UserId, ct);
         return true;
     }
 
-    /// <summary>032 C1: shared `cli_token.revoke` audit (fail-closed). Token ROW id only.</summary>
-    private async Task AuditRevokeAsync(Guid tokenId, Guid ownerUserId, CancellationToken ct)
+    /// <summary>
+    /// Ends the open streams of a token that was just revoked, then writes the shared
+    /// `cli_token.revoke` audit (032 C1, fail-closed). Token ROW id only.
+    /// </summary>
+    private async Task FinishRevokeAsync(Guid tokenId, Guid ownerUserId, CancellationToken ct)
     {
+        // Before the audit write: if that fails, the token is still revoked.
+        streams?.CloseForToken(tokenId);
         if (auditLog is null) return;
         await auditLog.RecordAsync(new AuditEvent(
             Action: AuditActions.CliTokenRevoke,
@@ -304,7 +311,7 @@ public sealed class CliTokenService(
             if (live.Count > 0)
             {
                 logger.LogInformation("Revoked {Count} CLI token(s) for user {UserId}", live.Count, userId);
-                await AuditRevokeAllAsync(userId, live.Count, ct);
+                await FinishRevokeAllAsync(userId, live.Count, ct);
             }
             return live.Count;
         }
@@ -318,14 +325,15 @@ public sealed class CliTokenService(
         if (count > 0)
         {
             logger.LogInformation("Revoked {Count} CLI token(s) for user {UserId}", count, userId);
-            await AuditRevokeAllAsync(userId, count, ct);
+            await FinishRevokeAllAsync(userId, count, ct);
         }
         return count;
     }
 
-    /// <summary>032 C1: `cli_token.revoke_all` audit (fail-closed).</summary>
-    private async Task AuditRevokeAllAsync(Guid userId, int count, CancellationToken ct)
+    /// <summary>The same for all tokens of a user: `cli_token.revoke_all` audit (032 C1, fail-closed).</summary>
+    private async Task FinishRevokeAllAsync(Guid userId, int count, CancellationToken ct)
     {
+        streams?.CloseForUser(userId);
         if (auditLog is null) return;
         await auditLog.RecordAsync(new AuditEvent(
             Action: AuditActions.CliTokenRevokeAll,
@@ -369,7 +377,7 @@ public sealed class CliTokenService(
             db.Entry(token).CurrentValues.SetValues(token with { RevokedAt = now });
             await db.SaveChangesAsync(ct);
             logger.LogInformation("CLI token {TokenId} for user {UserId} revoked by id", tokenId, userId);
-            await AuditRevokeAsync(tokenId, userId, ct);
+            await FinishRevokeAsync(tokenId, userId, ct);
             return true;
         }
 
@@ -387,7 +395,7 @@ public sealed class CliTokenService(
 
         if (rows.Count == 0) return false;
         logger.LogInformation("CLI token {TokenId} for user {UserId} revoked by id", tokenId, userId);
-        await AuditRevokeAsync(tokenId, userId, ct);
+        await FinishRevokeAsync(tokenId, userId, ct);
         return true;
     }
 

@@ -17,7 +17,10 @@ public sealed class SpaAntiforgeryTests(KoratIntegrationFixture fixture) : IClas
     [InlineData("/app/index.html")]
     [InlineData("/app/grants")]
     [InlineData("/app/signin")]
-    public async Task ShellLoad_WithOnlySessionCookie_IssuesUsableXsrfPair(string path)
+    // The quick start opens the console over plain HTTP.
+    [InlineData("/app/signin", "http://localhost")]
+    [InlineData("/app/grants", "http://localhost")]
+    public async Task ShellLoad_WithOnlySessionCookie_IssuesUsableXsrfPair(string path, string origin = "https://localhost")
     {
         var root = Directory.CreateTempSubdirectory("korat-spa-csrf-");
         try
@@ -35,7 +38,7 @@ public sealed class SpaAntiforgeryTests(KoratIntegrationFixture fixture) : IClas
                 .CreateAsync(user.UserId, "browser-restart", "127.0.0.1", default);
             using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
             {
-                BaseAddress = new Uri("https://localhost"),
+                BaseAddress = new Uri(origin),
                 HandleCookies = false,
             });
             var sessionCookie = $"{CanonicalSigninHandler.SessionCookieName}={session.Id:N}";
@@ -46,6 +49,7 @@ public sealed class SpaAntiforgeryTests(KoratIntegrationFixture fixture) : IClas
             Assert.Equal("text/html", shell.Content.Headers.ContentType?.MediaType);
             Assert.Contains("Test shell", await shell.Content.ReadAsStringAsync());
             Assert.True(shell.Headers.TryGetValues("Set-Cookie", out var headers), "Shell must bootstrap CSRF cookies.");
+            Assert.All(headers!, h => Assert.Contains("; secure", h, StringComparison.OrdinalIgnoreCase));
             var cookies = headers!.Select(h => h.Split(';')[0]).ToArray();
             Assert.Contains(cookies, c => c.StartsWith("__Secure-korat_xsrf=", StringComparison.Ordinal));
             var requestToken = Assert.Single(cookies, c => c.StartsWith("__Host-XSRF-TOKEN=", StringComparison.Ordinal))

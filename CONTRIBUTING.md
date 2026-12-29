@@ -13,7 +13,7 @@ confirm scope and avoid duplicated effort.
 
 ## Development setup
 
-Install the SDK pinned by `global.json`, Node.js 20 or newer, npm, Docker, and
+Install the SDK pinned by `global.json`, Node.js 24 or newer, npm, Docker, and
 PostgreSQL 16. Then:
 
 ```bash
@@ -69,13 +69,11 @@ npm test
 npm run lint
 ```
 
-Persistence and auth suites use Testcontainers and require Docker. The pull
-request workflow also builds the production Docker image and trimmed CLI.
+Persistence and auth suites use Testcontainers and require Docker.
 
 ## Branches and commits
 
-- Target `dev`, the integration branch.
-- `master` is the release branch.
+- Target `main`.
 - Keep commits focused and use an imperative subject.
 - Do not add generated frontend output under
   `apps/Korat.Cloud/wwwroot/app/`.

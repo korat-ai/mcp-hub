@@ -1,0 +1,77 @@
+{
+  "scheme": "CRYPTO.md §2.3, §2.4 and §2.7. Private keys are PKCS#8 DER, public keys SPKI DER, signatures r || s.",
+  "handshake": {
+    "session_id": "0123456789abcdef0123456789abcdef",
+    "agent_client_id": "cagg_0123456789abcdef0123456789",
+    "publisher_node_id": "fedcba9876543210fedcba9876543210",
+    "salt_hex": "000102030405060708090a0b0c0d0e0f",
+    "agent_private_key_hex": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420db13a3e925d2243ec34b29d5bbf3b16ba5e589669a9e8d3f41e4bc13a71b4967a1440342000461c468ab6ca5fc86547cf153bc6c89938dd582758e5e594c37e1cbeda902dec0a776684c9f3c5c9f2031830b05d9a4743002b51e007e94f39620535c43c7ae88",
+    "agent_public_key_hex": "3059301306072a8648ce3d020106082a8648ce3d0301070342000461c468ab6ca5fc86547cf153bc6c89938dd582758e5e594c37e1cbeda902dec0a776684c9f3c5c9f2031830b05d9a4743002b51e007e94f39620535c43c7ae88",
+    "publisher_private_key_hex": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104204d7c339cea35f57e6562c53dedf23bace77ab5b9a920a8b39b7598513e8f7337a1440342000490d4411504c50ee6b1e2d9f427e4cec037ea4519a13b430baf2bef8b7aec6e5f57e692b4fc9de7a52e8e48c1ecfd73fd6f54c448c48f83b8c3adf430af3a7484",
+    "publisher_public_key_hex": "3059301306072a8648ce3d020106082a8648ce3d0301070342000490d4411504c50ee6b1e2d9f427e4cec037ea4519a13b430baf2bef8b7aec6e5f57e692b4fc9de7a52e8e48c1ecfd73fd6f54c448c48f83b8c3adf430af3a7484",
+    "transcript_hash_hex": "9b2eba9d7e57c597f44f3c9c0bdd0d92970da87ea889565058628f6d5541c280",
+    "k_payload_hex": "34c5340f08fa7fbf286f9d99906b7473be0e164a023f47636e11d44fa06620e6",
+    "k_conf_hex": "7797bce9f16eaa1a94d20d059033824a0970e960896c340100ed0cc3efd89cfa",
+    "publisher_confirm_hex": "a35800410ef2d5e4af3aa6e1bfd6d690fa5684ce9e9f9158b3306438a9b2b083",
+    "agent_confirm_hex": "fb896c6fb8716664cacf66ba84394b07a856b7089fc06cd8bf77042abad0f88c"
+  },
+  "identity_fingerprint": "SHA256:UFxL30ZbHUTFVdhivCInzvFaM5s7JzpbuRei36BFYIg",
+  "identity_signatures": [
+    {
+      "name": "valid",
+      "identity_key_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004a24a075fadaec7a5b828ab890ebec41bdeac564bdb596a46be746a5c610f7b6fe2fa7f066be6738991feb3a124acafcd65ce51a4ccbd3c7d1a834d5a5c97ef34",
+      "transcript_hash_hex": "9b2eba9d7e57c597f44f3c9c0bdd0d92970da87ea889565058628f6d5541c280",
+      "server_name": "Файлы 🗂 fs",
+      "signature_hex": "103ee44bd044b358a2e643d794aa7bf15bb2b2ca00acbfbd9e09a3637d473e2c6670e383db46fb5c045a785a6fa4b7f7e3c41939f02f83a4fadab5c6cda3b17d",
+      "valid": true
+    },
+    {
+      "name": "another_server_name",
+      "identity_key_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004a24a075fadaec7a5b828ab890ebec41bdeac564bdb596a46be746a5c610f7b6fe2fa7f066be6738991feb3a124acafcd65ce51a4ccbd3c7d1a834d5a5c97ef34",
+      "transcript_hash_hex": "9b2eba9d7e57c597f44f3c9c0bdd0d92970da87ea889565058628f6d5541c280",
+      "server_name": "fs",
+      "signature_hex": "103ee44bd044b358a2e643d794aa7bf15bb2b2ca00acbfbd9e09a3637d473e2c6670e383db46fb5c045a785a6fa4b7f7e3c41939f02f83a4fadab5c6cda3b17d",
+      "valid": false
+    },
+    {
+      "name": "another_transcript",
+      "identity_key_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004a24a075fadaec7a5b828ab890ebec41bdeac564bdb596a46be746a5c610f7b6fe2fa7f066be6738991feb3a124acafcd65ce51a4ccbd3c7d1a834d5a5c97ef34",
+      "transcript_hash_hex": "d51b3f825ab94e1074d8dd9485f31917c56a745098bbfb22279817e29eb59ff1",
+      "server_name": "Файлы 🗂 fs",
+      "signature_hex": "103ee44bd044b358a2e643d794aa7bf15bb2b2ca00acbfbd9e09a3637d473e2c6670e383db46fb5c045a785a6fa4b7f7e3c41939f02f83a4fadab5c6cda3b17d",
+      "valid": false
+    },
+    {
+      "name": "another_key",
+      "identity_key_hex": "3059301306072a8648ce3d020106082a8648ce3d0301070342000462299eab819d9ed9ba6c9cccb4e1af75b564264a227944c80440281d9c53c5f6608a7e64fb65d4ea0566105e59bee2194a06a8d2578911b8524d14a34744a906",
+      "transcript_hash_hex": "9b2eba9d7e57c597f44f3c9c0bdd0d92970da87ea889565058628f6d5541c280",
+      "server_name": "Файлы 🗂 fs",
+      "signature_hex": "103ee44bd044b358a2e643d794aa7bf15bb2b2ca00acbfbd9e09a3637d473e2c6670e383db46fb5c045a785a6fa4b7f7e3c41939f02f83a4fadab5c6cda3b17d",
+      "valid": false
+    },
+    {
+      "name": "signed_by_another_key",
+      "identity_key_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004a24a075fadaec7a5b828ab890ebec41bdeac564bdb596a46be746a5c610f7b6fe2fa7f066be6738991feb3a124acafcd65ce51a4ccbd3c7d1a834d5a5c97ef34",
+      "transcript_hash_hex": "9b2eba9d7e57c597f44f3c9c0bdd0d92970da87ea889565058628f6d5541c280",
+      "server_name": "Файлы 🗂 fs",
+      "signature_hex": "37f5145a13ac4a52d60ce96cbc5fa24d3c1c96834b7ed3b1cdfcd840afdbb845e18fdd9ca0eeceedfdf8cf00b8d61cd9a24b0572eb454a9f445292101a3e344c",
+      "valid": false
+    },
+    {
+      "name": "truncated_signature",
+      "identity_key_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004a24a075fadaec7a5b828ab890ebec41bdeac564bdb596a46be746a5c610f7b6fe2fa7f066be6738991feb3a124acafcd65ce51a4ccbd3c7d1a834d5a5c97ef34",
+      "transcript_hash_hex": "9b2eba9d7e57c597f44f3c9c0bdd0d92970da87ea889565058628f6d5541c280",
+      "server_name": "Файлы 🗂 fs",
+      "signature_hex": "103ee44bd044b358a2e643d794aa7bf15bb2b2ca00acbfbd9e09a3637d473e2c6670e383db46fb5c045a785a6fa4b7f7e3c41939f02f83a4fadab5c6cda3b1",
+      "valid": false
+    },
+    {
+      "name": "altered_signature",
+      "identity_key_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004a24a075fadaec7a5b828ab890ebec41bdeac564bdb596a46be746a5c610f7b6fe2fa7f066be6738991feb3a124acafcd65ce51a4ccbd3c7d1a834d5a5c97ef34",
+      "transcript_hash_hex": "9b2eba9d7e57c597f44f3c9c0bdd0d92970da87ea889565058628f6d5541c280",
+      "server_name": "Файлы 🗂 fs",
+      "signature_hex": "103ee44bd044b358a2e643d794aa7bf15bb2b2ca00acbfbd9e09a3637d473e2c6670e383db46fb5c045a785a6fa4b7f7e3c41939f02f83a4fadab5c6cda3b17c",
+      "valid": false
+    }
+  ]
+}

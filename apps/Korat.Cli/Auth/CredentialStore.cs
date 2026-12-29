@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Korat.Cli.Config;
 using Korat.Cli;
+using Korat.Cli.Util;
 
 namespace Korat.Cli.Auth;
 
@@ -9,7 +11,8 @@ namespace Korat.Cli.Auth;
 /// Файл на Unix — 0600.
 /// </summary>
 /// <param name="AccessToken">
-///   Предъявляется хабу как <c>Authorization: Bearer</c>. Живёт часы, а не вечно.
+///   Предъявляется хабу как <c>Authorization: Bearer</c>. Пропуск провайдера живёт часы,
+///   пропуск самого хаба — до года.
 /// </param>
 /// <param name="Scope">Права, выданные провайдером (строка OAuth: <c>openid email offline_access</c>).</param>
 /// <param name="ExpiresAt">Когда <see cref="AccessToken"/> перестанет действовать.</param>
@@ -20,7 +23,8 @@ namespace Korat.Cli.Auth;
 ///   означает новый <c>korat login</c> руками.
 /// </param>
 /// <param name="Issuer">
-///   Провайдер, выдавший пропуск. Хранится рядом с токенами, а не берётся из настроек при
+///   Провайдер, выдавший пропуск, или <see langword="null"/>, если его выдал сам хаб
+///   (<see cref="HubSignIn"/>). Хранится рядом с токенами, а не берётся из настроек при
 ///   обновлении: обновлять надо там же, где выдали, даже если умолчание CLI с тех пор
 ///   поменялось.
 /// </param>
@@ -45,8 +49,16 @@ public sealed class CredentialStore
     /// <summary>Меняет истёкшие учётные данные на свежие. <see langword="null"/> — не вышло.</summary>
     public delegate Task<CliCredentials?> RefreshDelegate(CliCredentials expired, CancellationToken ct);
 
+    /// <summary>Longer than one renewal takes: two requests to the provider, 15 seconds each.</summary>
+    private static readonly TimeSpan TurnLimit = TimeSpan.FromSeconds(40);
+
+    /// <summary>Much longer than a change of the file takes.</summary>
+    private static readonly TimeSpan ChangeLimit = TimeSpan.FromSeconds(5);
+
     private readonly string _dir;
     private readonly RefreshDelegate _refresh;
+    private readonly TimeSpan _changeLimit;
+    private readonly TimeProvider _clock;
     private string FilePath => Path.Combine(_dir, "credentials");
 
     /// <summary>
@@ -57,8 +69,13 @@ public sealed class CredentialStore
     ///   Шов обновления. По умолчанию — настоящий обмен у провайдера, названного в самих
     ///   учётных данных. Тесты передают подделку, поэтому ни один тест не ходит в сеть.
     /// </param>
-    public CredentialStore(string? dir = null, RefreshDelegate? refresh = null)
+    /// <param name="changeLimit">How long a change waits for another one. Tests shorten it.</param>
+    /// <param name="clock">Decides whether a token has expired.</param>
+    public CredentialStore(string? dir = null, RefreshDelegate? refresh = null, TimeSpan? changeLimit = null,
+        TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
+        _changeLimit = changeLimit ?? ChangeLimit;
         _dir = dir ?? KoratConfigPaths.BaseDir;
         _refresh = refresh ?? RefreshAtProviderAsync;
     }
@@ -75,42 +92,25 @@ public sealed class CredentialStore
     public async Task SaveAsync(CliCredentials creds, CancellationToken ct = default)
     {
         KoratConfigPaths.EnsureDirSecure(_dir);
-
-        var json = JsonSerializer.Serialize(creds, KoratCliJsonContext.Default.CliCredentials);
-
-        if (!OperatingSystem.IsWindows())
-        {
-            var tmp = Path.Combine(_dir, $".credentials.{Path.GetRandomFileName()}.tmp");
-            try
-            {
-                await using (var fs = new FileStream(
-                    tmp,
-                    new FileStreamOptions
-                    {
-                        Mode   = FileMode.Create,
-                        Access = FileAccess.Write,
-                        Share  = FileShare.None,
-                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-                    }))
-                await using (var sw = new StreamWriter(fs))
-                {
-                    await sw.WriteAsync(json);
-                }
-
-                File.Move(tmp, FilePath, overwrite: true);
-            }
-            catch
-            {
-                // По возможности прибрать за собой, если что-то пошло не так.
-                try { File.Delete(tmp); } catch { /* ignored */ }
-                throw;
-            }
-        }
-        else
-        {
-            await File.WriteAllTextAsync(FilePath, json, ct);
-        }
+        using var change = await HoldFileAsync(ct);
+        Write(creds);
     }
+
+    private void Write(CliCredentials creds) => PrivateFile.Write(FilePath,
+        JsonSerializer.Serialize(creds, KoratCliJsonContext.Default.CliCredentials));
+
+    /// <summary>
+    /// For the moment of a change, and never while the provider is asked. A renewal compares and
+    /// writes in one step this way, and no login or logout falls in between.
+    /// </summary>
+    /// <exception cref="IOException">
+    /// Without the lock nobody changes the file. A logout that went on could be undone by a renewal
+    /// that hangs right before its write, and the user would believe to be signed out.
+    /// </exception>
+    private async Task<FileStream> HoldFileAsync(CancellationToken ct = default) =>
+        await LockAsync(FilePath + ".write.lock", _changeLimit, TimeSpan.FromMilliseconds(10), ct)
+        ?? throw new IOException($"{FilePath} was not changed. Another korat process is changing it, or the folder " +
+            "cannot be written. Try again, and stop other korat processes if this continues.");
 
     /// <summary>
     /// Читает учётные данные, обновляя пропуск, если тот истёк (или истечёт вот-вот) и есть
@@ -121,38 +121,104 @@ public sealed class CredentialStore
     /// решение, что с этим делать, принимает команда. Молча стирать чужой файл из-за того,
     /// что провайдер сейчас недоступен, хранилище не вправе.
     /// </summary>
-    public async Task<CliCredentials?> LoadAsync(CancellationToken ct = default)
+    public Task<CliCredentials?> LoadAsync(CancellationToken ct = default) => LoadAsync(DeviceFlowClient.ExpiryLeeway, ct);
+
+    /// <summary>The same for a token that has to last for at least <paramref name="validFor"/>.</summary>
+    public async Task<CliCredentials?> LoadAsync(TimeSpan validFor, CancellationToken ct = default)
     {
         var stored = await ReadAsync(ct);
         if (stored is null)
             return null;
 
-        if (!IsExpiring(stored))
+        if (!CanRefresh(stored, validFor))
             return stored;
 
-        if (string.IsNullOrWhiteSpace(stored.RefreshToken))
+        // A caller may stop waiting, for example because its connection broke. The renewal goes on:
+        // the provider may already have replaced the refresh token, and the new one must reach the file.
+        return await RenewAsync(stored, validFor).WaitAsync(ct);
+    }
+
+    private async Task<CliCredentials?> RenewAsync(CliCredentials? stored, TimeSpan validFor)
+    {
+        // A refresh token works once. The service, `korat up` and any other command can all find the
+        // same expired sign-in at the same moment, and only one of them may renew it.
+        using var turn = await LockAsync(FilePath + ".lock", TurnLimit, TimeSpan.FromMilliseconds(100));
+        if (turn is null)
+            return stored;
+        stored = await ReadAsync(default);
+        if (stored is null || !CanRefresh(stored, validFor))
             return stored;
 
-        var refreshed = await _refresh(stored, ct);
+        var refreshed = await _refresh(stored, default);
         if (refreshed is null)
             return stored;
 
-        await SaveAsync(refreshed, ct);
-        return refreshed;
+        // `korat login` and `korat logout` do not wait for the provider. What they did meanwhile counts.
+        try
+        {
+            using var change = await HoldFileAsync();
+            var latest = await ReadAsync(default);
+            if (latest != stored)
+                return latest;
+
+            Write(refreshed);
+            return refreshed;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"warning: the renewed sign-in is not saved: {ex.Message} " +
+                "Run `korat login` if the hub refuses this computer.");
+            return stored;
+        }
+    }
+
+    private bool CanRefresh(CliCredentials creds, TimeSpan validFor) =>
+        IsExpiring(creds, validFor, _clock) && !string.IsNullOrWhiteSpace(creds.RefreshToken);
+
+    /// <summary>
+    /// Null when another process holds the lock for too long, or when the directory cannot be
+    /// written, so that a renewed sign-in could not be saved and would be lost.
+    /// </summary>
+    private static async Task<FileStream?> LockAsync(
+        string path, TimeSpan limit, TimeSpan pause, CancellationToken ct = default)
+    {
+        for (var waited = Stopwatch.StartNew(); waited.Elapsed < limit; await Task.Delay(pause, ct))
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // Another process has it.
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+        return null;
     }
 
     /// <summary>Удаляет файл с учётными данными, если он есть.</summary>
-    public void Delete()
+    public async Task DeleteAsync()
     {
-        if (File.Exists(FilePath))
-            File.Delete(FilePath);
+        if (!File.Exists(FilePath))
+            return;
+        using var change = await HoldFileAsync();
+        File.Delete(FilePath);
     }
 
     /// <summary>Истёк ли пропуск — с запасом, чтобы команда не осталась без него на середине.</summary>
-    internal static bool IsExpiring(CliCredentials creds) =>
-        creds.ExpiresAt - DeviceFlowClient.ExpiryLeeway <= DateTimeOffset.UtcNow;
+    internal static bool IsExpiring(CliCredentials creds, TimeSpan validFor = default, TimeProvider? clock = null) =>
+        creds.ExpiresAt - (clock ?? TimeProvider.System).GetUtcNow() <=
+        (validFor > DeviceFlowClient.ExpiryLeeway ? validFor : DeviceFlowClient.ExpiryLeeway);
 
-    private async Task<CliCredentials?> ReadAsync(CancellationToken ct)
+    /// <summary>
+    /// То, что лежит в файле, без обновления истёкшего пропуска. Для выхода: обновлять пропуск
+    /// ровно перед тем, как его выбросить, незачем.
+    /// </summary>
+    internal async Task<CliCredentials?> ReadAsync(CancellationToken ct)
     {
         if (!File.Exists(FilePath))
             return null;
@@ -200,7 +266,7 @@ public sealed class CredentialStore
             var client = new DeviceFlowClient(http, issuer: creds.Issuer, output: TextWriter.Null);
             return await client.RefreshAsync(creds, ct);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
             return null;
         }

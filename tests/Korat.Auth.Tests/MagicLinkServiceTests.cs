@@ -113,6 +113,18 @@ public class MagicLinkServiceTests
     }
 
     [Fact]
+    public async Task IssueAsync_AfterTheLinkWasUsed_SendsANewOne()
+    {
+        var (svc, _, mail) = Build();
+        await svc.IssueAsync("a@b.co", null, null, new Uri("https://test.local"), default);
+        Assert.NotNull(await svc.TryConsumeAsync(ExtractRawToken(mail.Sent[0].Url), null, null, default));
+
+        await svc.IssueAsync("a@b.co", null, null, new Uri("https://test.local"), default);
+
+        Assert.Equal(2, mail.Sent.Count);
+    }
+
+    [Fact]
     public async Task IssueAsync_RealSender503_RemovesOnlyFailedToken_AndImmediateRetrySucceeds()
     {
         var opts = new DbContextOptionsBuilder<KoratDbContext>()

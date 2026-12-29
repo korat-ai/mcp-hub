@@ -31,10 +31,8 @@ tests/
   Korat.Cli.Tests/
   Korat.Persistence.Tests/
   Korat.Auth.Tests/
-  Korat.Marketing.Tests/
   Korat.Cloud.ContractTests/
   Korat.Cloud.IntegrationTests/
-  Korat.EndToEnd.Tests/     gated end-to-end process test
 ```
 
 `Korat.slnx` contains the current build and unit/integration projects. The SPA
@@ -186,12 +184,12 @@ target is never trusted.
 - No NATS: local-development fallback, requiring both runtime peers on one
   Cloud instance.
 
-Runtime-to-runtime sessions can negotiate ECDH-derived per-session E2E. The CLI
-supports preference and requirement policies. HTTP and Space-MCP legs terminate
-at the Cloud and are intentionally not described as end-to-end encrypted.
+Sessions of `korat connect` are end-to-end encrypted with keys from an ECDH
+exchange that the publisher signs. HTTP and Space-MCP legs terminate at the Cloud
+and are intentionally not described as end-to-end encrypted.
 
 No relay payload is persisted. Telemetry must use explicit safe metadata and
-byte counts. Be careful when changing plaintext inspection: optional E2E frames
+byte counts. Be careful when changing plaintext inspection: E2E frames
 offer only their permitted cleartext metadata to the Cloud.
 
 ## Browser console

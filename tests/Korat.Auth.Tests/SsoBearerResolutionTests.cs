@@ -34,7 +34,7 @@ public sealed class SsoBearerResolutionTests
     {
         var person = UserId.New();
         var resolver = Build(
-            new StubSsoTokens(Token, new SsoPrincipal(Subject, "me@example.test", "dev-1", ["openid"])),
+            new StubSsoTokens(Token, new SsoPrincipal(Subject, "me@example.test", "dev-1", ["openid"], DateTimeOffset.MaxValue)),
             new StubSsoIdentities(Subject, person));
 
         var resolved = await resolver.ResolveAsync(WithBearer(Token), CancellationToken.None);
@@ -55,7 +55,7 @@ public sealed class SsoBearerResolutionTests
         // provider token could populate this database through the relay port, which has no
         // rate limit and no human in front of it.
         var resolver = Build(
-            new StubSsoTokens(Token, new SsoPrincipal(Subject, "me@example.test", "dev-1", ["openid"])),
+            new StubSsoTokens(Token, new SsoPrincipal(Subject, "me@example.test", "dev-1", ["openid"], DateTimeOffset.MaxValue)),
             NoSsoIdentities.Instance);
 
         Assert.Null(await resolver.ResolveAsync(WithBearer(Token), CancellationToken.None));
@@ -65,7 +65,7 @@ public sealed class SsoBearerResolutionTests
     public async Task A_token_the_validator_rejects_resolves_to_nobody()
     {
         var resolver = Build(
-            new StubSsoTokens(Token, new SsoPrincipal(Subject, null, null, [])),
+            new StubSsoTokens(Token, new SsoPrincipal(Subject, null, null, [], DateTimeOffset.MaxValue)),
             new StubSsoIdentities(Subject, UserId.New()));
 
         Assert.Null(await resolver.ResolveAsync(WithBearer("some.other.token"), CancellationToken.None));

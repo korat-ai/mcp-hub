@@ -16,12 +16,14 @@ import { useNow } from '@/hooks/useNow';
 import { useGrants } from '@/hooks/useGrants';
 import { useSessions } from '@/hooks/useSessions';
 import { usePersonalDecision } from '@/hooks/usePersonalDecision';
+import { usePendingRequests } from '@/hooks/usePendingRequests';
+import { useReviewedRequest } from '@/hooks/useReviewedRequest';
 import { useMe } from '@/account/hooks';
 import { getIdValue } from '@/lib/api';
 import { isOpenSession, shortId, visibleName } from '@/lib/format';
 import { computeSkew, deriveServerAvailability, isNodeOnline, type ServerAvailability } from '@/lib/presence';
 import { relativeFromNow } from '@/lib/time';
-import type { AccessRequestSummaryDto } from '@/types/api';
+import type { AccessRequestSummaryDto, PendingAccessRequestDto } from '@/types/api';
 import '@/styles/overview.css';
 
 export const Route = createFileRoute('/')({
@@ -86,11 +88,13 @@ function repeatedLabels(entries: { label: string; id: string }[], normalize: (te
   };
 }
 
-function PendingRequest({ accountId, profileRefreshing, spaceId, request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId }: {
+function PendingRequest({ accountId, profileRefreshing, spaceId, request, nowMs, focused, spaceName, availability, showClientId, showServerId, showRequestId, current, currentFailed }: {
   accountId?: string;
   profileRefreshing: boolean;
   spaceId: string;
   request: AccessRequestSummaryDto;
+  current?: PendingAccessRequestDto;
+  currentFailed: boolean;
   nowMs: number;
   focused: boolean;
   spaceName: string;
@@ -100,7 +104,8 @@ function PendingRequest({ accountId, profileRefreshing, spaceId, request, nowMs,
   showRequestId: boolean;
 }) {
   const requestId = getIdValue(request.id);
-  const { decision, decide, unavailable } = usePersonalDecision(accountId, spaceId, requestId);
+  const { decision, decide, reset, unavailable } = usePersonalDecision(accountId, spaceId, requestId);
+  const { shown, changed, review } = useReviewedRequest(current, { error: decision?.error, reset });
   const agentId = getIdValue(request.consumerId);
   const serverId = getIdValue(request.mcpServerId);
   const agentLabel = request.consumerDisplayName ?? shortId(agentId);
@@ -110,17 +115,31 @@ function PendingRequest({ accountId, profileRefreshing, spaceId, request, nowMs,
     agentLabel: showClientId ? `${agentLabel} (${agentId})` : agentLabel,
     serverLabel: showServerId ? `${serverLabel} (${serverId})` : serverLabel,
   };
+  // The overview and pending list refresh independently. Either can require
+  // review. Keep the command details out of the overview when joining them.
+  const cardRequest = {
+    ...request,
+    hasDefinitionChange: request.hasDefinitionChange || Boolean(current?.definitionChange),
+    reapprovalReason: current?.reapprovalReason ?? request.reapprovalReason,
+  };
   return (
-    <AccessRequestCard request={request} nowMs={nowMs} focused={focused}
+    <AccessRequestCard request={cardRequest} nowMs={nowMs} focused={focused}
       spaceName={spaceName} serverAvailability={availability}
       showClientId={showClientId} showServerId={showServerId} showRequestId={showRequestId}
-      onApprove={() => void decide('approve', labels)}
+      onApprove={() => {
+        if (current && !changed && !currentFailed) {
+          void decide('approve', { ...labels, definitionDigest: shown?.definition?.digest });
+        }
+      }}
+      definition={shown?.definition}
+      definitionState={currentFailed ? 'failed' : current ? 'ready' : 'loading'}
+      onReview={changed && current && decision?.status !== 'pending' ? review : undefined}
       onDeny={() => void decide('deny', labels)}
       disabled={unavailable || profileRefreshing}
       approvePending={decision?.status === 'pending' && decision.action === 'approve'}
       denyPending={decision?.status === 'pending' && decision.action === 'deny'}
       outcome={decision?.status === 'success' ? (decision.action === 'approve' ? 'approved' : 'denied') : undefined}
-      failure={decision?.status === 'error' ? decision.action : undefined}
+      failure={decision?.status === 'error' && !changed ? decision.action : undefined}
     />
   );
 }
@@ -136,6 +155,13 @@ export function Overview() {
   const nowMs = useNow(8_000);
   const grants = useGrants();
   const sessions = useSessions();
+  const accountId = me.isSuccess && !me.isPaused ? me.data.userId : undefined;
+  const activeSpace = space.isSuccess && !space.isPaused ? space.data : undefined;
+  const pendingDetails = usePendingRequests(
+    (activeSpace?.pendingAccessRequests ?? []).map(request => getIdValue(request.id)),
+    accountId,
+    activeSpace && getIdValue(activeSpace.id),
+  );
 
   // Skew is stable between fetches — derive once per serverTime change.
   const skewMs = useMemo(() => computeSkew(space.data?.serverTime), [space.data?.serverTime]);
@@ -268,7 +294,6 @@ export function Overview() {
 
   // Space polling cannot recover a failed profile read. Keep the retry mounted
   // through a second attempt and keep the rest of the overview available.
-  const accountId = me.isSuccess && !me.isPaused ? me.data.userId : undefined;
   const profileOffline = me.isPaused || space.isPaused;
   const canRetryAccount = !me.isFetching && !profileOffline;
   const pendingSection = pending.length > 0 && !accountId ? (
@@ -298,11 +323,15 @@ export function Overview() {
         <div className="overview-queue">
           {pending.map((request) => (
             <PendingRequest
-              key={`${getIdValue(s.id)}:${getIdValue(request.id)}`}
+              key={JSON.stringify([accountId, getIdValue(s.id), getIdValue(request.id)])}
               accountId={accountId}
               profileRefreshing={me.isFetching}
               spaceId={getIdValue(s.id)}
               request={request}
+              current={pendingDetails.isSuccess && !pendingDetails.isPaused
+                ? pendingDetails.data.find(row => getIdValue(row.id) === getIdValue(request.id))
+                : undefined}
+              currentFailed={pendingDetails.isError || pendingDetails.isPaused}
               nowMs={nowMs}
               focused={pending.length === 1}
               spaceName={s.displayName}

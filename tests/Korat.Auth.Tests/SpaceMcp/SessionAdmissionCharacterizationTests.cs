@@ -289,7 +289,7 @@ public partial class SessionAdmissionCharacterizationTests
 
         public Task RegisterNodeAsync(Node node) => throw new NotSupportedException();
         public Task<McpServer?> PublishMcpServerAsync(NodeId publisherNodeId, string displayName, string command, string args) => throw new NotSupportedException();
-        public Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(NodeId publisherNodeId, string displayName, string command, string args) => throw new NotSupportedException();
+        public Task<McpServerPublishOutcome> PublishMcpServerWithOutcomeAsync(NodeId publisherNodeId, string displayName, string command, string args, bool encryptedOnly = false) => throw new NotSupportedException();
         public Task<IReadOnlyList<Node>> ListNodesAsync() => throw new NotSupportedException();
         public Task<Node?> SetNodeNoteAsync(NodeId nodeId, string? note) => throw new NotSupportedException();
         public Task<IReadOnlyList<McpServer>> ListMcpServersAsync() => throw new NotSupportedException();
@@ -300,6 +300,8 @@ public partial class SessionAdmissionCharacterizationTests
         public Task<McpServer> CreateHttpMcpServerAsync(string displayName, string remoteUrl, string authMode, string? authHeaderName, string? secretHint) => throw new NotSupportedException();
         public Task<Grant> ApproveAccessRequestAsync(AccessRequestId accessRequestId, Korat.Domain.Auth.UserId userId) => throw new NotSupportedException();
         public Task DenyAccessRequestAsync(AccessRequestId accessRequestId, Korat.Domain.Auth.UserId userId) => throw new NotSupportedException();
+        public Task<Grant> ApproveReviewedAccessRequestAsync(AccessRequestId accessRequestId, Korat.Domain.Auth.UserId userId, string? reviewedDefinitionDigest) => throw new NotSupportedException();
+        public Task<IReadOnlyList<SessionId>> SuspendOutdatedGrantsAsync(McpServerId serverId) => throw new NotSupportedException();
         public Task<IReadOnlyList<Grant>> ListGrantsAsync() => throw new NotSupportedException();
         public Task<IReadOnlyList<SessionId>> RevokeGrantAsync(GrantId grantId, Korat.Domain.Auth.UserId userId) => throw new NotSupportedException();
         public Task<IReadOnlyList<AccessRequest>> ListAccessRequestsAsync() => throw new NotSupportedException();
@@ -510,7 +512,7 @@ public partial class SessionAdmissionCharacterizationTests
             public INodeGrain GetNodeGrain(string nodeId) => throw new NotSupportedException();
 
             public Task<Dictionary<string, string>> ResolveAgentNamesAsync(
-                IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct) =>
+                string spaceId, IEnumerable<string> agentClientIds, Dictionary<string, string> nodeNames, CancellationToken ct) =>
                 Task.FromResult(new Dictionary<string, string>(StringComparer.Ordinal));
         }
     }

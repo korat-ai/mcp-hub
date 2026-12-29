@@ -9,6 +9,7 @@ import { CliTokenList } from '@/account/CliTokenList';
 import {
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
@@ -19,6 +20,7 @@ export function CliTokensSection({ accountId }: { accountId: string }) {
     <Card>
       <CardHeader>
         <CardTitle>{t.tokens}</CardTitle>
+        <CardDescription>{t.tokensScope}</CardDescription>
       </CardHeader>
       <CardContent>
         <CliTokenList accountId={accountId} />

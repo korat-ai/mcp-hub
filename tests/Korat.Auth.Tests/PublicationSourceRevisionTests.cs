@@ -83,6 +83,24 @@ public sealed class PublicationSourceRevisionTests
             }.Count);
         });
 
+    [Fact]
+    public Task AnEncryptedOnlyServer_IsNoPublicationSource() =>
+        WithRepositoryAsync(async (repository, db) =>
+        {
+            var server = NewStdioServer();
+            await repository.UpsertMcpServerAsync(server);
+            var published = await ReadPublishedAsync(db, server);
+
+            server.EncryptedOnly = true;
+            await repository.UpsertMcpServerAsync(server);
+            Assert.Null(await PublicationSourceReader.ReadAsync(db, server.SpaceId, server.Id));
+
+            // The same definition runs, so the owner's earlier decision stands.
+            server.EncryptedOnly = false;
+            await repository.UpsertMcpServerAsync(server);
+            Assert.Equal(published.Revision, (await ReadPublishedAsync(db, server)).Revision);
+        });
+
     [Theory]
     [InlineData(McpServerAuthModes.Bearer)]
     [InlineData(McpServerAuthModes.Oauth)]

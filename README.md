@@ -72,8 +72,8 @@ Bootstrap__AdminEmail=you@example.com \
   dotnet run --project apps/Korat.Cloud
 ```
 
-Sign in at <http://localhost:5191/app/signin>, then authenticate the CLI in
-another terminal:
+Sign in at <http://localhost:5191/app/signin>. Then authenticate the CLI in
+another terminal and approve it in the browser:
 
 ```bash
 dotnet run --project apps/Korat.Cli -- login \
@@ -134,7 +134,7 @@ Connected OAuth clients live inside **Access**.
 - `src/Korat.Grains` and `src/Korat.GrainInterfaces` — Orleans control plane.
 - `src/Korat.Persistence` — EF Core/PostgreSQL persistence.
 - `src/Korat.Protocol` — gRPC relay and optional E2E protocol.
-- `tests` — unit, contract, integration, persistence, and end-to-end projects.
+- `tests` — unit, contract, integration, and persistence projects.
 
 Start with the [documentation index](docs/README.md), [developer onboarding](docs/dev/README.md),
 and [architecture](ARCHITECTURE.md).

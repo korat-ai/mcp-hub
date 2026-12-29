@@ -21,10 +21,12 @@
  *    (the secret field stays hidden, matching the oauth-mode field-visibility guard above).
  *  - An 'unknown' result leaves the current selection untouched and shows a manual-pick hint.
  *  - Re-blurring the same URL does not call detectAuth a second time.
+ *  - A result never replaces a mode the owner picked, nor applies to a URL that was since edited.
+ *  - Submit waits for the probe of the current URL; editing or closing the form ends the wait.
  */
 import { useState } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 const mockCreate = vi.fn();
@@ -49,6 +51,7 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 import { McpServerCreateForm } from './McpServerCreateForm';
+import { useCreateHttpMcpServer } from '@/hooks/useCreateHttpMcpServer';
 import { ApiError } from '@/lib/api';
 
 function makeQC() {
@@ -60,22 +63,24 @@ function makeQC() {
   });
 }
 
-function renderForm(onCreated: (serverId: string) => void = vi.fn()) {
+function renderForm(onCreated: (serverId: string, authorizeUrl?: string) => void = vi.fn()) {
   const qc = makeQC();
   function ControlledForm() {
     const [displayName, setDisplayName] = useState('');
-    return <McpServerCreateForm displayName={displayName} onDisplayNameChange={setDisplayName} onCreated={onCreated} />;
+    const create = useCreateHttpMcpServer();
+    return <McpServerCreateForm displayName={displayName} onDisplayNameChange={setDisplayName} create={create} onCreated={onCreated} />;
   }
-  render(
+  const view = render(
     <QueryClientProvider client={qc}>
       <ControlledForm />
     </QueryClientProvider>,
   );
-  return { onCreated };
+  return { ...view, onCreated };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockDetectAuth.mockResolvedValue({ authMode: 'none' });
 });
 
 describe('McpServerCreateForm — auth mode field visibility', () => {
@@ -213,30 +218,19 @@ describe('McpServerCreateForm — oauth mode', () => {
     expect(screen.queryByLabelText(/secret/i)).not.toBeInTheDocument();
   });
 
-  it('on success with an authorizeUrl, redirects the browser to it', () => {
-    const originalLocation = window.location;
-    // @ts-expect-error -- test-only reassignment of a readonly global
-    delete window.location;
-    // @ts-expect-error -- test-only stub
-    window.location = { ...originalLocation, href: '' };
-
-    mockCreate.mockImplementation(() => Promise.resolve({
+  it('delivers a successful OAuth authorization URL to the route for navigation', async () => {
+    mockCreate.mockResolvedValue({
       id: 'srv-1', displayName: 'my-oauth', transport: 'http_cloud', remoteUrl: 'https://mcp.example.test/',
       authMode: 'oauth', authHeaderName: null, hasSecret: false, secretHint: null, status: 'NeedsReauth',
       connect: { authorizeUrl: 'https://as.example.test/authorize?state=xyz', error: null },
-    }));
-    renderForm();
+    });
+    const { onCreated } = renderForm();
     fireEvent.change(screen.getByLabelText(/name/i), { target: { value: 'my-oauth' } });
     fireEvent.change(screen.getByLabelText(/remote url/i), { target: { value: 'https://mcp.example.test/' } });
     fireEvent.change(screen.getByLabelText(/auth/i), { target: { value: 'oauth' } });
     fireEvent.click(screen.getByRole('button', { name: /add http mcp server/i }));
 
-    return waitFor(() => {
-      expect(window.location.href).toBe('https://as.example.test/authorize?state=xyz');
-    }).finally(() => {
-      // @ts-expect-error -- restore
-      window.location = originalLocation;
-    });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('srv-1', 'https://as.example.test/authorize?state=xyz'));
   });
 
   it('on success with a connect.error, shows an inline message but still calls onCreated (the row exists in NeedsReauth)', async () => {
@@ -274,19 +268,47 @@ describe('McpServerCreateForm — auto-detect auth mode (onBlur)', () => {
     expect(screen.queryByLabelText(/secret/i)).not.toBeInTheDocument();
   });
 
-  it('blurring the Remote URL field selects "none" when detectAuth resolves none', async () => {
-    mockDetectAuth.mockResolvedValue({ authMode: 'none' });
+  it('selects "none" for the next URL when detectAuth resolves none', async () => {
+    mockDetectAuth.mockImplementation((url: string) =>
+      Promise.resolve({ authMode: url.includes('oauth') ? 'oauth' : 'none' }));
     renderForm();
+    const url = screen.getByLabelText(/remote url/i);
 
+    fireEvent.change(url, { target: { value: 'https://oauth.example.test/mcp' } });
+    fireEvent.blur(url);
+    await waitFor(() => expect(screen.getByLabelText(/auth/i)).toHaveValue('oauth'));
+
+    fireEvent.change(url, { target: { value: 'https://open.example.test/mcp' } });
+    fireEvent.blur(url);
+    await waitFor(() => expect(screen.getByLabelText(/auth/i)).toHaveValue('none'));
+  });
+
+  it('keeps the mode the owner picked before leaving the Remote URL field', async () => {
+    mockDetectAuth.mockResolvedValue({ authMode: 'oauth' });
+    renderForm();
     fireEvent.change(screen.getByLabelText(/auth/i), { target: { value: 'bearer' } });
-    fireEvent.change(screen.getByLabelText(/remote url/i), {
-      target: { value: 'https://mcp.example.test/mcp' },
-    });
+    fireEvent.change(screen.getByLabelText(/remote url/i), { target: { value: 'https://mcp.example.test/mcp' } });
     fireEvent.blur(screen.getByLabelText(/remote url/i));
 
-    await waitFor(() =>
-      expect((screen.getByLabelText(/auth/i) as HTMLSelectElement).value).toBe('none'),
-    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByLabelText(/auth/i)).toHaveValue('bearer');
+    expect(screen.getByLabelText(/secret/i)).toBeInTheDocument();
+  });
+
+  it('ignores a late result for a URL that is no longer in the field', async () => {
+    const results: Record<string, (value: { authMode: string }) => void> = {};
+    mockDetectAuth.mockImplementation((url: string) => new Promise((resolve) => { results[url] = resolve; }));
+    renderForm();
+    const url = screen.getByLabelText(/remote url/i);
+    fireEvent.change(url, { target: { value: 'https://slow.example.test/mcp' } });
+    fireEvent.blur(url);
+    fireEvent.change(url, { target: { value: 'https://fast.example.test/mcp' } });
+    fireEvent.blur(url);
+
+    await act(async () => results['https://fast.example.test/mcp']({ authMode: 'none' }));
+    await act(async () => results['https://slow.example.test/mcp']({ authMode: 'oauth' }));
+    expect(screen.getByLabelText(/auth/i)).toHaveValue('none');
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   it('an "unknown" result leaves the current auth selection untouched and shows a manual-pick hint', async () => {
@@ -339,5 +361,83 @@ describe('McpServerCreateForm — auto-detect auth mode (onBlur)', () => {
 
     await new Promise((r) => setTimeout(r, 0));
     expect(mockDetectAuth).not.toHaveBeenCalled();
+  });
+});
+
+describe('McpServerCreateForm — submit while the auth mode is being detected', () => {
+  let detected: (value: { authMode: string }) => void;
+
+  function submitFromUrlField() {
+    mockDetectAuth.mockImplementation(() => new Promise((resolve) => { detected = resolve; }));
+    mockCreate.mockResolvedValue({ id: 'srv_1', displayName: 'my-server', transport: 'http_cloud' });
+    const view = renderForm();
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'my-server' } });
+    const url = screen.getByLabelText(/remote url/i);
+    fireEvent.change(url, { target: { value: 'https://mcp.example.test/mcp' } });
+    fireEvent.blur(url);
+    fireEvent.click(screen.getByRole('button', { name: /add http mcp server/i }));
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /creating/i })).toBeDisabled();
+    return view;
+  }
+
+  it('registers the server with the detected mode, not the default one', async () => {
+    const { onCreated } = submitFromUrlField();
+    await act(async () => detected({ authMode: 'oauth' }));
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('srv_1'));
+    expect(mockDetectAuth).toHaveBeenCalledTimes(1);
+    expect(mockCreate.mock.calls).toEqual([[
+      { displayName: 'my-server', remoteUrl: 'https://mcp.example.test/mcp', authMode: 'oauth' },
+    ]]);
+  });
+
+  it('detects the mode when the form is submitted without leaving the URL field', async () => {
+    mockDetectAuth.mockResolvedValue({ authMode: 'oauth' });
+    mockCreate.mockResolvedValue({ id: 'srv_1', displayName: 'my-server', transport: 'http_cloud' });
+    renderForm();
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'my-server' } });
+    const url = screen.getByLabelText(/remote url/i);
+    fireEvent.change(url, { target: { value: 'https://mcp.example.test/mcp' } });
+    fireEvent.submit(url.closest('form')!);
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ authMode: 'oauth' })));
+  });
+
+  it('asks for the mode once when it could not be detected, then registers what the owner confirms', async () => {
+    submitFromUrlField();
+    await act(async () => detected({ authMode: 'unknown' }));
+    expect(screen.getByRole('status')).toHaveTextContent(/couldn't detect/i);
+    expect(mockCreate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /add http mcp server/i }));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ authMode: 'none' })));
+    expect(mockDetectAuth).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not register anything after the owner changed the form during the wait', async () => {
+    submitFromUrlField();
+    fireEvent.change(screen.getByLabelText(/auth/i), { target: { value: 'bearer' } });
+    expect(screen.getByRole('button', { name: /add http mcp server/i })).toBeDisabled(); // a secret is now required
+    fireEvent.change(screen.getByLabelText(/secret/i), { target: { value: 'sk-token' } });
+    expect(screen.getByRole('button', { name: /add http mcp server/i })).toBeEnabled();
+    await act(async () => detected({ authMode: 'oauth' }));
+
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/auth/i)).toHaveValue('bearer');
+  });
+
+  it('does not submit the earlier controlled display name if edited during the probe', async () => {
+    submitFromUrlField();
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'updated-name' } });
+    await act(async () => detected({ authMode: 'oauth' }));
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/^name$/i)).toHaveValue('updated-name');
+  });
+
+  it('does not register anything after the form was closed during the wait', async () => {
+    const { unmount } = submitFromUrlField();
+    unmount();
+    await act(async () => detected({ authMode: 'none' }));
+    expect(mockCreate).not.toHaveBeenCalled();
   });
 });

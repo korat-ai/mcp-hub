@@ -29,7 +29,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        # macOS is checked on a local Mac: #386.
+        os: [ubuntu-24.04, windows-2025]
     steps:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,3 +51,42 @@ jobs:
           [Environment]::SetEnvironmentVariable("DOTNET_ROOT_$env:RUNNER_ARCH", $env:DOTNET_ROOT)
           $python = if ($IsWindows) { 'python' } else { 'python3' }
           & $python tests/release/check_product_tests.py (Join-Path $env:RUNNER_TEMP 'publisher-results') --project Korat.Cli.Tests
+
+  # The whole suite, as test-server.yml runs it on Linux. Cases that need another system are skipped.
+  cli_windows:
+    name: Korat.Cli.Tests (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Test
+        shell: pwsh
+        run: |
+          # The child apphosts check DOTNET_ROOT_<ARCH> before setup-dotnet's DOTNET_ROOT.
+          [Environment]::SetEnvironmentVariable("DOTNET_ROOT_$env:RUNNER_ARCH", $env:DOTNET_ROOT)
+          dotnet test tests/Korat.Cli.Tests --logger "trx;LogFileName=cli.trx" --results-directory "$env:RUNNER_TEMP/cli"
+          exit $LASTEXITCODE
+
+      - name: List what ran and what was skipped
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          [xml]$run = Get-Content -Raw "$env:RUNNER_TEMP/cli/cli.trx"
+          $counters = $run.TestRun.ResultSummary.Counters
+          $results = @($run.TestRun.Results.UnitTestResult)
+          $skipped = @($results | Where-Object outcome -eq 'NotExecuted')
+          $lines = @("Found $($counters.total), ran $($counters.executed), passed $($counters.passed), failed $($counters.failed), skipped $($skipped.Count).", "")
+          $lines += $skipped | Sort-Object testName | ForEach-Object { "- $($_.testName): $($_.Output.ErrorInfo.Message)" }
+          $lines | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ([int]$counters.executed -eq 0) { throw 'No test ran.' }

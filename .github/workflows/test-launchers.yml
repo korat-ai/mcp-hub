@@ -1,0 +1,83 @@
+name: Test npx and uvx
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-launchers.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'apps/Korat.Cli/**'
+      - 'tests/Korat.Cli.Tests/LauncherTests.cs'
+      - 'tests/launchers/**'
+
+permissions:
+  contents: read
+
+jobs:
+  launchers:
+    name: npx and uvx (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      # npx comes with Node.
+      - name: Install Node 24.24.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+
+      - name: Install uv 0.14.0 and Python 3.13.18
+        run: |
+          pipx install uv==0.14.0
+          uv python install 3.13.18
+          npx --version
+          uvx --version
+
+      - name: Pack the servers
+        env:
+          PACKAGES: ${{ runner.temp }}/korat launchers
+        run: |
+          mkdir "$PACKAGES"
+          npm pack ./tests/launchers/npm --pack-destination "$PACKAGES"
+          uv build --wheel tests/launchers/python --out-dir "$PACKAGES"
+
+      - name: Build
+        run: dotnet build tests/Korat.Cli.Tests
+
+      # Without the network, see LauncherTests. Whatever fails here is not a download.
+      - name: Test
+        env:
+          KORAT_TEST_LAUNCHERS: ${{ runner.temp }}/korat launchers
+          UV_PYTHON: 3.13.18
+        run: |
+          dotnet test tests/Korat.Cli.Tests --no-build --filter FullyQualifiedName~LauncherTests \
+            --logger "console;verbosity=normal" | tee "$RUNNER_TEMP/launchers.log"
+          # Every one of them has to pass. A test that was skipped or is gone has checked nothing.
+          for launcher in npx uvx; do
+            for test in "A_server_receives_the_approved_arguments_and_answers(launcher: \"$launcher\")" \
+              "After_the_stop_nothing_of_it_is_left(launcher: \"$launcher\", behaviour: \"\")" \
+              "After_the_stop_nothing_of_it_is_left(launcher: \"$launcher\", behaviour: \"ignore-stdin\")"; do
+              grep -qF " Passed Korat.Cli.Tests.LauncherTests.$test [" "$RUNNER_TEMP/launchers.log" ||
+                { echo "Not checked: $test" >&2; exit 1; }
+            done
+          done

@@ -156,7 +156,7 @@ internal static class McpOAuthConnectActionBuilder
 
         var pending = new Korat.GrainInterfaces.PendingOAuthState(
             server.Id.Value, ownerUserId, server.SpaceId.Value, verifier,
-            metadata.Issuer, metadata.AuthorizationEndpoint, metadata.TokenEndpoint, clientId, clientSecret);
+            metadata.Issuer, metadata.AuthorizationEndpoint, metadata.TokenEndpoint, clientId, clientSecret, server.RemoteUrl);
         await clusterClient.GetGrain<Korat.GrainInterfaces.IPendingOAuthGrain>(state).InitializeAsync(pending, PendingOAuthTtl);
         await clusterClient.GetGrain<Korat.GrainInterfaces.IPendingOAuthPointerGrain>(server.Id.Value).SetCurrentStateAsync(state, PendingOAuthTtl);
 
@@ -324,6 +324,11 @@ public static class McpOAuthEndpoints
             if (!McpServerAuthModes.IsOAuth(server.AuthMode))
                 return Results.Redirect($"/app/servers/{serverId}?connected=false&reason=not_oauth");
 
+            // The owner consented for the address the server had then. A token issued for it must
+            // not be sent to an address the server was moved to in the meantime.
+            if (confirmed.RemoteUrl is not null && server.RemoteUrl != confirmed.RemoteUrl)
+                return Results.Redirect($"/app/servers/{serverId}?connected=false&reason=superseded");
+
             McpOAuthTokenResult tokenResult;
             try
             {
@@ -339,6 +344,11 @@ public static class McpOAuthEndpoints
                 logger.LogWarning("OAuth token exchange failed serverId={ServerId} reason={Reason}", serverId, ex.Message);
                 return Results.Redirect($"/app/servers/{serverId}?connected=false&reason=token_exchange_failed");
             }
+
+            // The exchange can take seconds, so look again before storing anything.
+            var current = await repository.GetMcpServerAsync(mcpServerId, ct);
+            if (current is null || current.RemoteUrl != server.RemoteUrl || current.AuthMode != server.AuthMode)
+                return Results.Redirect($"/app/servers/{serverId}?connected=false&reason=superseded");
 
             var doc = new McpOAuthTokenDocument(
                 tokenResult.AccessToken, tokenResult.RefreshToken, tokenResult.AccessExpiry,

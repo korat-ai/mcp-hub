@@ -44,4 +44,36 @@ public sealed class ConnectConsumerModeDisabledTests
         // and it must keep working.
         Assert.False(ConnectCommand.IsConsumerMode(bridge: false, space: false, send: null, waitResponse: false));
     }
+
+    // The next two start the real executable. `korat connect` is the encrypted connector now, and
+    // it has none of the retired options: an old configuration must stop, not run in another way.
+    [Theory]
+    [InlineData("--bridge")]
+    [InlineData("--space")]
+    [InlineData("--send", "hello")]
+    [InlineData("--e2e=off")]
+    [InlineData("--e2e=require")]
+    public async Task ARetiredOption_StopsTheCommand(params string[] retired)
+    {
+        await using var home = new KoratHome();
+
+        var run = await home.RunAsync(["connect", "files", "--agent", "claude", .. retired]);
+
+        Assert.Equal(1, run.ExitCode);
+        Assert.Contains(retired[0].Split('=')[0], run.Error);
+    }
+
+    [Fact]
+    public async Task Help_DescribesTheEncryptedConnector()
+    {
+        await using var home = new KoratHome();
+
+        var help = string.Join(' ', (await home.RunAsync("connect", "--help")).Output
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+        Assert.Contains("end-to-end encryption", help);
+        Assert.Contains("--setup", help);
+        Assert.DoesNotContain("--e2e", help);
+        Assert.DoesNotContain("--bridge", help);
+    }
 }

@@ -102,6 +102,13 @@ public sealed class SessionAdmission(
             return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerNeedsReauth)) : AccessDenied;
         }
 
+        // Such a session would end in the hub. The runtime refuses it anyway, but without a reason
+        // that the client can show.
+        if (server.EncryptedOnly && principal.BindPolicy == ConsumerBindPolicy.ServerMinted)
+        {
+            return member is null ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.EncryptionRequired)) : AccessDenied;
+        }
+
         // G9: use the targeted repository query instead of listing all grants and scanning.
         // GetActiveGrantAsync is already on IMetadataRepository (see SpaceGrain usage).
         var agentClientId = principal.ConsumerId;
@@ -123,8 +130,8 @@ public sealed class SessionAdmission(
         // an arbitrary CLI-namespace identity to AggregatorSentinelNodeId, and because
         // ConsumerGrain.RegisterAsync overwrites the whole state unconditionally, a race with a
         // NodeTofu caller's first-use TOFU bind could hijack the real node's agent-client identity.
-        // NodeTofu may never present cagg_; ServerMinted may never present anything BUT cagg_.
-        if (principal.BindPolicy == ConsumerBindPolicy.ServerMinted
+        // NodeTofu may never present cagg_; the others may never present anything BUT cagg_.
+        if (principal.BindPolicy != ConsumerBindPolicy.NodeTofu
             && !agentClientId.Value.StartsWith("cagg_", StringComparison.Ordinal))
         {
             return new AdmissionResult.Denied("reserved_agent_client_namespace");
@@ -198,9 +205,10 @@ public sealed class SessionAdmission(
         // ServerMinted identity already bound to a DIFFERENT, non-sentinel node (a hijack attempt,
         // or a stale bind from before this identity existed) is rejected rather than silently
         // re-pointed.
-        var boundTargetNodeId = principal.BindPolicy == ConsumerBindPolicy.ServerMinted
-            ? AggregatorSentinelNodeId
-            : principal.RequestingNodeId;
+        // The stream of an app (AppStream) shares that bind: it is the same identity.
+        var boundTargetNodeId = principal.BindPolicy == ConsumerBindPolicy.NodeTofu
+            ? principal.RequestingNodeId
+            : AggregatorSentinelNodeId;
         try
         {
             var agentClientState = await clusterClient.GetGrain<IConsumerGrain>(agentClientId.Value).GetAsync();

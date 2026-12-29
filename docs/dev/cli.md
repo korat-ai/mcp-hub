@@ -15,7 +15,7 @@ This document is the deep-dive companion for engineers working on or integrating
 2. [Identity and Config Model](#2-identity-and-config-model)
 3. [Login — Device Flow](#3-login--device-flow)
 4. [Runtime Lifecycle — `up`](#4-runtime-lifecycle--up-and-service)
-5. [`connect` and the Stdio Bridge](#5-connect-and-the-stdio-bridge)
+5. [`connect` — Encrypted Access for One App](#5-connect--encrypted-access-for-one-app)
 6. [`mcp add` — Local Registration and Cloud Publish](#6-mcp-add--local-registration-and-cloud-publish)
 7. [`upgrade` — Self-Updating Binary](#7-upgrade--self-updating-binary)
 8. [Distribution Pipeline](#8-distribution-pipeline)
@@ -33,16 +33,12 @@ korat
   login       Authenticate with Korat Cloud via the device flow
   logout      Remove the stored credentials from this machine
   up          Start a publisher runtime in the foreground
-  connect     Request access to a published MCP server
+  connect     Use a published MCP server from an app, end-to-end encrypted
   mcp
     add       Publish a local MCP server
     add-http  Register a cloud-hosted HTTP MCP server
     remove    Unpublish (hard-delete) a local MCP server
     list      List real local/cloud availability
-  agent       Optional agent-platform module
-    add       Register an inference agent (Inference Point)
-    list      List local points and the hosted roster
-    remove    Remove an inference agent
   service
     run       Start the publisher runtime daemon (invoked by the OS unit)
     install   Install the publisher runtime daemon
@@ -51,12 +47,12 @@ korat
     status    Show the installed daemon's status
   status      Show runtime and MCP server availability
   runtimes    List publisher runtimes (`nodes` compatibility alias)
+    prune     Delete stale internal consumer identities
   runtime
     note      Set an owner note (`node` compatibility alias)
   doctor      Diagnose common setup problems
   version     Print the CLI version and embedded commit sha
   upgrade     Upgrade korat to the latest release
-  feedback    Send feedback to the Korat team
 ```
 
 ### Command map
@@ -72,10 +68,6 @@ graph LR
     mcp --> mcpaddhttp["mcp add-http"]
     mcp --> mcpremove["mcp remove"]
     mcp --> mcplist["mcp list"]
-    korat --> agent
-    agent --> agentadd["agent add"]
-    agent --> agentlist["agent list"]
-    agent --> agentremove["agent remove"]
     korat --> service
     service --> svcrun["service run"]
     service --> svcinstall["service install"]
@@ -84,19 +76,27 @@ graph LR
     service --> svcstatus["service status"]
     korat --> status
     korat --> runtimes
+    runtimes --> runtimesprune["runtimes prune"]
     korat --> runtime
     runtime --> runtimenote["runtime note"]
     korat --> doctor
     korat --> version
     korat --> upgrade
-    korat --> feedback
 ```
 
-`nodes` and `node` remain aliases for `runtimes` and `runtime`. The `agent`
-group is an optional product module; its CLI contracts remain available even
-when the default browser navigation hides the module.
+`nodes` and `node` remain aliases for `runtimes` and `runtime`.
 
-> The CLI also embeds an Inference client surface (`apps/Korat.Cli/Inference/`: `ClaudeInferenceProvider`, `InferenceProviderFactory`, etc.) used by `agent` Inference Points; it is not a top-level command and is documented with the inference feature specs.
+### Exit codes
+
+Every command exits with `0` when it did what was asked and with `1` when it
+failed. `status`, `mcp list` and `runtimes` fail without credentials.
+`service install` and `service reinstall` fail when the service manager does not
+start the runtime. `service run` and `up` keep reconnecting instead of failing,
+except when the hub ends the sign-in (see [section 4](#4-runtime-lifecycle--up-and-service)).
+
+A handler reports a failure by setting `Environment.ExitCode`. `Program.cs`
+returns that value, because the runtime ignores it when the entry point returns
+one of its own.
 
 ### Flag reference
 
@@ -104,39 +104,33 @@ when the default browser navigation hides the module.
 |---|---|---|---|---|
 | `login` | `--cloud` | `string` | `https://my.korat.ai` | Korat Cloud base URL |
 | `login` | `--grpc` | `string?` | derived | Override gRPC gateway URL |
-| `login` | `--issuer` | `string?` | `$KORAT_SSO_ISSUER` or `https://id.korat.dev/` | Sign-in provider to authenticate against |
+| `login` | `--issuer` | `string?` | `$KORAT_SSO_ISSUER`, or what the hub says | Sign-in provider to authenticate against |
 | `login` | `--no-browser` | `bool` | `false` | Print URL instead of opening browser |
-| `up` | `--name` | `string?` | `$COMPUTERNAME` | Publisher runtime display name |
-| `up` | `--serve` | `string?` | none | Display name of locally-registered MCP server to bridge |
-| `connect` | `server-name` | argument | required (single-server mode) | Target MCP server display name |
-| `connect` | `--send` | `string?` | none | **Test/smoke-check only** — send this text frame after session opens (automated E2E / smoke check; use `--bridge` for real usage) |
-| `connect` | `--wait-response` | `bool` | `false` | Wait for one response frame, print as UTF-8, exit (used together with `--send`) |
-| `connect` | `--bridge` | `bool` | `false` | Long-lived stdio bridge mode (Claude Desktop / MCP clients) |
-| `connect` | `--space` | `bool` | `false` | Space aggregation mode — connect to ALL granted servers at once |
-| `connect` | `--agent` | `string?` | `default` | Stable consumer name; use a distinct explicit name for each MCP client |
-| `connect` | `--agent-client-id` | `string?` | local `NodeId` | Override the agent-client identity (single-server mode) |
+| `up` | `--name` | `string?` | machine name | Publisher runtime display name |
+| `up` | `--serve` | `string?` | all servers | Serve only this locally registered MCP server |
+| `connect` | `server-name` | argument | required | Name of the MCP server in the Space |
+| `connect` | `--agent` | `string` | required | Name of the app; each has its own sign-in and permissions |
+| `connect` | `--setup` | `bool` | `false` | Sign the app in, ask for permission and check the server's key |
+| `connect` | `--publisher-key` | `string?` | key of the first session | Trust only this key (`SHA256:…`) |
+| `connect` | `--cloud`, `--grpc` | `string?` | hub in use on this computer | With `--setup`: the hub and its relay gateway |
+| `connect` | `--no-browser` | `bool` | `false` | With `--setup`: only print the addresses to open |
 | `mcp add` | `name` | argument | required | Server display name |
 | `mcp add` | `--command` | `string` | required | Full launch command (executable + args) |
+| `mcp add` | `--encrypted-only` | `bool?` | keep, `false` for a new server | Refuse every session that is not end-to-end encrypted |
 | `mcp add-http` | `name`, `--url` | strings | required | Register an HTTP MCP endpoint with no publisher runtime |
+| `mcp add-http` | `--oauth`, `--bearer`, `--header <name>` | — | no auth | How the hub authenticates to the endpoint |
+| `mcp add-http` | `--secret` | `string?` | prompt | Value for `--bearer` or `--header`; `-` reads it from stdin |
 | `mcp remove` | `name` | argument | required | Server display name (case-insensitive); hard-deletes the local registration |
 | `mcp list` | `--ids` | `bool` | `false` | Include stable server IDs in human output |
 | `mcp list` | `--json` | `bool` | `false` | Emit IDs, transport, stored state, and derived availability |
+| `mcp list` | `--no-emoji` | `bool` | `false` | ASCII symbols instead of emoji |
+| `status`, `doctor` | `--json` | `bool` | `false` | Emit machine-readable output |
 | `runtimes` | `--all` | `bool` | `false` | Include internal consumer-identity rows for diagnostics |
 | `runtimes` | `--json` | `bool` | `false` | Emit machine-readable runtime diagnostics |
-| `agent add` | `name` | argument | required | Agent name — becomes the `{agent_name}` segment in the inference URL |
-| `agent add` | `--kind` | `string` | `claude` | Agent binary kind (currently `claude`) |
-| `agent list` | `--json --include-hosted` | `bool` | `false` | Opt into a structured document containing local points and hosted agents |
-| `agent remove` | `name` | argument | required | Agent name (case-insensitive) |
+| `runtime note` | `[name] text` | argument | required | Set the owner note; empty text clears it |
+| `runtime note` | `--id` | `string?` | none | Target runtime by ID, for names that are not unique |
 | `service install` / `uninstall` / `reinstall` / `run` / `status` | — | — | — | Manage the OS-level publisher runtime daemon (launchd / systemd / Scheduled Task); no flags |
-| `feedback` | `message` | argument (`string[]`) | required | Free-text feedback message |
-| `feedback` | `--no-logs` | `bool` | `false` | Omit recent local logs from the feedback bundle |
 | `upgrade` | `--yes` | `bool` | `false` | Skip confirmation prompt |
-
-`--send` implies `--wait-response`. `--bridge` is mutually exclusive with `--send` and `--wait-response`; the CLI rejects all three combinations early.
-
-`--space` requires `--bridge`, must NOT be given a `server-name` argument, and cannot be combined with `--send` or `--wait-response`. These constraints are enforced before any network call.
-
-The approval wait in `connect` defaults to five minutes (`DefaultApprovalTimeout`). It is overridable for tests via the environment variable `KORAT_CONNECT_APPROVAL_TIMEOUT_SECONDS`.
 
 ---
 
@@ -148,17 +142,21 @@ The CLI maintains two separate on-disk stores with distinct security properties.
 
 | File | Class | Content | Unix mode |
 |---|---|---|---|
-| `~/.korat/credentials` | `CliCredentials` | Bearer token, scope, expiry, cloud URL | `0600` (atomic temp-rename write) |
+| `~/.korat/credentials` | `CliCredentials` | Access and refresh token, scope, expiry, cloud URL, issuer | `0600` (atomic temp-rename write) |
+| `~/.korat/credentials.lock` | — | Empty. Lets one process at a time renew the sign-in | umask |
+| `~/.korat/credentials.write.lock` | — | Empty. Lets one process at a time change `credentials` | umask |
 | `config.json` (see paths below) | `LocalIdentity` | NodeId, CloudUrl, CloudGrpcUrl, SpaceId, McpServers | `0600` |
 
 `CliCredentials` is a positional record defined in `apps/Korat.Cli/Auth/CredentialStore.cs`:
 
 ```csharp
 public sealed record CliCredentials(
-    string CliToken,
+    string AccessToken,
     string Scope,
     DateTimeOffset ExpiresAt,
-    string CloudUrl);
+    string CloudUrl,
+    string? RefreshToken = null,
+    string? Issuer = null);
 ```
 
 `LocalIdentity` is a mutable class defined in `apps/Korat.Cli/Commands/LocalIdentityStore.cs`:
@@ -166,7 +164,7 @@ public sealed record CliCredentials(
 ```csharp
 public sealed class LocalIdentity
 {
-    public string SpaceId { get; set; }      // "default" until cloud-assigned
+    public string SpaceId { get; set; }      // empty until the first connect
     public string NodeId { get; set; }       // stable UUID-like identifier
     public string CloudUrl { get; set; }     // REST base URL
     public string CloudGrpcUrl { get; set; } // gRPC gateway URL (separate port)
@@ -195,9 +193,10 @@ The credentials file always lives at `~/.korat/credentials` regardless of platfo
 ```mermaid
 flowchart TD
     A["korat login --cloud &lt;url&gt;\n[--grpc &lt;url&gt;]"] --> B["DeviceFlowClient.LoginAsync()"]
-    B --> C["CredentialStore.SaveAsync()\n~/.korat/credentials\nmode 0600"]
-    B --> D["GET /api/auth/me\n(Bearer token)\nprint email"]
-    A --> E["LoginCommand.ResolveGrpcUrl()"]
+    B --> D["GET /api/auth/me\n(Bearer token)"]
+    D -->|"401 or 403"| X["exit 1\nboth files unchanged"]
+    D -->|"accepted or unreachable"| C["CredentialStore.SaveAsync()\n~/.korat/credentials\nmode 0600"]
+    C --> E["LoginCommand.ResolveGrpcUrl()"]
     E -->|"scheme == https"| F["https://&lt;host&gt;:8443"]
     E -->|"scheme == http"| G["http://&lt;host&gt;:5192"]
     E -->|"--grpc flag set"| H["use verbatim"]
@@ -221,15 +220,53 @@ To override the gRPC URL (e.g. during local development):
 korat login --cloud http://localhost:5191 --grpc http://localhost:5192
 ```
 
-### Corruption recovery
+### A config.json that cannot be read
 
-If `config.json` fails JSON deserialization, `LocalIdentityStore.LoadOrCreate` backs the corrupt file up with a timestamp suffix (e.g. `config.json.bak.20260602120000`) and mints a fresh identity. A fresh identity defaults `CloudUrl` to `http://localhost:5191`; run `korat login` again to re-point it at the real cloud.
+The CLI creates a new identity only when no `config.json` exists. When the file
+exists but cannot be read or parsed, every command that needs it leaves it
+untouched, prints its path and the reason, and exits with `1`. A new identity in
+its place would be a different runtime with no servers, and the ones registered on
+this machine would be lost. `korat version`, `--version` and `--help` do not need
+the file.
+
+To recover, repair the file, or move it aside and run `korat login` to start over
+with a new identity.
+
+A running daemon skips a config change that it cannot parse and picks the file up
+again once it is whole.
+
+### One hub at a time
+
+`credentials` and `config.json` both name the hub they belong to.
+`NodeGatewayConnection.ConnectAsync` refuses to open a stream when their origins
+(scheme, host and port) differ, so one hub never sees the token of another.
+
+`korat login --cloud` for another hub updates both files. A running daemon then
+moves to that hub by itself; `korat up` moves on its next reconnect. Editing only
+`config.json` redirects nothing.
 
 ---
 
 ## 3. Login — Device Flow
 
-`korat login` runs the OAuth 2.0 Device Authorization Grant (RFC 8628) **against the Korat sign-in provider**, not against the hub. The hub does not issue the pass any more — it only verifies the signature on one the provider issued (see `SsoTokenValidator` and the third branch of `PolymorphicAuthResolver`).
+`korat login` runs the OAuth 2.0 Device Authorization Grant (RFC 8628). Where it runs depends on the hub:
+
+| Hub | Who approves and issues the token | Client class |
+|---|---|---|
+| Has `Sso:Issuer` | The sign-in provider. The hub only verifies the signature (see `SsoTokenValidator` and the third branch of `PolymorphicAuthResolver`) | `DeviceFlowClient` |
+| Has none | The hub itself, on its page `/app/cli/authorize` | `HubSignIn` |
+
+The CLI asks `GET /api/auth/cli/sign-in`, which answers `{"method":"provider"}` or `{"method":"hub"}`. It does not ask when `--issuer` or `$KORAT_SSO_ISSUER` names a provider. A hub that does not answer the question, for example an older one, is treated like one with a provider. The answer deliberately has no provider address: a hub must not be able to send people to an address of its choice.
+
+`DeviceApproval` is the part that both share: it shows the code, opens the browser and polls.
+
+### Sign-in at the hub
+
+The hub issues a `korat_cli_…` token. It has no refresh token, because the hub extends it while it is used: it ends after 90 days without use, and after 365 days in any case (`CliTokenService`). The stored `ExpiresAt` is the second date, since only that one is final. The token appears in the console under **Account → CLI tokens**. Revoking it there or with `korat logout` closes the runtime's stream at once.
+
+While the person decides, a hub that is busy or restarting (429, 5xx, no connection, no answer within 20 seconds) does not end the sign-in. The CLI asks again until the code expires.
+
+### Sign-in at a provider
 
 The flow is orchestrated by `DeviceFlowClient` in `apps/Korat.Cli/Auth/DeviceFlowClient.cs`, then `LoginCommand.ExecuteAsync` in `apps/Korat.Cli/Commands/LoginCommand.cs` wraps it to save credentials and stitch config.
 
@@ -267,10 +304,13 @@ sequenceDiagram
             note over CLI: interval += 5 s
         else approved
             IdP-->>CLI: 200 {access_token, refresh_token, scope, expires_in}
-            CLI->>CS: SaveAsync(CliCredentials) → ~/.korat/credentials 0600
             CLI->>Cloud: GET /api/auth/me (Bearer access_token)
-            Cloud-->>CLI: {email}  (or 401 — account not linked here yet)
-            CLI->>IS: Save(identity with CloudUrl + CloudGrpcUrl)
+            alt 401 or 403
+                CLI->>U: error message, exit 1, nothing saved
+            else {email}, or hub not reachable
+                CLI->>CS: SaveAsync(CliCredentials) → ~/.korat/credentials 0600
+                CLI->>IS: Save(identity with CloudUrl + CloudGrpcUrl)
+            end
         else access_denied / expired_token / invalid_grant
             IdP-->>CLI: 400 {error: "..."}
             CLI->>U: throw / error message
@@ -281,28 +321,34 @@ sequenceDiagram
 
 Key implementation details:
 
-- **The provider does not send `interval`.** Verified live on `id.korat.dev`: the `/connect/device` response has no such field. RFC 8628 §3.2 allows that and mandates a client-side default of 5 seconds — `DeviceFlowClient.DefaultPollIntervalSeconds`. Without the substitution the poll loop would run with no pause at all. When the provider *does* send an interval, it wins.
+- **The provider does not send `interval`.** Verified live on `id.korat.dev`: the `/connect/device` response has no such field. RFC 8628 §3.2 allows that and mandates a client-side default of 5 seconds — `DeviceApproval.DefaultPollIntervalSeconds`. Without the substitution the poll loop would run with no pause at all. When the provider *does* send an interval, it wins.
 - On `slow_down` the client adds 5 seconds per RFC 8628 §3.5, and the increment compounds across repeats. The loop runs until the device code's `expires_in` deadline passes.
 - The four poll outcomes are told apart deliberately, because a person needs to hear something different for each: keep waiting, slow down, *you* refused, the code expired. Anything else the provider returns (live it is `invalid_grant` for a code it does not know) is reported as itself rather than dressed up as expiry.
 - `BrowserLauncher.TryOpen` (in `apps/Korat.Cli/Util/BrowserLauncher.cs`) uses `open` on macOS, `xdg-open` on Linux, and `UseShellExecute = true` on Windows. Failure is swallowed; the URL is always printed independently.
 - Both tokens are written via an atomic temp-file rename: `CredentialStore.SaveAsync` opens a sibling `.credentials.<random>.tmp` with `UnixCreateMode = 0600` before writing any bytes, then renames it over the final path. This eliminates the window where another local user could read them at a looser umask.
-- After a successful login, `LoginCommand.ExecuteAsync` calls `/api/auth/me` with the bearer token to print the account email. A 401 here is not a login failure — it means the provider account is not linked to a hub account yet, and the CLI says so and names the browser sign-in that links it. Credentials are saved either way.
+- Before it saves anything, `LoginCommand.ExecuteAsync` asks the hub at `/api/auth/me` whether it accepts the token. On a 401 or 403 the login fails with exit code 1, and the previous credentials and configuration stay as they were. The hub gives the same answer in two situations, so the message names both: it is not configured to accept sign-ins from this provider (`Sso:Issuer`), or the provider account is not linked to a Korat account yet, which one browser sign-in at `/signin/korat` fixes. A hub that cannot be reached has rejected nothing, and the credentials are saved.
 - Scope is not a CLI parameter: it is fixed at `openid email offline_access`. `email` is what lets the hub name the person; `offline_access` is what makes the provider issue a refresh token at all.
 
 ### Renewal
 
 The access token lives hours, not forever, so `CredentialStore.LoadAsync` renews it in place: if the token is expired (or within `DeviceFlowClient.ExpiryLeeway` of expiring), it exchanges the refresh token via `grant_type=refresh_token` and saves the result. Every command already calls `LoadAsync`, so none of them has to know about expiry.
 
-Two properties are easy to get wrong and are covered by tests:
+Three properties are easy to get wrong and are covered by tests:
 
 - The provider **rolls** the refresh token — the response carries a new one and the old is dead after the exchange. Storing the old one breaks the *next* renewal, hours later, with nothing wrong at the moment of the bug.
-- When renewal fails (provider unreachable, session ended), the store keeps the expired credentials rather than deleting them. A provider outage must not read as "you were never logged in". `korat doctor` then reports `renewal did not succeed` rather than a bare "expired".
+- When renewal fails (provider unreachable, no answer within 15 seconds, session ended), the store keeps the expired credentials rather than deleting them. A provider outage must not read as "you were never logged in". `korat doctor` then reports `renewal did not succeed` rather than a bare "expired".
+
+- Only one process renews at a time, because the second one would present a refresh token that is already dead. `LoadAsync` takes `~/.korat/credentials.lock`, reads the file again, and asks the provider only if the token is still expired. If `korat login` or `korat logout` changed the file while the provider was asked, their result stays: the last comparison and the write happen under `credentials.write.lock`, which login and logout take as well. Nobody holds that one while the provider is asked, so logout does not wait for the network. A command that does not get it within five seconds changes nothing and says so.
+
+`up` and `service run` also hand the renewed token to the hub over the open connection (`SignInRenewal`), so the sessions on it go on. The hub ends a connection whose token has expired, so they start 15 minutes before that at most: when less than half an hour is left, they start after half of that time. If the renewal fails, they say so once and try again after a pause of at most two minutes, and of at most half of the time that is left, but not less than five seconds. In the last minute they start at once. After the hub has ended the connection they go on trying to connect, with a new token as soon as the provider gives one. They stop only when the hub turns down a sign-in that has not expired. Older hubs do not announce `accepts_sign_in_renewal` and get no token this way.
 
 A credentials file written before the move to the provider carries no usable token under the new field names; `LoadAsync` reports it as not-logged-in and asks for `korat login`.
 
 ### Logout
 
-`korat logout` deletes `~/.korat/credentials` and does nothing else — and says so. The provider has **no revocation endpoint** (there is no `revocation_endpoint` in its discovery document), so there is no honest way to invalidate an issued access token from here. The command therefore never claims the token was revoked; it states that the token stays valid at the cloud until it expires, and that ending the session everywhere is done at the provider. The old `--all` flag is gone with the hub-issued tokens it revoked.
+`korat logout` revokes a token that the hub issued and deletes `~/.korat/credentials`. If the hub does not confirm the revocation, the file is still deleted. The command then says that the token may still be valid, names the console page where it can be revoked, and exits with 1.
+
+A token of a provider cannot be revoked from here: the provider has **no revocation endpoint** (there is no `revocation_endpoint` in its discovery document). The command deletes the file without a request, says that the token stays valid at the cloud until it expires, and points to the provider for ending the session everywhere.
 
 ---
 
@@ -310,15 +356,15 @@ A credentials file written before the move to the provider carries no usable tok
 
 `korat up` is a **foreground debug mode**: it keeps the local publisher runtime online, serves all registered MCP servers, and exits when the terminal closes.
 
-`korat service install` installs an OS-managed background daemon (`korat service run`) that does the same but persists across sessions, auto-starts at login, restarts on crash, and reconciles live when `korat mcp add` / `korat mcp remove` edits `config.json`.
+`korat service install` installs an OS-managed background daemon (`korat service run`) that does the same but persists across sessions, auto-starts at login, and reconciles live when `korat mcp add` / `korat mcp remove` edits `config.json`: it publishes new servers and servers whose command changed, and unpublishes removed ones. The OS also restarts it after a crash.
 
 The service mechanism differs by OS:
 
 | OS | Mechanism | Details |
 |---|---|---|
 | macOS | launchd `LaunchAgent` | `~/Library/LaunchAgents/ai.korat.node.plist`; `KeepAlive=true`; PATH captured at install. |
-| Linux | `systemd --user` | `~/.config/systemd/user/korat-node.service`; `Restart=on-failure`. |
-| Windows | Per-user Scheduled Task | Task name `KoratNode`; trigger `ONLOGON`; `/RL LIMITED /IT` (user session, no admin). Runs in the user's interactive session so per-user `npx`/`uvx`/`node` installs resolve correctly. Note: no auto-restart on crash — the daemon reconnects on stream loss; a hard crash restarts at next logon. |
+| Linux | `systemd --user` | `~/.config/systemd/user/korat-node.service`; `Restart=on-failure`; PATH captured at install. A service installed before the CLI wrote paths with spaces correctly keeps its old file until `korat service reinstall`. |
+| Windows | Per-user Scheduled Task | Task name `KoratNode`, without administrator rights. Runs in the user's interactive session so per-user `npx`/`uvx`/`node` installs resolve correctly. Starts at sign-in, and within a minute after the daemon has ended, for example after a crash. Also runs on battery power and without a time limit. A service installed by an earlier version keeps its old settings until `korat service reinstall`. Where the Task Scheduler is not available, a registry Run entry starts the daemon at sign-in instead, and nothing restarts it after a crash. The daemon records its process id in `~/.korat/service.pid`. `service status` reads it. One daemon runs at a time: one that starts, also with `korat service run` by hand, ends the recorded one. `service uninstall` ends the recorded one as well, whatever has started it, and no other `korat` process. When Windows does not tell whether the task exists, `service uninstall` still removes the registry entry, but fails with exit code 1. |
 
 Source: `apps/Korat.Cli/Commands/UpCommand.cs`, `apps/Korat.Cli/Commands/ServiceCommand.cs`, `apps/Korat.Cli/Gateway/NodeGatewayConnection.cs`.
 
@@ -337,7 +383,7 @@ sequenceDiagram
     Up->>Up: load CliCredentials + LocalIdentity
     Up->>Up: resolve McpServerSpecs from LocalIdentity.McpServers (all, or filtered by --serve)
     Up->>NGC: ConnectAsync(identity, nodeName, cliCreds)
-    NGC->>GW: gRPC Connect() [Authorization: Bearer cli_token]
+    NGC->>GW: gRPC Connect() [Authorization: Bearer access_token]
     NGC->>GW: NodeHello {SpaceId, NodeId, DisplayName}
     GW-->>NGC: GatewayHello
     NGC-->>Up: NodeGatewayConnection (background ReadLoop started)
@@ -349,11 +395,11 @@ sequenceDiagram
             NGC->>GW: Heartbeat {NodeId, SentAtUnixMs}
             GW-->>NGC: HeartbeatAck
         end
-    and Frame dispatch loop (if --serve)
+    and Frame dispatch loop
         loop until cancelled or error
             GW-->>NGC: Frame or CloseSession
             alt Frame
-                NGC->>SB: OnFrameReceivedAsync(sessionId, bytes)
+                NGC->>SB: OnFrameReceivedAsync(sessionId, bytes) — queued per session
                 SB->>MCP: WriteStdinAsync(bytes)
                 MCP-->>SB: stdout bytes (StdoutChunks channel)
                 SB->>NGC: SendFrameAsync(sessionId, bytes, direction="server_to_client")
@@ -374,223 +420,196 @@ The `NodeGatewayConnection` owns a single background `ReadLoopAsync` task that d
 
 All gRPC writes are serialized through a `SemaphoreSlim _writeLock` because the gRPC request stream is not concurrency-safe.
 
-The heartbeat interval is 25 seconds (`HeartbeatInterval`). If the gateway closes the stream or the gRPC call faults, `GatewayDisconnectedException` propagates out of the heartbeat loop and exits with code 1.
+### Limits and timeouts
+
+`GatewayTimeouts` in `NodeGatewayConnection.cs` holds the time limits.
+
+| What | Value | Why |
+|---|---|---|
+| Largest gateway message | 16 MiB payload + 64 KiB envelope | The hub's payload policy (`PayloadLimitPolicy`). gRPC's own default of 4 MB would end the stream. |
+| Connect and hello | 30 s | A gateway that accepts the connection and stays silent must not block the reconnect loop. |
+| Heartbeat | every 25 s, answer within 90 s | After 90 seconds the hub shows the runtime as offline. The answer queues behind frames already on their way. |
+| HTTP/2 ping | after 30 s of silence, answer within 15 s | Finds a connection that died without a sign, for example while a laptop slept. |
+
+### When the connection ends
+
+`up` and `service run` reconnect with a growing delay after every lost or failed
+connection. They read the credentials again for each attempt, which also renews
+an expired token.
+
+| What happened | What the runtime does |
+|---|---|
+| Stream lost, no heartbeat answer, hub not reachable | Reconnects |
+| Hello refused | Reconnects, and prints the hub's reason with a hint to run `korat login`. The hub also refuses while it cannot check a token, so this can pass. |
+| Hub ends an open stream as `Unauthenticated` (the token was revoked or expired) | Reconnects once with the credentials now on disk. If the hub refuses those too, it asks for `korat login` and exits with 1, except for the service on Windows. |
+
+On macOS and Linux the service manager starts the daemon again after that exit, so
+it comes back by itself after `korat login`. On Windows the task would start it again
+every minute, and before Windows 11 24H2 each start shows a window for a moment. So
+`service run` does not exit there: it looks for a new sign-in every five seconds. It
+does the same when nobody is signed in at its start. `korat up` always
+exits, so start it again.
+
+### The service on Windows: no window, but a log
+
+Windows opens a window for a console program that the Task Scheduler or the registry
+entry starts, and closing it would end the service together with its MCP servers. So
+both start `korat service run --background`. A service installed by an earlier version
+has no `--background` and keeps its window until `korat service reinstall`.
+
+`app.manifest` asks Windows not to open the window (`consoleAllocationPolicy`, Windows
+11 24H2 and Windows Server 2025), and every command without `--background` asks for it
+again where Windows would have opened it. Earlier versions of Windows do not know that
+setting. There the service closes the window at its start, so it shows for about a
+quarter of a second.
+
+With `--background` the service writes to `~/.korat/logs/service.log`, and
+`korat service status` names the file. It holds at most 1 MB. A full one becomes
+`service.log.1` and replaces the one before. Both stay after `service uninstall`. The
+log has the messages that `service run` prints in a terminal: its start, connections
+that were lost, servers that could not start. It has no MCP messages and no tokens.
+What an MCP server writes to stderr is left out, because the server may repeat a
+request there. To see it, run `korat service run` in a terminal. It takes the place of
+the running service and writes to the terminal and not to the file.
+
+Source: `apps/Korat.Cli/Util/ConsoleWindow.cs`, `apps/Korat.Cli/Service/ServiceLog.cs`.
+
+### Declaring servers
+
+After each connect the daemon sends its complete server list in one
+`SyncMcpServers`. The hub answers each server with an ack, or with an
+`AccessDenied` whose reason names the server, for example when another runtime
+already uses the name. A denied server is logged and left out; the others are
+served. An older hub denies the whole list instead. Two seconds after its last
+answer, `NodeServiceHost` publishes the servers that got none one by one.
+
+### Sessions
 
 `SessionBridge` (`apps/Korat.Cli/Mcp/SessionBridge.cs`) maintains a `ConcurrentDictionary<string, Lazy<SessionContext>>` keyed by `sessionId`. The `Lazy` with `LazyThreadSafetyMode.ExecutionAndPublication` ensures at most one `McpServerProcess` is spawned per session even under concurrent inbound frames. Each `McpServerProcess` (`apps/Korat.Cli/Mcp/McpServerProcess.cs`) runs the configured executable, redirects stdin/stdout/stderr, and runs a background stdout pump that feeds chunks into an unbounded `Channel<byte[]>`. The bridge's `StdoutToFramePumpAsync` drains this channel and sends relay frames back to the gateway. MCP server stderr is forwarded to the operator's stderr prefixed with `[mcp]`.
 
----
+All sessions share one dispatch loop, so nothing on it may wait for a server.
+Incoming frames go into a queue per session, and a pump per session writes them to
+the server's stdin. A server that cannot start, exits, or stops reading until its
+queue is full (34 MiB) closes its own session, and the bridge tells the hub why.
+Other sessions are not affected.
 
-## 5. `connect` and the Stdio Bridge
+A service manager starts the daemon with a short `PATH`. `McpServerProcess` adds
+the usual tool directories (`~/.local/bin`, Homebrew, `/usr/local/bin`;
+`%APPDATA%\npm` on Windows) for the server and also looks its command up there.
 
-`korat connect <server-name>` requests a relay session to a published MCP server. It supports two modes: a long-lived stdio bridge (for Claude Desktop and other MCP clients) and a one-shot test mode.
+When korat stops, it closes the stdin of each server and ends those that are still running after
+three seconds. On Windows it first looks up everything that the server has started
+(`Util/WindowsProcessTree.cs`): `npx` and `uvx` take only their own child with them, and the server
+behind it would not be found any more. The Windows task scheduler, the task manager and `korat service uninstall` end korat
+without a warning. So that no server is left, `korat up` and the service put themselves into a
+Windows job (`Util/WindowsJob.cs`), and Windows then ends everything in it. After an orderly stop they
+release what is left, for example a browser that a server has opened. They do not if the end of a
+server could not be confirmed, also on an earlier connection.
 
-Source: `apps/Korat.Cli/Commands/ConnectCommand.cs`.
+On Windows and Linux, `korat service reinstall` and `uninstall` change nothing and exit with 1 when an
+MCP server of the service runs them. Stopping the service would end the command as well, before it is done.
 
-### Mode comparison
-
-| Mode | Flags | Use case |
-|---|---|---|
-| Bridge | `--bridge` | Claude Desktop, editor plugins — spawn as MCP "local" server |
-| One-shot test (**automated E2E / smoke-check only** — not a real interaction mechanism; use `--bridge` for that) | `--send "..."` `[--wait-response]` | Automated E2E tests, manual smoke checks |
-| Observe | (no flags) | Request a session and wait for approval; no frames sent |
-
-`--bridge` is mutually exclusive with `--send` and `--wait-response`. All three pairwise combinations are rejected with a clear error before any network call.
-
-### `connect --bridge` end-to-end sequence
-
-```mermaid
-sequenceDiagram
-    participant MCP_Client as MCP Client (Claude Desktop)
-    participant Bridge as korat connect --bridge
-    participant NGC as NodeGatewayConnection
-    participant GW as Cloud Gateway
-    participant Pub as Publisher node (korat up or korat service run)
-    participant Server as MCP Server subprocess
-
-    MCP_Client->>Bridge: spawn as subprocess; write to stdin
-    Bridge->>Bridge: ResolveServerIdAsync (GET /api/space bearer auth)
-    Bridge->>NGC: ConnectAsync(identity, machineName, cliCreds)
-    NGC->>GW: NodeHello + RequestSession {requestId, agentClientId, mcpServerId}
-
-    alt session opened immediately (pre-approved grant)
-        GW-->>NGC: SessionOpened {sessionId}
-        Bridge->>Bridge: disarm approval timer (CancelAfter Infinite)
-    else access pending
-        GW-->>NGC: AccessPending {accessRequestId}
-        Bridge->>Bridge: print approve URL to stderr
-        Bridge->>Bridge: BrowserLauncher.TryOpen(approve URL)
-        loop poll /api/access-requests/{id} every 2 s
-            Bridge->>GW: GET /api/access-requests/{accessRequestId} (bearer)
-            GW-->>Bridge: {status: "Approved" | "Denied" | ...}
-        end
-        Bridge->>GW: re-issue RequestSession
-        GW-->>NGC: SessionOpened {sessionId}
-        Bridge->>Bridge: disarm approval timer (CancelAfter Infinite)
-    else access denied
-        GW-->>NGC: AccessDenied {reason}
-        Bridge->>MCP_Client: exit 1
-    end
-
-    par stdin pump (PumpStdinToFramesAsync)
-        loop until EOF or cancellation
-            MCP_Client->>Bridge: JSON-RPC line on stdin
-            Bridge->>NGC: SendFrameAsync(sessionId, bytes, direction="client_to_server")
-            NGC->>GW: RelayFrame
-            GW->>Pub: RelayFrame
-            Pub->>Server: write to stdin
-        end
-    and stdout pump (PumpFramesToStdoutAsync)
-        loop until CloseSession or cancellation
-            Server-->>Pub: stdout bytes
-            Pub->>GW: RelayFrame(direction="server_to_client")
-            GW-->>NGC: RelayFrame
-            Bridge->>MCP_Client: write bytes to stdout + flush
-        end
-    end
-
-    alt stdin EOF (MCP client shut down)
-        Bridge->>Bridge: PumpStdinToFramesAsync returns
-        Bridge->>Bridge: cancel sibling stdout pump
-        Bridge->>MCP_Client: exit 0
-    else CloseSession from gateway
-        GW-->>NGC: CloseSession {sessionId}
-        Bridge->>Bridge: PumpFramesToStdoutAsync throws GatewayDisconnectedException
-        Bridge->>MCP_Client: exit 1 + stderr message
-    end
-```
-
-The bridge's approval-phase timer is set to five minutes (overridable via `KORAT_CONNECT_APPROVAL_TIMEOUT_SECONDS`). Once `SessionOpened` arrives, `RunBridgeLoopAsync` disarms it via `CancellationTokenSource.CancelAfter(Timeout.InfiniteTimeSpan)` so the bridge can remain open indefinitely.
-
-In bridge mode all human-facing status lines (approve URL, "Access granted", errors) go to stderr. Stdout carries only raw JSON-RPC relay frames. This is required because MCP clients (`Claude Desktop`) read the subprocess's stdout and interpret every byte as MCP protocol.
-
-The stdin pump (`PumpStdinToFramesAsync`) reads newline-delimited lines and sends each as one relay frame. Blank lines are silently skipped. Cancellation is forced by disposing the underlying stdin stream via a `ct.Register` callback, because `StreamReader.ReadLineAsync` over a pipe does not observe the cancellation token reliably on macOS and Linux.
-
-The Ctrl+C handler sets a 500 ms watchdog (`SigintExitWatchdog`) via `Task.Delay` + `Environment.Exit(130)`. This ensures the bridge exits quickly even when the native stdin pipe read is blocked.
-
-Server name resolution (`ResolveServerIdAsync`) calls `GET /api/space` with `Authorization: Bearer <cli_token>` and matches the `displayName` field case-insensitively. If multiple servers have the same display name, the CLI prints all IDs and exits 1.
-
-### Space aggregation — `connect --space --bridge`
-
-`korat connect --space --bridge` connects one MCP consumer to every server it
-has permission to use in the Space, all through a single stdio endpoint.
-Instead of adding one `.mcp.json` entry per server, the client sees one entry
-that aggregates them all.
-
-#### `.mcp.json` entry
-
-```json
-{
-  "mcpServers": {
-    "korat-space": {
-      "command": "korat",
-      "args": ["connect", "--space", "--bridge", "--agent", "claude-desktop"]
-    }
-  }
-}
-```
-
-Use a distinct stable name for each MCP client:
-
-```json
-{
-  "mcpServers": {
-    "korat-space": {
-      "command": "korat",
-      "args": ["connect", "--space", "--bridge", "--agent", "codex"]
-    }
-  }
-}
-```
-
-#### Tool namespacing
-
-Every tool from every aggregated server is exposed as `<serverSlug>__<toolName>` — for example `github__create_issue` or `filesystem__read_file`. The tool description is prefixed with `[<Server display name>] ` for readability.
-
-The slug is derived from the server's display name: lowercased, with any character outside `[a-z0-9_-]` replaced by `_`.
-
-#### Auto-discovery and live refresh
-
-The aggregator polls the Space for permission changes every ~8 seconds. When a
-permission is added (or an existing server comes online), the aggregator opens
-a new relay session and emits a `notifications/tools/list_changed` MCP
-notification so the client refreshes its tool list without restarting the
-bridge.
-
-The poll interval is overridable via the environment variable `KORAT_SPACE_POLL_SECONDS`.
-
-#### `request-access` synthetic tool
-
-For every published MCP server the consumer does **not** yet have permission to
-use, the aggregator surfaces a synthetic tool named
-`request-access__<slug>`. Calling it creates an access request visible to the
-Space owner. Once approved, the server's real namespaced tools appear
-automatically via `list_changed`. Repeating the call while a request is pending
-does not create a duplicate.
-
-#### Consumer identity and `--agent`
-
-Consumer identity determines which permissions apply and whose access requests
-get recorded. Pass `--agent <name>` to choose a stable, human-readable name
-(for example `--agent claude-desktop`). If `--agent` is omitted, the CLI
-consistently reuses the consumer named `default`.
-
-Do not reuse one name for two concurrently running MCP clients: permissions
-belong to the name and each live bridge must have its own identity.
-
-#### Permission semantics
-
-The aggregator opens relay sessions only for servers with an active permission
-for that consumer. It never bypasses approval. Per-server permission management
-is unchanged from the single-server flow; Space mode only automates connecting
-to all approved servers.
+Windows lets only an administrator change or remove a scheduled task that was created in a terminal opened
+as administrator. In an ordinary terminal both commands say so, change nothing and exit with 1.
 
 ---
 
-### Payload encryption — `--e2e`
+## 5. `connect` — Encrypted Access for One App
 
-Р36: this flag was implemented and tested but documented nowhere, so the only way to learn it
-existed was to read the proto comments.
+`korat connect <server> --agent <app>` is an MCP server on stdio for an app on
+this computer. It passes messages to a published server on another computer,
+end-to-end encrypted: the hub relays them and cannot read them.
+[protocol/CRYPTO.md](../../protocol/CRYPTO.md) describes the exchange and what
+the hub can still see and do.
 
+Source: `apps/Korat.Cli/Connector/`.
+
+### Set up once
+
+```sh
+korat connect files --agent claude --setup
 ```
---e2e=prefer     (default) negotiate encryption; fall back to plaintext if the publisher cannot
---e2e=require    negotiate encryption; CLOSE the session if negotiation does not succeed
---e2e=off        do not negotiate
-```
 
-**What it encrypts.** A relay session between two runtimes. The agent and the publisher perform an
-ECDH P-256 exchange through the cloud (`E2eKeyOffer` → `E2eKeyAnswer` → `E2eKeyConfirm`), derive a
-session key with HKDF-SHA256, and encrypt payloads with AES-256-GCM. Keys exist only in the two
-processes; the cloud forwards the handshake frames but never holds a key.
+1. The app signs in at the hub in the browser, with OAuth and its own client ID.
+   It does not use the credentials of `korat login`.
+2. The owner of the Space allows the app to use the server.
+3. The CLI opens an encrypted session and remembers the key that signed it. Pass
+   `--publisher-key` to accept only a key you already know. `korat status` prints
+   it on the computer that runs the server.
+4. The CLI prints the entry for the app's MCP settings.
 
-**What `prefer` really means.** It is a preference, not a guarantee, and the difference is
-security-relevant. Under `prefer` the session continues in plaintext when the publisher does not
-advertise `e2e-v1`, when it answers `E2eNotSupported`, or when the handshake times out. A cloud
-that wanted plaintext could produce any of those. Use `require` when a downgrade must be a failure
-rather than a fallback — it is the only setting under which the absence of encryption stops the
-session instead of being absorbed.
+Setup waits ten minutes for the browser. Run it again to continue, to add another
+server for the same app, or after 14 days without use, when the sign-in ends.
 
-**The advisory flag is not a decision input.** `SessionOpened.peer_supports_e2e` lets the agent skip
-a doomed ~10-second handshake, but the agent must not treat it as authority: only the handshake
-outcome is authoritative, and `require` fails closed regardless of what the flag said.
+### Run
 
-**Where it does not apply.** HTTP MCP proxying and Space-MCP backend sessions terminate in the
-cloud and are cloud-readable there — no runtime-to-runtime handshake exists to perform. The
-product promise is **no payload persistence or logging**, not "the cloud can never technically see
-bytes"; see [trust-and-privacy.md](../trust-and-privacy.md) and
-[security/threat-model.md](../security/threat-model.md).
+The app starts the same command without `--setup`. Nobody can answer questions
+then, so everything that needs a person ends with an MCP error that says what to
+do. After a lost connection the connector opens a new session and starts the
+server's MCP session again. It does not repeat a call that may have run already.
+
+While there is no session, the connector tries again after pauses of 1, 2, 4 and
+more seconds, up to 30. While a request is waiting, a pause lasts 3 seconds at
+most. So after a new approval or the return of the hub the next request works,
+and many requests do not cause more attempts than one does.
+
+Each request waits for 20 seconds at most, counted from when it came. In the
+first 20 seconds after the loss it also outlasts attempts that fail. Later it gets
+the error of the next attempt that begins. A request that got an error, or whose
+time is up, is never sent. An app that is slow to read its errors does not delay
+its other requests. Only the very first attempt has no limit, because its outcome
+says what the owner has to do.
+
+The new server process gets `initialize` and `notifications/initialized` again,
+but nothing that came in one array with them.
+
+There is no plaintext mode. Without a valid handshake, with another key than the
+remembered one, or after a changed, repeated or missing frame, nothing more is
+sent.
+
+### Files
+
+| File | Contents |
+|---|---|
+| `~/.korat/apps/<app>.json` | The app's sign-in and the keys it trusts, by server name |
+| `~/.korat/apps/<app>.lock` | Lets one process at a time renew the sign-in |
+| `~/.korat/publisher-key.pem` | On the computer that runs servers: the key that signs its sessions |
+
+Only the current user can read them. Other programs of the same user can too.
+When a publisher's key changes for a good reason, for example a new computer, run
+`--setup` with `--publisher-key` and the new key.
+
+### Limits
+
+- Only an app of the Space's owner can sign in this way. Employees of an
+  organization connect through `/mcp`, where the hub can read the messages.
+- Web apps such as ChatGPT connect to `/mcp` themselves and cannot use a local
+  command. HTTP servers added with `mcp add-http` are called by the hub.
+- `--setup` needs a browser on the same computer.
+
+### Retired consumer modes
+
+`connect` used to have a stdio bridge (`--bridge`), an aggregator for a whole Space
+(`--space`) and a one-shot test (`--send`, `--wait-response`). All of them signed in
+with the machine's one token, so the hub could not tell one app from another. The
+options are gone and stop the command. Their code in `Commands/ConnectCommand.cs`
+and `Mcp/Aggregation/` cannot be reached from the command line. It stays until its
+tests have a new place.
+
+---
 
 ## 6. `mcp add` — Local Registration and Cloud Publish
 
 `korat mcp add <name> --command "<executable> [args...]"` writes to `config.json` and lets the running service know:
 
-1. Registers the server locally in `config.json` (the background service watches this file and publishes the new server live).
+1. Registers the server locally in `config.json`. The background service watches this file and publishes a new server, or one whose command or encryption setting changed, without a restart.
 2. If the background service is not running, prints a hint to run `korat service install`.
 
 Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
 
 ### Command parsing
 
-`McpAddCommand.ShellSplit` splits the `--command` string into `(executable, remaining-arguments-string)`. It honors one layer of double-quoting for the executable token. `TokenizeArgs` then breaks the remaining-arguments string into individual tokens for the `PublishMcpServer.Args` repeated field:
+`McpAddCommand.ShellSplit` splits the `--command` string into `(executable, remaining-arguments-string)`. It honors one layer of double-quoting for the executable token. `TokenizeArgs` then breaks the remaining-arguments string into individual tokens for the `PublishMcpServer.Args` repeated field. It follows the rules of `ProcessStartInfo.Arguments`, which starts the process, so the hub is told exactly the arguments the server receives:
 
 ```
 "dotnet run --project apps/Korat.Demo.EchoMcp"
@@ -602,28 +621,56 @@ Source: `apps/Korat.Cli/Commands/McpAddCommand.cs`.
   → TokenizeArgs → ["--port", "9000"]
 ```
 
+The hub writes the list as one string (`McpServerDefinition.Arguments`): an argument that is empty or holds a space or a quote is put in quotes. The owner sees and approves that string, so `["my server"]` and `["my", "server"]` need separate approvals.
+
+The server receives exactly the approved list. On Windows, launchers such as `npx` are `.cmd`
+scripts that only `cmd.exe` can run, so korat quotes every argument for it: `&`, `|`, `^` and `%`
+arrive as they are. A line break cannot be passed to such a script, and the server does not start.
+
+### Encrypted-only servers
+
+`--encrypted-only` limits a server to [`korat connect`](#5-connect--encrypted-access-for-one-app).
+The service on this computer refuses every other session, whatever the hub asks for.
+A running service applies the setting at once and closes the server's plaintext
+sessions.
+
+It also tells the hub, which then leaves the server out of everything that ends in
+the hub: the `/mcp` endpoint, the setup catalog and publications for an organization.
+Existing permissions stay, and the owner does not have to approve the server again.
+
+Adding the server again keeps the setting. Turn it off with `--encrypted-only=false`.
+
+A CLI from before this setting does not know it. If you go back to one on this computer, it
+serves the server to every app that the owner approves, encrypted or not, and removes the
+setting when it next saves `config.json`. After the upgrade, add the server again with
+`--encrypted-only`.
+
 ### Cloud publish flow
 
 ```mermaid
 sequenceDiagram
     participant CLI as korat mcp add
     participant IS as LocalIdentityStore
+    participant D as korat service run
     participant GW as NodeGatewayService (gRPC)
-    participant Cloud as Cloud grain
 
     CLI->>IS: LoadOrCreate() → identity
     CLI->>IS: upsert LocalMcpServer, Save()
-    CLI->>GW: GrpcChannel.ForAddress(identity.CloudGrpcUrl)
-    CLI->>GW: client.Connect() [Authorization: Bearer cli_token]
-    CLI->>GW: NodeHello {SpaceId, NodeId, DisplayName}
-    GW-->>CLI: GatewayHello (authentication confirmed)
-    CLI->>GW: PublishMcpServer {RequestId, NodeId, DisplayName, Command, Args[]}
-    CLI->>GW: RequestStream.CompleteAsync()
-    GW-->>CLI: (optional) AccessDenied on error, else stream closes
-    CLI->>CLI: print success / error
+    CLI->>CLI: print result and exit
+    IS-->>D: config.json changed (ConfigWatcher, 500 ms debounce)
+    D->>GW: PublishMcpServer {RequestId, NodeId, DisplayName, Command, Args[], EncryptedOnly}
+    alt accepted
+        GW-->>D: PublishMcpServerAck {RequestId, McpServerId}
+        D->>D: route sessions for McpServerId to the new command
+    else refused
+        GW-->>D: AccessDenied {RequestId, Reason}
+        D->>D: log the reason, keep the previous command if there was one
+    end
 ```
 
-After `PublishMcpServer` is written, `McpAddCommand` calls `RequestStream.CompleteAsync()` and then drains one response with `ResponseStream.MoveNext()`. The protocol does not define a `PublishMcpServerAck` (by design — the server treats publish as fire-and-confirm), but completing the write side ensures the gRPC frame is fully flushed before the channel tears down. An `AccessDenied` response on error is surfaced to the user.
+`mcp add` itself does not contact the hub. Whether the hub accepted the server shows
+in the daemon's log and in `korat mcp list`. Publishing an existing name again
+keeps the server's ID.
 
 The local config upsert uses case-insensitive name matching (`FindIndex` with `OrdinalIgnoreCase`) so re-running `mcp add` with the same name updates the existing entry rather than appending a duplicate.
 
@@ -677,16 +724,21 @@ flowchart TD
     B --> C["Parse Location header → latestVersion e.g. v0.1.2"]
     C --> D{"currentVersion == latestVersion?"}
     D -->|yes| E["print 'Already on latest'"]
-    D -->|no| F["print upgrade notice"]
+    D -->|no| P{"a program of its own?"}
+    P -->|"no, .NET runs it"| DOTNET["exit 1"]
+    P -->|yes| F["print upgrade notice"]
     F --> G{"--yes?"}
-    G -->|no| H["read /dev/tty → y/N"]
+    G -->|no| H["read the answer from the terminal → y/N"]
     H -->|cancelled| END
-    G -->|yes| I["DetectPlatform()\nos=darwin/linux arch=arm64/x64"]
+    G -->|yes| I["DetectPlatform()\nos=darwin/linux/win arch=arm64/x64"]
     H -->|confirmed| I
-    I --> J["Download korat-cli-&lt;ver&gt;-&lt;platform&gt;.tar.gz + SHA256SUMS\nfrom GitHub releases"]
+    I --> J["Download korat-cli-&lt;ver&gt;-&lt;platform&gt;.tar.gz (Windows: .zip) + SHA256SUMS\nfrom GitHub releases"]
     J --> K["SHA256.HashData(assetBytes)\ncompare vs ParseSha256Sums(sumsContent, assetName)"]
     K -->|mismatch| FAIL["exit 1 SHA-256 mismatch"]
-    K -->|match| L{"isHomebrew?"}
+    K -->|match| W{"Windows?"}
+    W -->|yes| X["ProgramExchange.Replace\nrefused: exit 1, the old program stays"]
+    X --> O
+    W -->|no| L{"isHomebrew?"}
     L -->|yes| BREW["print 'brew upgrade korat'  exit 1"]
     L -->|no| M["Extract Korat.Cli from tar.gz → Environment.ProcessPath.new"]
     M --> N["File.Move(.new, processPath, overwrite:true)\nchmod 755 (macOS/Linux)\nxattr -d com.apple.quarantine (macOS only)"]
@@ -698,12 +750,17 @@ Key implementation details:
 - **Version resolution**: a `HEAD` request to `https://github.com/korat-ai/mcp-hub/releases/latest/download/SHA256SUMS` with `AllowAutoRedirect = false` follows a 302 redirect whose `Location` header contains the concrete version tag. This avoids the GitHub API and its 60 req/hr anonymous rate limit.
 - **Homebrew guard**: if `Environment.ProcessPath` contains `/Cellar/`, starts with `/opt/homebrew/`, or starts with `/usr/local/`, the binary was installed via Homebrew. Self-replacing it would corrupt Homebrew's package manifest. The user is directed to `brew upgrade korat` instead.
 - **Atomic replace**: the binary is extracted to `<dir>/korat.new` in the same directory as the running binary, then renamed over the final path with `File.Move(..., overwrite: true)`. On POSIX, rename is atomic at the filesystem level.
+- **While korat runs**: a released korat is one file, and .NET reads each part of the program from it when the part is first needed. After the replacement it would look for the rest in the new file and not find it. `service run`, `up` and `connect` therefore load the whole program when they start (`Util/ProgramFile.cs`, some 40 ms). They go on with the old version, also when an installer or a package manager replaces the file.
+- **Starting during a replacement.** Wait for the installer to finish before starting another command. If the program file changes while .NET is still loading it, that command can fail at startup even when the replacement file is complete. This window also applies to the commands above until they finish loading.
+- **Background service**: if it is installed, `korat upgrade` and the installers say that it is still the version before, if it runs, and that `korat service reinstall` starts the new one. They do not restart it, because that ends the sessions that are open.
+- **Back to an earlier version**: a pinned installation (`KORAT_VERSION`) can also install an older korat. On Windows the installed service is then started with an option that versions before `--background` do not know. Once it has ended, it does not start again until `korat service reinstall`, which ends the sessions that are open. On Linux the older korat starts as usual.
 - **macOS quarantine**: after extraction, `xattr -d com.apple.quarantine` removes the Gatekeeper quarantine attribute set by `curl`. Non-zero exit is silently ignored (attribute may not exist on a re-downloaded file).
 - **Confirmation**: without `--yes`, the CLI opens `/dev/tty` directly (not stdin) on macOS/Linux so the prompt works even when stdin is redirected. On Windows, `Console.ReadLine()` is used (interactive terminal); stdin-redirected invocations must pass `--yes`.
-- **Windows**: `korat upgrade` is not yet implemented on Windows — `DetectPlatform()` exits 1 and directs the user to `irm https://get.korat.ai/install.ps1 | iex` for re-installing the latest version.
+- **Windows**: a program that runs can be neither overwritten nor removed there. `ProgramExchange` writes the new one beside it as `korat.exe.<id>.new`, gives the old one the second name `korat.exe.<id>.old`, and then moves the name `korat.exe` to the new one in a single step, as `install.ps1` does. If it is stopped before that step, `korat.exe` is still the old program. If Windows refuses a step, for example because a virus scanner holds the file, the old program stays and the exit code is 1. The `.old` file stays as long as a korat runs from it, at first the update itself. The next `korat upgrade` removes it, also when there is nothing newer, and so does the next installation.
+- **Started through .NET**: `dotnet Korat.Cli.dll upgrade` changes no files, because the program of the process is then the one of .NET (`ProgramFile.Own`). If there is something newer, it exits with 1 before it asks or downloads.
 - **Version normalization**: version comparison strips a leading `v` and build metadata after `+`. `v0.1.2+abc1234` compares equal to `v0.1.2+xyz9999`.
 
-`DetectPlatform()` returns one of `darwin-arm64`, `darwin-x64`, `linux-arm64`, or `linux-x64`. Windows and unsupported OSes cause `Environment.Exit(1)` with a descriptive message.
+`DetectPlatform()` returns one of `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, or `win-x64`, which Windows on ARM runs as well. Unsupported OSes cause `Environment.Exit(1)` with a descriptive message.
 
 ---
 
@@ -775,7 +832,8 @@ The script:
 4. Verifies SHA-256 (mandatory, no skip path; uses `sha256sum` or `shasum`).
 5. Extracts to `$KORAT_INSTALL_DIR` (default `~/.korat/bin`), renames `Korat.Cli` → `korat`, sets `chmod +x`.
 6. On macOS: removes `com.apple.quarantine` xattr.
-7. Prints a PATH hint.
+7. After an update: names `korat service reinstall` if the background service is installed.
+8. Prints a PATH hint.
 
 Environment overrides: `KORAT_VERSION` (default `latest`), `KORAT_INSTALL_DIR` (default `~/.korat/bin`).
 
@@ -792,14 +850,15 @@ The script:
 2. Resolves the latest stable version via a GitHub redirect.
 3. Downloads `korat-cli-<version>-win-x64.zip` and `SHA256SUMS`.
 4. Verifies SHA-256 using `Get-FileHash` (mandatory, no skip path).
-5. Extracts `Korat.Cli.exe` to `%LOCALAPPDATA%\Programs\korat`, renames to `korat.exe`.
-6. Adds the install directory to the user-scope `Path` registry entry (persisted; no admin required).
-7. Prints next steps.
+5. Extracts `Korat.Cli.exe` to `%LOCALAPPDATA%\Programs\korat`, renames to `korat.exe`. Windows does not let a running program be overwritten. An update gives it a second name, `korat.exe.<random>.old`, and then lets `korat.exe` lead to the new file, in a single step of Windows. So `korat.exe` is the old or the new program at every moment, also when the script is stopped. When Windows refuses the step, the script fails and the old program stays. The next installation removes the files with exactly these names that nothing uses any more.
+6. After an update: names `korat service reinstall` if the background service is installed.
+7. Adds the install directory to the user-scope `Path` registry entry (persisted; no admin required).
+8. Prints next steps.
 
-To use the `--dev` pre-release channel:
+To use the `-Dev` pre-release channel:
 
 ```powershell
-& ([scriptblock]::Create((irm https://get.korat.ai/install.ps1))) --dev
+& ([scriptblock]::Create((irm https://get.korat.ai/install.ps1))) -Dev
 ```
 
 Environment overrides: `$env:KORAT_VERSION` (default `latest`), `$env:KORAT_INSTALL_DIR` (default `%LOCALAPPDATA%\Programs\korat`), `$env:KORAT_CHANNEL` (`stable` | `dev`).
@@ -821,20 +880,30 @@ When installed via Homebrew, `korat upgrade` detects the path (contains `/Cellar
 
 Tests live in `tests/Korat.Cli.Tests/` and use xUnit 2.9. The project references `apps/Korat.Cli` directly and can access `internal` members via `InternalsVisibleTo` in `Korat.Cli.csproj`.
 
-### Test files and coverage
+### Where to look
 
-| File | Tests ([Fact] + [Theory]) | Coverage focus |
-|---|---|---|
-| `LoginCommandTests.cs` | 16 | `korat login`: both tokens stored with the issuer, URL+code printed, provider named, default issuer used when none given, email print, unlinked-account notice, credentials kept on hub 401, neither token printed, renewal notice, config write + gRPC derivation, `--grpc` override; `korat logout`: deletes credentials, never claims revocation, no network, no-creds |
-| `DeviceFlowClientTests.cs` | 21 | `LoginAsync`: prints URL+code, **defaults the poll interval to 5 s when the provider omits `interval`**, honours a supplied interval, polls through `authorization_pending`, `slow_down` back-off (+5 s, compounding), refusal vs expiry vs unknown-grant told apart, unknown `client_id` named, missing device endpoint, no client secret sent, `offline_access` requested, expiry from `expires_in`, neither token printed. `RefreshAsync`: exchange, **rolled refresh token kept**, non-rolled kept, dead refresh token → null, nothing to exchange → no request, provider unreachable → null |
-| `CredentialStoreTests.cs` | 16 | Round-trip save/load incl. refresh token + issuer, null on missing file, `0600` mode on Unix, overwrite preserves mode, no temp files left, `Delete` removes file; renewal on read: good token untouched, expired token renewed and **persisted**, renewed shortly before expiry, expired kept when renewal fails, no attempt without a refresh token, stored credentials handed to the refresher unchanged; pre-SSO and unreadable files read as not-logged-in; both tokens present in the file |
-| `UpgradeCommandTests.cs` | 9 (+5 Theory) | `ParseSha256Sums` (two-space, one-space, `./` prefix, case-insensitive hash, missing entry, empty, case-insensitive filename); version normalization theory; `DetectPlatform` format |
-| `McpAddCommandTests.cs` | 15 | `ShellSplit` (no args, with args, quoted exe, unterminated quote, whitespace); `TokenizeArgs` (empty, whitespace, simple split, quoted segment, unterminated quote, leading/trailing spaces, multiple quoted, single unquoted) |
-| `ConnectCommandResolveTests.cs` | 6 | `ResolveServerIdAsync`: 401/403 → login hint, 500 → server error, name absent → not-found, name present → id, case-insensitive match |
-| `BridgeAuthTests.cs` | 5 | `StatusCommand`, `McpListCommand`, `ConnectCommand.CreateBearerHttpClient` send `Authorization: Bearer` (not the retired `X-Korat-Owner-Token`); missing creds path for Status and McpList |
-| `OwnerSecretRetirementTests.cs` | 3 | `LocalIdentity` has no `OwnerToken` property; `TryValidateIdentity` passes without owner token; default `CloudUrl`/`CloudGrpcUrl` non-empty |
+| Files | What they cover |
+|---|---|
+| `LoginCommandTests`, `DeviceFlowClientTests`, `CredentialStoreTests`, `FreshBearerHandlerTests` | Sign-in, renewal, logout, and what is stored |
+| `LocalConfigTests`, `ResolvedSpaceIdTests` | `config.json`: unreadable files, the Space id |
+| `ExitCodeTests`, `LaunchdInstallTests`, `ScheduledTaskControllerTests`, `ServiceProcessFileTests` | Exit codes and the OS services |
+| `LinuxServiceTests`, `WindowsServiceTests` | The installed service with the real systemd and Task Scheduler, see below |
+| `UpdateTests` | An update while korat runs, see below |
+| `GatewayConnectionTests` | Message size, hello, heartbeat and ping limits of the gateway stream |
+| `PublisherLoopTests` | The reconnect loops of `service run` and `up` |
+| `NodeServiceHost*Tests` | Sync, publish and live reconcile |
+| `SessionBridge*Tests`, `McpServerProcessTests`, `PublisherProcessExitTests`, `MemberPublisherDispatchTests` | Relay sessions and server processes |
+| `LauncherTests` | Servers that start with the real `npx` and `uvx`, see below |
+| `E2e*Tests` | The encryption handshake and its failure modes |
+| `McpAddCommandTests`, `ConnectCommandResolveTests`, `UpgradeCommandTests` | Parsing, name resolution, self-update |
 
-**Total: 59 `[Fact]` + 5 `[Theory]` = 64 tests.**
+Two helpers go beyond a single process:
+
+- `FakeHub` runs the hub's side of the protocol on loopback: REST on one port and a
+  real gRPC gateway on another. A test overrides only the answers it cares about.
+- `KoratHome` starts the built `korat` executable in an isolated home directory. Use
+  it for what an in-process test cannot show, such as exit codes, stderr, and
+  whether a process survives.
 
 ### Running the tests
 
@@ -851,7 +920,29 @@ dotnet test tests/Korat.Cli.Tests/ \
   --filter "FullyQualifiedName~DeviceFlowClientTests"
 ```
 
-Tests use in-process stub `HttpMessageHandler` implementations (`QueueHandler`, `CallbackHandler` defined in `LoginCommandTests`) and temp directories (`Path.GetTempPath()` + random name) so the real `~/.korat` is never touched. All tests that require specific platform behavior (Unix file modes, `DetectPlatform` on Windows) skip gracefully on unsupported hosts.
+`LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does. The same goes for `WindowsServiceTests` and [`tests/service/check_windows_service.ps1`](../../tests/service/check_windows_service.ps1), which installs the service for the user who runs it.
+
+Both also take the checkout of an earlier version. They update an installed service from it to the current version and back. After each change they check three things one by one: the session that is open, the next start by the system, and `korat service reinstall`. The workflows pin the commit:
+
+```sh
+git worktree add ../earlier 71c051f0794b85164277186ddf521436c9a79547
+tests/service/check_linux_service.sh ../earlier --throw-away-machine
+```
+
+`UpdateTests` is skipped there too. [`tests/update/check_update.sh`](../../tests/update/check_update.sh) builds two versions as they are released and runs it, together with the update of an app in `ConnectorSetupTests`. The installers and `korat upgrade` keep their addresses. A proxy that only these tests know leads them to a made-up release on the same machine (`MadeUpRelease`). On Windows `install.ps1` changes the `PATH` of the user, and the machine trusts the certificate of the made-up release during a step, so run it there only on a machine that is thrown away, as an administrator. The update of the installed service is in the service checks.
+
+`LauncherTests` needs `npx`, `uvx` and the two small servers from `tests/launchers`, and is skipped without them. The [workflow](../../.github/workflows/test-launchers.yml) pins the versions. To run it yourself:
+
+```sh
+mkdir /tmp/launchers
+npm pack ./tests/launchers/npm --pack-destination /tmp/launchers
+uv build --wheel tests/launchers/python --out-dir /tmp/launchers
+KORAT_TEST_LAUNCHERS=/tmp/launchers dotnet test tests/Korat.Cli.Tests --filter FullyQualifiedName~LauncherTests
+```
+
+The launchers keep their files in that directory and do not use the network during the test.
+
+Other tests use in-process stub `HttpMessageHandler` implementations (`QueueHandler`, `CallbackHandler` defined in `LoginCommandTests`) and temp directories (`Path.GetTempPath()` + random name) so the real `~/.korat` is never touched. All tests that require specific platform behavior (Unix file modes, `DetectPlatform` on Windows) skip gracefully on unsupported hosts.
 
 ---
 

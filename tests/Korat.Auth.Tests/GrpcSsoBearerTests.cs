@@ -20,7 +20,8 @@ public sealed class GrpcSsoBearerTests
 
     private static Metadata WithBearer(string token) => new() { { "authorization", $"Bearer {token}" } };
 
-    private static SsoPrincipal Principal => new(Subject, "me@example.test", "dev-1", ["openid"]);
+    private static readonly SsoPrincipal Principal =
+        new(Subject, "me@example.test", "dev-1", ["openid"], DateTimeOffset.UtcNow.AddHours(1));
 
     [Fact]
     public async Task A_linked_subject_may_open_a_node_session()
@@ -34,6 +35,7 @@ public sealed class GrpcSsoBearerTests
 
         Assert.Equal(BearerOutcome.Valid, result.Outcome);
         Assert.Equal(person.Value, result.UserId);
+        Assert.Equal(Principal.AcceptedUntil, result.SsoAcceptedUntil);
     }
 
     [Fact]

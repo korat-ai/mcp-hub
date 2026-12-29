@@ -210,8 +210,23 @@ public static class RateLimiterRegistration
     /// correctly rewritten for all other middleware (audit logs, magic-link Origin check, etc.).
     /// </remarks>
     internal static string ResolveClientIp(HttpContext ctx, bool trustForwardedIp) =>
-        ctx.Connection.RemoteIpAddress?.ToString()
-            ?? "anon";
+        ctx.Connection.RemoteIpAddress is { } address ? ClientKey(address) : "anon";
+
+    /// <summary>
+    /// One key per client. An IPv6 client owns at least a /64 and can send every request from a new
+    /// address in it, so the whole /64 is one client. An IPv4 client on a dual-stack socket gets
+    /// the same key as on a plain one.
+    /// </summary>
+    private static string ClientKey(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        if (address.AddressFamily != AddressFamily.InterNetworkV6 || IPAddress.IsLoopback(address))
+            return address.ToString();
+
+        var bytes = address.GetAddressBytes();
+        bytes.AsSpan(8).Clear();
+        return new IPAddress(bytes) + "/64";
+    }
 
     /// <summary>
     /// Registration-flood-DoS hardening item 3: resolves the client's containing SUBNET —
@@ -235,9 +250,8 @@ public static class RateLimiterRegistration
     /// </remarks>
     internal static string ResolveClientSubnet(HttpContext ctx, bool trustForwardedIp)
     {
-        var ip = ResolveClientIp(ctx, trustForwardedIp);
-        if (!IPAddress.TryParse(ip, out var addr))
-            return "dcr-subnet-ip:" + ip;
+        if (ctx.Connection.RemoteIpAddress is not { } addr)
+            return "dcr-subnet-ip:" + ResolveClientIp(ctx, trustForwardedIp);
 
         // Normalize v4-mapped-v6 to plain v4 BEFORE masking (see remarks above).
         if (addr.IsIPv4MappedToIPv6)
@@ -259,7 +273,7 @@ public static class RateLimiterRegistration
             default:
                 // No other AddressFamily is reachable from IPAddress.TryParse in practice —
                 // defensive fallback keyed on the raw string, mirroring the unparseable case.
-                return "dcr-subnet-ip:" + ip;
+                return "dcr-subnet-ip:" + addr;
         }
     }
 

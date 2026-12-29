@@ -18,9 +18,14 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(true, "partial")]
     [InlineData(false, "cancel")]
     [InlineData(true, "cancel")]
+    [InlineData(false, "stop")]
+    [InlineData(true, "stop")]
+    [InlineData(false, "stop-partial")]
+    [InlineData(true, "stop-partial")]
     public async Task RegisteredActionHttpOrdersTheEditWithWriterInvocation(bool telemetry, string outcome)
     {
-        var held = new RegisteredResponseGate(interruptWrite: outcome == "partial");
+        var partial = outcome is "partial" or "stop-partial";
+        var held = new RegisteredResponseGate(interruptWrite: partial);
         using var cancellation = new CancellationTokenSource();
         await WithActionHttpEntryAsync(telemetry, async entry =>
         {
@@ -52,6 +57,7 @@ public sealed partial class OrganizationPublicationWebTests
                 if (outcome == "withdraw") await entry.Member.Opening.Withdraw().WaitAsync(ct);
                 else await RemoveOutputActionAsync(entry.Source);
                 await entry.AssertPeerAsync();
+                if (outcome is "stop" or "stop-partial") entry.Reader.Lifetime.StopApplication();
                 Assert.False(read.IsCompleted);
                 Assert.Equal(0, held.BytesForwarded);
                 if (outcome == "cancel")
@@ -76,10 +82,10 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(1, held.Writes);
             Assert.Single(entry.Dispatches);
             Assert.Single(entry.Queue.OfferedReplies);
-            if (outcome is "partial" or "cancel")
+            if (partial || outcome == "cancel")
             {
                 Assert.NotNull(failure);
-                if (outcome == "partial")
+                if (partial)
                 {
                     Assert.Same(held.Interruption, failure.GetBaseException());
                     Assert.Equal(mapped.Bytes.Length / 2, held.BytesForwarded);

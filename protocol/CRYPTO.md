@@ -1,10 +1,12 @@
 # Korat Node Protocol — Cryptography
 
-Two independent mechanisms, both live as of 031-relay-confidentiality.
+Two independent mechanisms: a retired node authentication scheme, kept for
+reference, and the relay payload encryption.
 
-## 1. Node authentication (LIVE)
+## 1. Node authentication (RETIRED)
 
-Proves a connecting node belongs to the space without per-node secrets.
+The cloud no longer accepts this. It authenticates a node by its bearer token
+only (`SPEC.md` §1) and ignores `node_auth_token`.
 
 ```
 node_auth_token = base64( HMAC-SHA256( key = utf8(owner_token), msg = utf8(node_id) ) )
@@ -16,16 +18,16 @@ node_auth_token = base64( HMAC-SHA256( key = utf8(owner_token), msg = utf8(node_
 - Verification is constant-time; empty/null tokens always fail.
 - Reference: `Korat.Domain.Auth.NodeAuthTokens` (C#). Conformance vectors:
   `test-vectors/node-auth.json`.
-- **Note:** when a node authenticates via `Authorization: Bearer` (the device-code token),
-  this HMAC is not required — the cloud skips it once the Bearer resolves. The HMAC path is
-  the no-Bearer fallback. Mobile apps use Bearer.
 
 Threat model: defends against internet-stranger node impersonation. A holder of the owner
 token can claim any node id in their own space — acceptable under single-owner-per-space.
 
 ---
 
-## 2. Relay E2E encryption (031 — LIVE)
+## 2. Relay E2E encryption (031)
+
+`korat connect` starts this handshake and the publisher runtimes answer it. MCP clients
+that connect through the Space-MCP endpoint do not use it: the cloud terminates them.
 
 > **031-relay-confidentiality supersedes the earlier random-nonce sketch in this section.**
 > The `RelayCrypto` class (random nonce, no AAD, symmetric key) was a placeholder; it is
@@ -38,9 +40,9 @@ Per-session ECDH key exchange (P-256 ephemeral) followed by AES-256-GCM payload
 encryption. The cloud relays the handshake messages and the encrypted frames but never
 sees plaintext content or the derived session key.
 
-Capability negotiation is backward-compatible: if either peer lacks `"e2e-v1"` in its
-`NodeHello.capabilities`, the session falls back to the unencrypted path. Fallback is
-always surfaced with a loud warning; it is NEVER silent.
+A runtime announces `"e2e-v1"` in its `NodeHello.capabilities`. `korat connect` never
+falls back to plaintext. A consumer that sends no offer gets a plaintext session, unless
+the server is encrypted-only (§2.7, §2.8).
 
 ### 2.2 Key exchange
 
@@ -54,8 +56,10 @@ Agent                           Cloud (relay)                    Publisher
   │    salt=16-byte-random}         │                                │
   │                                 │◄── E2eKeyAnswer ───────────────│
   │◄── E2eKeyAnswer ────────────────│    {pub_key=publisherSpki,     │
-  │    {pub_key=publisherSpki,      │     confirm_tag}               │
-  │     confirm_tag}                │                                │
+  │    {pub_key=publisherSpki,      │     confirm_tag, server_name,  │
+  │     confirm_tag, server_name,   │     identity_key,              │
+  │     identity_key,               │     identity_signature}        │
+  │     identity_signature}         │                                │
   │── E2eKeyConfirm ───────────────►│                                │
   │   {confirm_tag}                 │─── E2eKeyConfirm ─────────────►│
 ```
@@ -84,7 +88,7 @@ okm    = 96 bytes: K_payload(32) | K_conf(32) | reserved(32)
 - `K_conf` — 32-byte key for confirm HMAC tags.
 - `reserved` — zeroed immediately; not returned to callers.
 
-Reference: `Korat.Protocol.E2eHandshake` (C#). Conformance: `test-vectors/e2e-handshake.json`.
+Reference: `Korat.Protocol.E2eHandshake` (C#).
 
 ### 2.4 Confirm tags
 
@@ -108,8 +112,8 @@ wire   = tag(16B) || ciphertext                                 (nonce NOT trans
 ```
 
 - **dir**: `0x00` = agent→publisher (`client_to_server`); `0x01` = publisher→agent.
-- **seq**: per-direction monotonic counter starting at 0; strict enforcement on receive
-  (replay/reorder → `CryptographicException`; session terminated).
+- **seq**: per-direction counter starting at 0. A receiver accepts exactly the next number, so a
+  repeated, reordered or missing frame ends the session (`CryptographicException` in C#).
 - **meta_bytes**: serialized `FrameMetadata` proto bytes. Empty → `SHA256(empty)`.
 - **tag**: 16-byte GCM auth tag prepended to ciphertext.
 - Decryption MUST reject frames with `wire.Length < 16`.
@@ -148,35 +152,65 @@ With only public keys and the transcript, a passive observer **cannot** compute 
 shared secret. Therefore it cannot derive `K_payload` or decrypt/forge any frame.
 This is the primary threat this design defeats.
 
-#### Active cloud (key-swap MITM) — DOCUMENTED RESIDUAL
+#### Active cloud (key swap)
 
-An **active** cloud can substitute `pub_key` in both the offer and answer, producing a
-forged transcript with consistent confirm tags (because the cloud controls the relay and
-can generate a matching handshake on both sides).
+An active cloud can substitute `pub_key` in both the offer and the answer. The confirm tags do
+not reveal this, because such a cloud completes one consistent handshake with each side.
 
-**This is NOT claimed to be prevented.** The confirm tags protect against a passive
-transcript-replay but do not stop a key-swapping relay.
+The publisher's long-lived identity key does. The publisher signs every answer:
 
-**Upgrade path (later leg):** the publisher holds a long-term identity keypair; it signs
-`answer.pub_key || transcript_hash` with its private key; the agent TOFU-pins the
-fingerprint on first connect (or uses an owner-pinned key stored in the console). This
-signature rides in an additive `E2eKeyAnswer` field and is ignored by peers that do not
-understand it (backward-compatible). Implementation is a separate feature leg.
+```
+signature = ECDSA-P256-SHA256(identity_key,
+    utf8("korat-publisher-identity-v1") || 0x00 || transcript_hash(32) || utf8(server_name))
+fingerprint = "SHA256:" || base64_without_padding(SHA256(identity_key_spki))
+```
 
-#### Downgrade attack
+- `identity_signature` is `r || s`, 64 bytes. `identity_key` is SPKI DER.
+- The transcript hash covers both ephemeral keys, so a signature cannot be moved to another
+  exchange.
+- `server_name` is the name under which the publisher will start the server. The cloud chooses
+  the server ID in the offer and could otherwise send the session to another server of the same
+  publisher. The publisher settles the server when it accepts the offer and ignores the server ID
+  in later frames.
 
-A cloud that sends `E2eNotSupported` to an honest agent is **visible**: the agent emits a
-loud warning to stderr. Under `--e2e=require` the agent closes the session instead of
-continuing in plaintext. Silent downgrade is not possible against a conformant agent.
+The consumer verifies the signature, compares `server_name` with the server it asked for, and
+compares the key with the one it remembers. It stops when any of them differs. It remembers the
+key on first use, or takes the fingerprint from the person who set it up. Only a first contact
+without a fingerprint relies on the cloud being honest at that moment.
+
+The .NET runtime keeps its key in `~/.korat/publisher-key.pem` and prints the fingerprint when it
+starts. The Rust publisher derives its key from the local approval secret.
+
+Reference: `Korat.Protocol.E2ePublisherIdentity` (C#).
+Conformance vectors: `test-vectors/e2e-handshake.json`, for the key exchange and the signature.
+
+#### What the cloud can still do
+
+- It decides who may open a session. A hostile cloud can open one of its own and call a server
+  without any consumer. End-to-end encryption protects what a consumer and a publisher say to each
+  other, not the publisher from its cloud.
+- It sees who talks to which server, when and how much, and the tool name (§2.6).
+- It can delay messages or stop delivering them. It cannot change, repeat, reorder or leave out a
+  message unnoticed: the next one ends the session. Messages held back at the end look like a
+  slow server.
+
+#### Downgrade
+
+A publisher that accepted an offer never carries plaintext in that session: a missing or wrong
+confirm tag closes it. An encrypted-only server (`korat mcp add --encrypted-only`) refuses every
+session without a handshake, whatever the cloud asks for. The publisher reports the setting in
+`ServerDesc.encrypted_only`, so that the cloud offers the server only to consumers that can use it.
+
+The cloud marks a session as encrypted when the publisher's answer carries a signature. The mark is
+for the owner's session list. It proves nothing about a hostile cloud: only `korat connect` can
+check the signature.
 
 ### 2.8 Backward compatibility
 
-- Old CLIs (no `"e2e-v1"` capability): session proceeds as plaintext (`RelayFrame.enc=0`,
-  no `meta` field). The cloud's inspector falls back to legacy payload parsing. Zero
-  behavior change for old peers.
-- Old cloud (no `E2eKeyOffer` handler): unknown oneof cases are ignored (proto3 default
-  switch falls through) → agent times out waiting for answer → plaintext fallback +
-  downgrade warning.
+- A publisher without the `"e2e-v1"` capability, or a cloud that does not know `E2eKeyOffer`:
+  `korat connect` gets no valid answer, says so and sends nothing. It never falls back to plaintext.
+- A consumer that sends no offer, such as a Space-MCP session: the session is plaintext
+  (`RelayFrame.enc=0`, no `meta` field), and the cloud's inspector parses the payload.
 - Legacy `RelayFrame` fields 1–7 are byte-identical; `enc` and `meta` are absent when
   their values are zero/null (proto3 default = no bytes on wire).
 
