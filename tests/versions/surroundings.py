@@ -1,4 +1,4 @@
-"""What stands around a hub in a real installation, on loopback: HTTPS and a sign-in provider."""
+"""What stands around a hub in a real installation, on loopback: HTTPS, a sign-in provider, a remote MCP server."""
 
 import base64
 import http.client
@@ -8,6 +8,7 @@ import ssl
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -34,8 +35,8 @@ class Certificate:
 
 
 class HttpsServer:
-    def __init__(self, certificate: Certificate) -> None:
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+    def __init__(self, certificate: Certificate, port: int = 0) -> None:
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certificate.file, certificate.key)
         self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
@@ -47,7 +48,8 @@ class HttpsServer:
         self._server.server_close()
 
     def answer(self, method: str, target: str, headers: http.client.HTTPMessage,
-               body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+               body: bytes) -> tuple[int, list[tuple[str, str]], bytes | Iterator[bytes]]:
+        """Status, headers and body. A body in parts goes out part by part, and ends with the connection."""
         raise NotImplementedError
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
@@ -60,9 +62,12 @@ class HttpsServer:
                 self.send_response_only(status)
                 for name, value in headers:
                     self.send_header(name, value)
-                self.send_header("Content-Length", str(len(answer)))
+                if isinstance(answer, bytes):
+                    self.send_header("Content-Length", str(len(answer)))
+                    answer = iter([answer])
                 self.end_headers()
-                self.wfile.write(answer)
+                for part in answer:
+                    self.wfile.write(part)
 
             do_GET = do_POST = do_DELETE = _any
 
@@ -80,7 +85,7 @@ class Proxy(HttpsServer):
         super().__init__(certificate)
 
     def answer(self, method: str, target: str, headers: http.client.HTTPMessage,
-               body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+               body: bytes) -> tuple[int, list[tuple[str, str]], bytes | Iterator[bytes]]:
         connection = http.client.HTTPConnection("127.0.0.1", self._port, timeout=60)
         try:
             connection.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
@@ -92,11 +97,56 @@ class Proxy(HttpsServer):
             connection.putheader("Content-Length", str(len(body)))
             connection.endheaders(body)
             response = connection.getresponse()
-            kept = [(name, value) for name, value in response.getheaders()
-                    if name.lower() not in ("content-length", "transfer-encoding", "connection")]
-            return response.status, kept, response.read()
-        finally:
+        except BaseException:
             connection.close()
+            raise
+
+        def parts() -> Iterator[bytes]:
+            try:
+                while part := response.read1():
+                    yield part
+            finally:
+                connection.close()
+        kept = [(name, value) for name, value in response.getheaders()
+                if name.lower() not in ("transfer-encoding", "connection")]
+        return response.status, kept, parts()
+
+
+class RemoteServer(HttpsServer):
+    """An MCP server with one tool, which the owner adds to the hub by its address."""
+
+    def __init__(self, certificate: Certificate) -> None:
+        self.calls = 0
+        # While this is not set, the calls of the tool wait.
+        self.answers = threading.Event()
+        self.answers.set()
+        super().__init__(certificate, 8443)  # the hub calls no other port than this one and 443
+
+    def close(self) -> None:
+        self.answers.set()
+        super().close()
+
+    def answer(self, method: str, target: str, headers: http.client.HTTPMessage,
+               body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+        if method != "POST":
+            return 405, [], b""
+        request = json.loads(body)
+        if "id" not in request:
+            return 202, [], b""
+        match request["method"]:
+            case "initialize":
+                result = {"protocolVersion": request["params"]["protocolVersion"],
+                          "capabilities": {"tools": {}}, "serverInfo": {"name": "remote", "version": "1"}}
+            case "tools/list":
+                result = {"tools": [{"name": "read_note", "inputSchema": {"type": "object"}}]}
+            case "tools/call":
+                self.calls += 1
+                self.answers.wait()
+                result = {"content": [{"type": "text", "text": f"note {request['params']['arguments']['id']}"}]}
+            case _:
+                result = {}
+        answer = {"jsonrpc": "2.0", "id": request["id"], "result": result}
+        return 200, [("Content-Type", "application/json")], json.dumps(answer).encode()
 
 
 class Provider(HttpsServer):

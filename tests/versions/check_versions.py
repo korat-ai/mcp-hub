@@ -194,8 +194,9 @@ class Browser:
         self._trust = ssl.create_default_context(cafile=str(certificate.file))
         self._cookies: dict[str, str] = {}
 
-    def send(self, method: str, address: str, body: bytes | None = None,
-             headers: dict[str, str] | None = None) -> tuple[int, http.client.HTTPMessage, str]:
+    def open(self, method: str, address: str, body: bytes | None = None,
+             headers: dict[str, str] | None = None) -> http.client.HTTPResponse:
+        """Returns with the start of the answer. The rest can still be on its way."""
         target = urlsplit(address if "://" in address else self.hub + address)
         host, port = target.hostname or "", target.port
         connection = (http.client.HTTPSConnection(host, port, timeout=WAIT, context=self._trust)
@@ -204,12 +205,15 @@ class Browser:
         connection.request(method, target.path + (f"?{target.query}" if target.query else ""), body,
                            {"Cookie": cookies, **(headers or {})})
         response = connection.getresponse()
-        text = response.read().decode("utf-8", "replace")
         for cookie in response.headers.get_all("Set-Cookie") or []:
             name, _, value = cookie.partition(";")[0].partition("=")
             self._cookies[name] = value
-        connection.close()
-        return response.status, response.headers, text
+        return response
+
+    def send(self, method: str, address: str, body: bytes | None = None,
+             headers: dict[str, str] | None = None) -> tuple[int, http.client.HTTPMessage, str]:
+        with self.open(method, address, body, headers) as response:
+            return response.status, response.headers, response.read().decode("utf-8", "replace")
 
     def submit(self, address: str, fields: list[tuple[str, str]]) -> tuple[int, http.client.HTTPMessage, str]:
         return self.send("POST", address, urlencode(fields).encode(),
@@ -243,9 +247,10 @@ class Browser:
         expect(status in (302, 303), f"The hub did not accept the consent: {status} {text[:500]}")
         return headers["Location"]
 
-    def _change(self, path: str) -> None:
+    def _change(self, path: str, body: bytes = b"") -> None:
         self.send("GET", "/app/access")  # any page of the console hands out the token that a change needs
-        status, _, text = self.send("POST", path, b"", {"X-XSRF-TOKEN": self._cookies["__Host-XSRF-TOKEN"]})
+        status, _, text = self.send("POST", path, body, {
+            "X-XSRF-TOKEN": self._cookies["__Host-XSRF-TOKEN"], "Content-Type": "application/json"})
         expect(status in (200, 204), f"POST {path}: {status} {text[:500]}")
 
     def approve_pending(self, server: str) -> bool:
@@ -260,6 +265,10 @@ class Browser:
 
     def withdraw(self, approval: str) -> None:
         self._change(f"/api/grants/{approval}/revoke")
+
+    def add_remote_server(self, name: str, address: str) -> None:
+        self._change("/api/mcp-servers", json.dumps(
+            {"displayName": name, "remoteUrl": address, "authMode": "none"}).encode())
 
 
 class App:
@@ -288,6 +297,11 @@ class App:
         self._headers = {
             "Authorization": f"Bearer {json.loads(text)['access_token']}", "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
+        self.start_session()
+
+    def start_session(self) -> None:
+        """An app does this again when the hub no longer knows its session."""
+        self._headers.pop("Mcp-Session-Id", None)
         self._call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                   "clientInfo": {"name": "version-check", "version": "1"}})
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -311,6 +325,21 @@ class App:
 
     def use(self, tool: str, arguments: dict[str, object]) -> Answer:
         return Answer.read(self._call("tools/call", {"name": tool, "arguments": arguments}))
+
+    def ask_and_use(self, server: str) -> Answer:
+        """Asks for access, the owner agrees, and it calls the tool."""
+        ask, tool = f"request-access__{server}", f"{server}__read_note"
+        wait_for(f"'{server}' in the app", lambda: ask in self.tools() or None)
+        self.use(ask, {})
+        wait_for(f"a request for '{server}'", lambda: self._owner.approve_pending(server) or None)
+        wait_for(f"the tool of '{server}' in the app", lambda: tool in self.tools() or None)
+        return self.use(tool, {"id": "7"})
+
+    def open_events(self) -> http.client.HTTPResponse:
+        """The stream on which the hub announces changes. An app keeps it open all the time."""
+        response = self._owner.open("GET", "/mcp", headers=self._headers)
+        expect(response.status == 200, f"No stream of events: {response.status}")
+        return response
 
 
 class Database:
@@ -448,6 +477,7 @@ class Stage:
             "Sso__Issuer": self.provider.issuer, "Sso__AllowedClients__0": "korat-cli",
             "Sso__ClientId": "hub", "Sso__ClientSecret": "test",
             "Korat__Cloud__TrustForwardedIp": "true", "Korat__Cloud__TrustedProxies__0": "127.0.0.1",
+            "Korat__Inference__Outbound__AllowPrivateNetworks": "true",  # for a remote server on loopback
             "NO_PROXY": "127.0.0.1,localhost"}
         try:
             self.start_hub()
@@ -480,14 +510,7 @@ class Stage:
 # ── What a person does ────────────────────────────────────────────────────────
 
 def use_without_encryption(owner: Browser, server: str) -> Answer:
-    """An app at the hub's own endpoint asks for access, the owner agrees, and it calls the tool."""
-    app = App(owner)
-    ask, tool = f"request-access__{server}", f"{server}__read_note"
-    wait_for(f"'{server}' in the app", lambda: ask in app.tools() or None)
-    app.use(ask, {})
-    wait_for(f"a request for '{server}'", lambda: owner.approve_pending(server) or None)
-    wait_for(f"the tool of '{server}' in the app", lambda: tool in app.tools() or None)
-    return app.use(tool, {"id": "7"})
+    return App(owner).ask_and_use(server)
 
 
 def set_up_encryption(stage: Stage, app: Computer, server: str) -> tuple[int, str]:

@@ -243,7 +243,11 @@ python3 tests/versions/check_versions.py ../older .
 the hub while a publisher and an app with end-to-end encryption are connected, and starts it again with
 the same database: once the hub stops by itself, once it is killed. A request that was under way gets an
 error and is not repeated. Then the same `korat connect` goes on without a new sign-in, approval or key.
-If the owner withdraws the approval before the app is back, nothing reaches the server. It takes about
+If the owner withdraws the approval before the app is back, nothing reaches the server.
+
+A hub that is asked to stop has five seconds, also while the computer of the app sleeps and while an app
+at `/mcp` listens for events and waits for a server of a computer and for a remote one. Afterwards the
+console lists none of its sessions as active. The remote server needs port 8443. All of it takes about
 seven minutes, mostly the waits between two attempts to connect.
 
 ```bash

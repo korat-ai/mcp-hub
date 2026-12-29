@@ -4,17 +4,21 @@
 
 Uses the hub, its surroundings and the CLI of check_versions.py, with one version and an app that
 requires encryption. The app keeps the same `korat connect` through everything: MCP apps rarely
-start a server a second time. Prints the outcome, and ends with 1 when something else happens.
+start a server a second time. At last an app at the hub's own endpoint waits for two servers when the
+hub is asked to stop. Prints the outcome, and ends with 1 when something else happens.
 """
 
 import sys
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 from check_versions import PROTOCOL_ERROR, REFUSED, THE_NOTE, WORKS
-from check_versions import Answer, Computer, Connector, Database, Report, Stage
+from check_versions import Answer, App, Computer, Connector, Database, Report, Stage
 from check_versions import expect, expect_call, run, set_up_encryption, wait_for
+from surroundings import RemoteServer
 
 # MCP SDKs give up on a request after a minute. The error has to come before that, to be seen.
 APP_WAITS = 60.0
@@ -24,14 +28,30 @@ RETURN = 90.0
 
 
 def by_itself(stage: Stage) -> None:
-    """The hub is asked to stop, and does."""
-    stage.running.stop(45)
+    """The hub is asked to stop, and does. After ten seconds Docker would kill it."""
+    stage.running.stop(5)
     expect(stage.running.exit_code == 0, f"The hub ended with {stage.running.exit_code}.")
 
 
 def abruptly(stage: Stage) -> None:
     """The hub is gone at once, as when its machine fails."""
     stage.running.kill()
+
+
+def statuses(stage: Stage) -> dict[str, str]:
+    return {session["id"]["value"]: session["status"] for session in stage.owner.get("/api/sessions")}
+
+
+def active_sessions(stage: Stage, count: int) -> list[str]:
+    active = [session for session, status in statuses(stage).items() if status == "Active"]
+    expect(len(active) == count, f"{len(active)} sessions are active instead of {count}.")
+    return active
+
+
+def expect_closed(stage: Stage, sessions: list[str]) -> None:
+    """The hub wrote their end before it stopped, so the console does not list them as active."""
+    now = statuses(stage)
+    expect(all(now[session] == "Closed" for session in sessions), f"{sessions} in {now}")
 
 
 def is_error(answer: Answer, *reasons: str) -> bool:
@@ -71,6 +91,7 @@ def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report
     with app.connect("diary") as connector:
         expect_call(connector.read_note())
         [approval], renewals, profile = stage.owner.approvals(), stage.provider.renewals, app.profile
+        in_use = active_sessions(stage, 1)
         # The setup only agrees on a key. The server starts with the first session that is used.
         expect(publisher.events("diary") == ["started", "called"], f"{publisher.events('diary')}")
 
@@ -87,6 +108,8 @@ def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report
 
         def back() -> None:
             stage.start_hub()
+            if end_hub is by_itself:
+                expect_closed(stage, in_use)
             ask_until_it_works(connector)
             events = publisher.events("diary")
             expect(events[3:] == ["started", "called"], f"A request was repeated: {events}")
@@ -116,6 +139,51 @@ def check(stage: Stage, checkout: Path, end_hub: Callable[[Stage], None], report
         report.check(WORKS, "after a new approval the same app calls the tool", approved_again)
 
 
+def check_open_answers(stage: Stage, checkout: Path, report: Report) -> None:
+    """An app that uses the hub's own endpoint. Its sessions end in the hub, whose answers can take long."""
+    publisher = Computer("publisher", checkout, stage)
+    publisher.sign_in()
+    publisher.add("notes")
+    up = publisher.publish("notes")
+    with closing(RemoteServer(stage.certificate)) as remote, ThreadPoolExecutor() as at_once:
+        stage.owner.add_remote_server("archive", remote.address)
+        app, idle = App(stage.owner), App(stage.owner)
+        in_use: list[str] = []
+
+        def used() -> None:
+            for server in ("notes", "archive"):
+                expect_call(app.ask_and_use(server))
+            expect_call(idle.ask_and_use("archive"))
+            in_use.extend(active_sessions(stage, 3))
+        report.check(WORKS, "apps at the hub's own endpoint use a server of a computer and a remote one", used)
+
+        def stopped() -> None:
+            events = app.open_events()
+            remote.answers.clear()
+            waiting = [at_once.submit(app.use, "notes__read_note", {"id": "7", "seconds": 600})]
+            wait_for("the call at the computer", lambda: publisher.events("notes")[2:] == ["called"] or None)
+            waiting.append(at_once.submit(app.use, "archive__read_note", {"id": "7"}))
+            wait_for("the call at the remote server", lambda: remote.calls == 3 or None)
+            by_itself(stage)
+            for call in waiting:
+                expect("503" in str(call.exception(5)), f"The call under way got {call}.")
+            events.read()  # returns when the hub has ended it
+        report.check(WORKS, "one waits for both and listens for changes, one is idle: the hub ends that and stops", stopped)
+
+        def back() -> None:
+            stage.start_hub()
+            expect_closed(stage, in_use)
+            remote.answers.set()
+            wait_for("the publisher", lambda: up.text.count("published: 'notes'") == 2 or None, RETURN)
+            app.start_session()
+            for server in ("notes", "archive"):
+                expect_call(app.use(f"{server}__read_note", {"id": "7"}))
+            events = publisher.events("notes")
+            expect(events[3:] == ["started", "called"] and remote.calls == 4,
+                   f"A request was repeated: {events}, {remote.calls} calls of the remote server")
+        report.check(WORKS, "the hub is back: the earlier sessions are closed, a new one reaches both", back)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
@@ -127,6 +195,9 @@ def main() -> int:
             print(f"An {name} end of the hub", flush=True)
             with Stage(checkout, database, directory / f"{name}_end") as stage:
                 check(stage, checkout, end_hub, report)
+        print("An ordinary end with open answers of the hub", flush=True)
+        with Stage(checkout, database, directory / "open_answers") as stage:
+            check_open_answers(stage, checkout, report)
     return run(checks)
 
 
