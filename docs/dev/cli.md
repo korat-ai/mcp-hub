@@ -752,7 +752,7 @@ Key implementation details:
 - **Atomic replace**: the binary is extracted to `<dir>/korat.new` in the same directory as the running binary, then renamed over the final path with `File.Move(..., overwrite: true)`. On POSIX, rename is atomic at the filesystem level.
 - **While korat runs**: a released korat is one file, and .NET reads each part of the program from it when the part is first needed. After the replacement it would look for the rest in the new file and not find it. `service run`, `up` and `connect` therefore load the whole program when they start (`Util/ProgramFile.cs`, some 40 ms). They go on with the old version, also when an installer or a package manager replaces the file.
 - **Background service**: if it is installed, `korat upgrade` and the installers say that it is still the version before, if it runs, and that `korat service reinstall` starts the new one. They do not restart it, because that ends the sessions that are open.
-- **Back to an earlier version**: a pinned installation (`KORAT_VERSION`) can also install an older korat. On Windows the installed service is then started with an option that versions before `--background` do not know. It does not start again until `korat service reinstall`, which ends the sessions that are open.
+- **Back to an earlier version**: a pinned installation (`KORAT_VERSION`) can also install an older korat. On Windows the installed service is then started with an option that versions before `--background` do not know. Once it has ended, it does not start again until `korat service reinstall`, which ends the sessions that are open. On Linux the older korat starts as usual.
 - **macOS quarantine**: after extraction, `xattr -d com.apple.quarantine` removes the Gatekeeper quarantine attribute set by `curl`. Non-zero exit is silently ignored (attribute may not exist on a re-downloaded file).
 - **Confirmation**: without `--yes`, the CLI opens `/dev/tty` directly (not stdin) on macOS/Linux so the prompt works even when stdin is redirected. On Windows, `Console.ReadLine()` is used (interactive terminal); stdin-redirected invocations must pass `--yes`.
 - **Windows**: a program that runs can be neither overwritten nor removed there. `ProgramExchange` writes the new one beside it as `korat.exe.<id>.new`, gives the old one the second name `korat.exe.<id>.old`, and then moves the name `korat.exe` to the new one in a single step, as `install.ps1` does. If it is stopped before that step, `korat.exe` is still the old program. If Windows refuses a step, for example because a virus scanner holds the file, the old program stays and the exit code is 1. The `.old` file stays as long as a korat runs from it, at first the update itself. The next `korat upgrade` removes it, also when there is nothing newer, and so does the next installation.
@@ -886,7 +886,7 @@ Tests live in `tests/Korat.Cli.Tests/` and use xUnit 2.9. The project references
 | `LoginCommandTests`, `DeviceFlowClientTests`, `CredentialStoreTests`, `FreshBearerHandlerTests` | Sign-in, renewal, logout, and what is stored |
 | `LocalConfigTests`, `ResolvedSpaceIdTests` | `config.json`: unreadable files, the Space id |
 | `ExitCodeTests`, `LaunchdInstallTests`, `ScheduledTaskControllerTests`, `ServiceProcessFileTests` | Exit codes and the OS services |
-| `LinuxServiceTests` | The installed service with the real systemd, see below |
+| `LinuxServiceTests`, `WindowsServiceTests` | The installed service with the real systemd and Task Scheduler, see below |
 | `UpdateTests` | An update while korat runs, see below |
 | `GatewayConnectionTests` | Message size, hello, heartbeat and ping limits of the gateway stream |
 | `PublisherLoopTests` | The reconnect loops of `service run` and `up` |
@@ -919,7 +919,14 @@ dotnet test tests/Korat.Cli.Tests/ \
   --filter "FullyQualifiedName~DeviceFlowClientTests"
 ```
 
-`LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does.
+`LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does. The same goes for `WindowsServiceTests` and [`tests/service/check_windows_service.ps1`](../../tests/service/check_windows_service.ps1), which installs the service for the user who runs it.
+
+Both also take the checkout of an earlier version. They update an installed service from it to the current version and back. After each change they check three things one by one: the session that is open, the next start by the system, and `korat service reinstall`. The workflows pin the commit:
+
+```sh
+git worktree add ../earlier 71c051f0794b85164277186ddf521436c9a79547
+tests/service/check_linux_service.sh ../earlier --throw-away-machine
+```
 
 `UpdateTests` is skipped there too. [`tests/update/check_update.sh`](../../tests/update/check_update.sh) builds two versions as they are released and runs it, together with the update of an app in `ConnectorSetupTests`. The installers and `korat upgrade` keep their addresses. A proxy that only these tests know leads them to a made-up release on the same machine (`MadeUpRelease`). On Windows `install.ps1` changes the `PATH` of the user, and the machine trusts the certificate of the made-up release during a step, so run it there only on a machine that is thrown away, as an administrator. The update of the installed service is in the service checks.
 

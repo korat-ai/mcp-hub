@@ -98,6 +98,26 @@ internal sealed class FakeHub : IAsyncDisposable
         config.Save(Identity(servers));
     }
 
+    /// <summary>For <see cref="Rest"/>: `korat login` at a hub without a sign-in provider. The person approves at once.</summary>
+    public Task SignInHereAsync(HttpContext context)
+    {
+        object? answer = context.Request.Path.Value switch
+        {
+            "/api/auth/cli/sign-in" => new { method = "hub" },
+            "/api/auth/cli/device-code" => new
+            {
+                device_code = "device", user_code = "ABCD1234", interval = 0, expires_in = 60,
+                verification_uri = CloudUrl + "/app/cli/authorize",
+            },
+            "/api/auth/cli/token" => new { cli_token = Token, scope = "full", expires_in = 90 * 86400, max_expires_in = 365 * 86400 },
+            "/api/auth/me" => new { email = "me@example.test" },
+            _ => null,
+        };
+        if (answer is not null) return context.Response.WriteAsJsonAsync(answer);
+        context.Response.StatusCode = 404;
+        return Task.CompletedTask;
+    }
+
     /// <summary>The next runtime to complete its hello.</summary>
     public Task<HubConnection> NextConnectionAsync() =>
         _connections.Reader.ReadAsync().AsTask().WaitAsync(Deadline);
@@ -187,6 +207,8 @@ internal sealed class HubConnection(NodeHello hello, string? authorization,
 
     public NodeHello Hello { get; } = hello;
     public string? Authorization { get; } = authorization;
+    /// <summary>What the runtime has announced last.</summary>
+    public IReadOnlyList<ServerDesc> Servers { get; private set; } = [];
     public Task Ended => _ended.Task.WaitAsync(FakeHub.Deadline);
     public bool IsOpen => !_ended.Task.IsCompleted;
 
@@ -227,7 +249,12 @@ internal sealed class HubConnection(NodeHello hello, string? authorization,
         return text;
     }
 
-    internal void Received(NodeToGatewayMessage message) => Of(message.PayloadCase).Writer.TryWrite(message);
+    internal void Received(NodeToGatewayMessage message)
+    {
+        if (message.SyncMcpServers is { } sync) Servers = [.. sync.Servers];
+        Of(message.PayloadCase).Writer.TryWrite(message);
+    }
+
     internal void Closed() => _ended.TrySetResult();
 
     private Channel<NodeToGatewayMessage> Of(NodeToGatewayMessage.PayloadOneofCase kind) =>
