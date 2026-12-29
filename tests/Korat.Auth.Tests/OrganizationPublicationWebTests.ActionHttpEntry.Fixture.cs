@@ -38,12 +38,12 @@ public sealed partial class OrganizationPublicationWebTests
             using var employee = await SignInAsync(writer, "employee");
             using var colleague = await SignInAsync(writer, "colleague");
             using var client = CreateRenewalClient(reader);
-            var (_, _, member, peer) = await ApproveRegisteredRunbooksAsync(
+            var (_, _, original, peer) = await ApproveRegisteredRunbooksAsync(
                 writer, reader, client, owner, reviewer, employee, colleague, clock, restrictedEmployee: true);
             Assert.NotSame(writer.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
                 reader.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>());
-            Assert.Equal(member.Opening.Pin.ServerId, peer.Opening.Pin.ServerId);
-            Assert.NotEqual(member.Opening.Pin.AccountId, peer.Opening.Pin.AccountId);
+            Assert.Equal(original.Opening.Pin.ServerId, peer.Opening.Pin.ServerId);
+            Assert.NotEqual(original.Opening.Pin.AccountId, peer.Opening.Pin.AccountId);
 
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var ct = budget.Token;
@@ -51,53 +51,72 @@ public sealed partial class OrganizationPublicationWebTests
                 async key => await LocalRunbookResponseAsync(peer.Opening.Policy, peer.Principal, key, ct,
                     _ => Task.FromResult(AlternateRunbookResult)), ct);
 
-            // Seed the owner review fixture. The live installation below replaces this
-            // observation basis with its own independently completed worker witness.
-            var (observer, scope, reads) = await PrepareEmployeeListScopeAsync(writer, member.Opening, stream: true);
-            var pending = await observer.BeginAsync(scope, ct);
-            Assert.Equal(MemberToolStatus.Pending, pending.Status);
-            var current = await observer.CompleteAsync(scope, pending.Revision, ObserveDefinitions(PolicyListing), ct);
-            Assert.Equal(MemberToolStatus.Current, current.Status);
-            var observation = await ReadToolObservationCompletionAsync(db, scope);
-            var completed = Assert.IsType<DateTimeOffset>(observation.LastCompletedAt);
-            if (clock.Now < completed) clock.Now = completed;
-            var seed = new EmployeeListCard(owner, session, "", db, completed, reads(current), member.Opening.Withdraw,
-                observer, scope, clock, writer.Services, null, member.Opening, reader.Services);
+            await WithMemberAsync(original, run);
+            AssertNoClusterCalls(writer);
 
-            // The registered initializer supplies the actual handle. Keep the
-            // real observed aggregator, FIFO worker and receipt receiver alive
-            // until all the registered POSTs have finished.
-            var ready = new TaskCompletionSource<InstalledConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var finished = NewStopSignal();
-            Task? installation = null;
-            ActionHttpEntry? fixture = null;
-            try
+            async Task ReplaceAsync(Func<ActionHttpEntry, Task> check)
             {
-                var handle = await routes.OpenAsync(client, "/mcp", member.Tokens.Access!, member.Principal, async key =>
-                {
-                    installation = WithInstalledConnectionAsync(seed, async source =>
-                    {
-                        await source.AllowAsync();
-                        ConnectActionReceiver(source, source.Queue);
-                        ready.TrySetResult(source);
-                        await finished.Task.WaitAsync(ct);
-                        source.Queue.AssertNoOrdinaryReply();
-                    }, queuedReads: true, registeredHandle: key);
-                    if (await Task.WhenAny(ready.Task, installation).WaitAsync(ct) == installation)
-                        await installation;
-                    var installed = await ready.Task.WaitAsync(ct);
-                    fixture = new(writer, reader, member, peer, client, key, peerHandle, installed, output);
-                    return fixture.Aggregator;
-                }, ct);
-                var entry = Assert.IsType<ActionHttpEntry>(fixture);
-                Assert.Equal(handle, entry.Handle);
-                await run(entry).WaitAsync(ct);
-                AssertNoClusterCalls(writer);
+                // Revoke only this grant. Keep the assignment, publication and application.
+                var current = Assert.Single((await ReadRequestsAsync(owner)).Received,
+                    row => row.EmployeeId == employee.Id && row.Status == "approved");
+                Assert.Equal(System.Net.HttpStatusCode.NoContent, await ActOnRequestAsync(owner, current, "revoke"));
+                Assert.False(await original.Principal.CanDeliverAsync(ct));
+                var replacement = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, employee,
+                    current.PublicationId, clock, original.Opening.Withdraw, restricted: true);
+                Assert.True(await replacement.Principal.CanDeliverAsync(ct));
+                Assert.False(await original.Principal.CanDeliverAsync(ct));
+                await WithMemberAsync(replacement, check);
             }
-            finally
+
+            async Task WithMemberAsync(RegisteredRunbookApproval member, Func<ActionHttpEntry, Task> check)
             {
-                finished.TrySetResult();
-                if (installation is not null) await installation;
+                // Seed the owner review fixture. The live installation below replaces this
+                // observation basis with its own independently completed worker witness.
+                var (observer, scope, reads) = await PrepareEmployeeListScopeAsync(writer, member.Opening, stream: true);
+                var pending = await observer.BeginAsync(scope, ct);
+                Assert.Equal(MemberToolStatus.Pending, pending.Status);
+                var current = await observer.CompleteAsync(scope, pending.Revision, ObserveDefinitions(PolicyListing), ct);
+                Assert.Equal(MemberToolStatus.Current, current.Status);
+                var observation = await ReadToolObservationCompletionAsync(db, scope);
+                var completed = Assert.IsType<DateTimeOffset>(observation.LastCompletedAt);
+                if (clock.Now < completed) clock.Now = completed;
+                var seed = new EmployeeListCard(owner, session, "", db, completed, reads(current), member.Opening.Withdraw,
+                    observer, scope, clock, writer.Services, null, member.Opening, reader.Services);
+
+                // The registered initializer supplies the actual handle. Keep the
+                // real observed aggregator, FIFO worker and receipt receiver alive
+                // until all the registered POSTs have finished.
+                var ready = new TaskCompletionSource<InstalledConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var finished = NewStopSignal();
+                Task? installation = null;
+                ActionHttpEntry? fixture = null;
+                try
+                {
+                    var handle = await routes.OpenAsync(client, "/mcp", member.Tokens.Access!, member.Principal, async key =>
+                    {
+                        installation = WithInstalledConnectionAsync(seed, async source =>
+                        {
+                            await source.AllowAsync();
+                            ConnectActionReceiver(source, source.Queue);
+                            ready.TrySetResult(source);
+                            await finished.Task.WaitAsync(ct);
+                            source.Queue.AssertNoOrdinaryReply();
+                        }, queuedReads: true, registeredHandle: key);
+                        if (await Task.WhenAny(ready.Task, installation).WaitAsync(ct) == installation)
+                            await installation;
+                        var installed = await ready.Task.WaitAsync(ct);
+                        fixture = new(writer, reader, member, peer, client, key, peerHandle, installed, output, ReplaceAsync);
+                        return fixture.Aggregator;
+                    }, ct);
+                    var entry = Assert.IsType<ActionHttpEntry>(fixture);
+                    Assert.Equal(handle, entry.Handle);
+                    await check(entry).WaitAsync(ct);
+                    }
+                finally
+                {
+                    finished.TrySetResult();
+                    if (installation is not null) await installation;
+                }
             }
         }, dcr: false, memberHttpCoverage: true, configureStartup: settings =>
             {
@@ -115,7 +134,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed class ActionHttpEntry(WebApplication writer, WebApplication reader,
         RegisteredRunbookApproval member, RegisteredRunbookApproval peer,
-        HttpClient client, string handle, string peerHandle, InstalledConnection source, ActionHttpOutputProbe output)
+        HttpClient client, string handle, string peerHandle, InstalledConnection source, ActionHttpOutputProbe output,
+        Func<Func<ActionHttpEntry, Task>, Task> replace)
     {
         internal WebApplication Writer => writer;
         internal WebApplication Reader => reader;
@@ -138,6 +158,7 @@ public sealed partial class OrganizationPublicationWebTests
         internal Action? BeforeCall { get; set; }
 
         internal ActionHttpOutputProbe Output => output;
+        internal Task WithReplacementAsync(Func<ActionHttpEntry, Task> check) => replace(check);
 
         internal async Task<RegisteredRunbookResponse> SendAsync(string? body = null, CancellationToken? ct = null)
         {
