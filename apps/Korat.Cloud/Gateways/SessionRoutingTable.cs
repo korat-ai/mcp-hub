@@ -825,6 +825,14 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     /// <summary>
+    /// The sessions of every consumer that this instance serves. Bridges end theirs with their
+    /// stream; those of an app at <c>/mcp</c> have no stream here.
+    /// </summary>
+    internal IReadOnlyCollection<SessionId> FindSessionsOfLocalConsumers() =>
+        [.. _routes.Where(route => _agentStreamsByConnection.ContainsKey(route.Value.AgentConnectionId))
+            .Select(route => route.Key)];
+
+    /// <summary>
     /// Local-cache peek of a session's participants — NO control-plane fallback. Returns null
     /// if the session is not cached on this machine. Used to assert the local route cache does
     /// not leak after stream teardown (ARCH-CRITICAL-1); routing itself uses <see cref="GetRouteAsync"/>.

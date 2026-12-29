@@ -56,9 +56,14 @@ public sealed partial class SpaceMcpAggregatorGrain(
     IGrainFactory grainFactory,
     SessionTerminator terminator,
     ILogger<SpaceMcpAggregatorGrain> logger,
-    IMemberServicePolicy? memberPolicy = null)
+    IMemberServicePolicy? memberPolicy = null,
+    IHostApplicationLifetime? hub = null)
     : Grain, ISpaceMcpAggregatorGrain
 {
+    // Orleans waits for the calls that a grain is working on when the hub stops. A server may take
+    // minutes to answer one, so every wait for a server ends with this.
+    private CancellationToken HubStopping => hub?.ApplicationStopping ?? CancellationToken.None;
+
     /// <summary>MCP protocol versions this aggregator can echo back on <c>initialize</c> (N4) —
     /// mirrors the Global Constraint's accepted set exactly (Task 7 rejects anything else with
     /// a per-request <c>400</c>, independent of this echo choice).</summary>
@@ -368,7 +373,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         await semaphore.WaitAsync(ct);
         try
         {
-            using var cts = ct.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(ct) : new CancellationTokenSource();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, HubStopping);
             cts.CancelAfter(PerBackendTimeout);
             await EnsureBackendOpenAsync(server, ctx, cts.Token);
         }
@@ -973,7 +978,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
         try
         {
             backendResp = await backend.SendRequestAsync(
-                "tools/call", @params, CancellationToken.None, SpaceBackendSession.ToolCallTimeout);
+                "tools/call", @params, HubStopping, SpaceBackendSession.ToolCallTimeout);
         }
         catch (BackendRequestNotDeliveredException)
         {
@@ -995,7 +1000,7 @@ public sealed partial class SpaceMcpAggregatorGrain(
                 // parents even after the first envelope has been serialized.
                 var retryParams = (JsonObject)@params.DeepClone();
                 backendResp = await backend.SendRequestAsync(
-                    "tools/call", retryParams, CancellationToken.None, SpaceBackendSession.ToolCallTimeout);
+                    "tools/call", retryParams, HubStopping, SpaceBackendSession.ToolCallTimeout);
             }
             catch (Exception)
             {
@@ -1077,7 +1082,8 @@ public sealed partial class SpaceMcpAggregatorGrain(
 
         try
         {
-            using var cts = new CancellationTokenSource(PerBackendTimeout);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(HubStopping);
+            cts.CancelAfter(PerBackendTimeout);
             var server = await GetGrantedServerAsync(serverId, cts.Token);
 
             if (_tornDown)

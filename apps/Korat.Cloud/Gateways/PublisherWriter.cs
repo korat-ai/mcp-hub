@@ -13,17 +13,17 @@ namespace Korat.Cloud.Gateways;
 /// call ends and <paramref name="onStalled"/> tells its handler.
 ///
 /// gRPC ends the whole call when a write is cancelled. So a write is cancelled only to end the call:
-/// at the limit, or when the peer itself loses its access (<paramref name="accessLost"/>). A sender
-/// can cancel its message until its turn comes. Otherwise an app that leaves would take the peer's
-/// other sessions with it.
+/// at the limit, or when it is over for the peer itself (<paramref name="callOver"/>): it lost its
+/// access, or the hub stops. A sender can cancel its message until its turn comes. Otherwise an app
+/// that leaves would take the peer's other sessions with it.
 /// </summary>
 internal sealed class PublisherWriter(IServerStreamWriter<GatewayToNodeMessage> inner,
-    Action? onStalled = null, TimeSpan? stallLimit = null, CancellationToken accessLost = default)
+    Action? onStalled = null, TimeSpan? stallLimit = null, CancellationToken callOver = default)
     : IServerStreamWriter<GatewayToNodeMessage>
 {
     private static readonly TimeSpan DefaultStallLimit = TimeSpan.FromSeconds(20);
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly CancellationTokenSource _ended = CancellationTokenSource.CreateLinkedTokenSource(accessLost);
+    private readonly CancellationTokenSource _ended = CancellationTokenSource.CreateLinkedTokenSource(callOver);
     public WriteOptions? WriteOptions { get => inner.WriteOptions; set => inner.WriteOptions = value; }
 
     public Task WriteAsync(GatewayToNodeMessage message) => WriteAsync(message, default);

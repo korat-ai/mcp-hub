@@ -2,8 +2,11 @@ using System.Diagnostics;
 using Google.Protobuf;
 using Grpc.Core;
 using Korat.Domain;
+using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Relay.V1;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Client = Korat.Relay.V1.NodeGatewayService.NodeGatewayServiceClient;
 using Stream = Grpc.Core.AsyncDuplexStreamingCall<Korat.Relay.V1.NodeToGatewayMessage, Korat.Relay.V1.GatewayToNodeMessage>;
 
@@ -82,6 +85,33 @@ public sealed class RelayStreamWriteTests(KoratIntegrationFixture fixture) : ICl
         Assert.InRange(sinceTheAppLeft.Elapsed, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30));
 
         await SocketHub.EndedByTheHubAsync(publisher);
+    }
+
+    /// <summary>
+    /// The hub waits for the open calls when it stops. It ends them itself, also the one of a
+    /// publisher that does not read, and writes the end of their sessions first.
+    /// </summary>
+    [Fact]
+    public async Task PublisherThatStopsReading_DoesNotHoldUpAHubThatIsAskedToStop()
+    {
+        using var hub = new SocketHub(fixture.Factory);
+        var (publisher, agent, session, publisherNode) = await OpenSessionAsync(hub.Client);
+        using var _1 = publisher;
+        using var _2 = agent;
+        await agent.RequestStream.WriteAsync(LargeFrame(session, 1));
+        await hub.WaitUntilOthersWaitAsync(publisherNode);
+
+        var appWaits = NextAsync(agent);
+
+        var stop = Stopwatch.StartNew();
+        await hub.Services.GetRequiredService<IHost>().StopAsync();
+        Assert.InRange(stop.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(5));
+
+        await SocketHub.EndedByTheHubAsync(publisher);
+        var end = await Assert.ThrowsAsync<RpcException>(() => appWaits);
+        Assert.Equal((StatusCode.Unavailable, "The hub is stopping"), (end.StatusCode, end.Status.Detail));
+        var stored = await fixture.Services.GetRequiredService<IMetadataRepository>().GetSessionAsync(new SessionId(session));
+        Assert.Equal(SessionStatus.Closed, stored!.Status);
     }
 
     private static NodeToGatewayMessage LargeFrame(string session, int number) => new()

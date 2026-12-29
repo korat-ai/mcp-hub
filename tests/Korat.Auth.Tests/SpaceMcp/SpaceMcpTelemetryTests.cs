@@ -15,6 +15,7 @@ using Korat.Mcp;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
@@ -650,6 +651,35 @@ public sealed class SpaceMcpTelemetryTests
         }
     }
 
+    [Theory]
+    [InlineData("tools/call")]
+    [InlineData("tools/list")]
+    [InlineData("initialize")]
+    public async Task HubThatIsAskedToStop_EndsTheAnswersThatStillWait(string method)
+    {
+        var user = Principal("fixture");
+        var answer = new TaskCompletionSource<string>();
+        var grain = new TestGrain
+        {
+            Binding = new(user.ConsumerIdentity.Value, user.SpaceId.Value),
+            Registration = answer, BeforeDispatch = () => answer.Task,
+        };
+        using var stopping = new CancellationTokenSource();
+        var dispatcher = Dispatcher(grain, hubStopping: stopping.Token);
+        var request = RequestJson.Replace("tools/call", method);
+        var ctx = new DefaultHttpContext();
+        ctx.Request.Headers[SessionHeader] = PrivateSession;
+        var waiting = method == "initialize"
+            ? dispatcher.HandleInitializeAsync(ctx, user, JsonRpcMessage.Parse(request), request, default)
+            : dispatcher.HandleSessionPostAsync(ctx, user, JsonRpcMessage.Parse(request), request, default);
+        Assert.False(waiting.IsCompleted);
+
+        await stopping.CancelAsync();
+
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(503, ctx.Response.StatusCode);
+    }
+
     [Fact]
     public async Task ThrowingTelemetryListenerLeavesOneSuccessfulDispatch()
     {
@@ -881,10 +911,12 @@ public sealed class SpaceMcpTelemetryTests
         };
     }
 
-    private static SpaceMcpDispatcher Dispatcher(ISpaceMcpAggregatorGrain grain, bool enabled = true) => new(
+    private static SpaceMcpDispatcher Dispatcher(
+        ISpaceMcpAggregatorGrain grain, bool enabled = true, CancellationToken hubStopping = default) => new(
         null!, null!, null!, Stub<IClusterClient>((method, _) =>
             method.Name == nameof(IClusterClient.GetGrain) ? grain : throw new NotSupportedException(method.Name)),
-        new SpaceMcpOptions(), null!, null!, NullLogger<SpaceMcpDispatcher>.Instance, new(enabled));
+        new SpaceMcpOptions(), null!, null!, NullLogger<SpaceMcpDispatcher>.Instance, new(enabled),
+        Stub<IHostApplicationLifetime>((_, _) => hubStopping));
 
     private static async Task<(int Status, string Body)> Submit(
         SpaceMcpDispatcher dispatcher, SpaceMcpPrincipal user, string? session = PrivateSession, string request = RequestJson)
@@ -954,7 +986,8 @@ public sealed class SpaceMcpTelemetryTests
             BeforeInitialize?.Invoke();
             return Registration?.Task ?? Task.FromResult("{}");
         }
-        public Task<string> InitializeAsync(SpaceMcpSessionContext ctx, string json) => throw new NotSupportedException();
+        public Task<string> InitializeAsync(SpaceMcpSessionContext ctx, string json) =>
+            Registration?.Task ?? throw new NotSupportedException();
         public Task<long> NextListChangedAsync(long knownCursor) => throw new NotSupportedException();
         public Task<SpaceMcpNotifications> NextNotificationsAsync(long knownCursor, CancellationToken ct) =>
             throw new NotSupportedException();
