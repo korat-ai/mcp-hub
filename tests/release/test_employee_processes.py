@@ -50,6 +50,14 @@ def start_exit_fixture(pair):
         (pair / f"start-exit.{name}").write_bytes(expected)
 
 
+def recovery_exit_fixture(pair):
+    for name, expected in {
+        "pending": b"confirmation-required",
+        "skipped": b"completed-once",
+    }.items():
+        (pair / f"recovery-exit.{name}").write_bytes(expected)
+
+
 def discovery_fixture(rounds):
     result = {"rounds": rounds}
     for mode in ("off", "on"):
@@ -200,6 +208,47 @@ class EmployeeProcessTests(unittest.TestCase):
                             runner.verify_start_exit(pair)
                     item.write_bytes(expected)
             runner.verify_start_exit(pair)
+
+    def test_recovery_exit_requires_both_exact_receipts_from_restarted_processes(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            recovery_exit_fixture(pair)
+            receipts = {item: item.read_bytes() for item in pair.iterdir()}
+            runner.verify_recovery_exit(pair)
+            for item, expected in receipts.items():
+                with self.subTest(receipt=item.name):
+                    state = item.name.removeprefix("recovery-exit.")
+                    missing = f"^Missing recovery exit confirmation for {state}$"
+                    unexpected = f"^Unexpected recovery exit confirmation for {state}$"
+                    item.unlink()
+                    ready = pair / f"{item.name}.ready"
+                    ready.write_bytes(expected)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.symlink_to(ready)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.unlink()
+                    os.link(ready, item)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.unlink()
+                    ready.unlink()
+                    item.mkdir()
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.rmdir()
+                    os.mkfifo(item)
+                    with self.assertRaisesRegex(RuntimeError, missing):
+                        runner.verify_recovery_exit(pair)
+                    item.unlink()
+                    other_state = next(value for value in receipts.values() if value != expected)
+                    for invalid in (b"", expected + b"\n", b"error", b"\xff", other_state):
+                        item.write_bytes(invalid)
+                        with self.assertRaisesRegex(RuntimeError, unexpected):
+                            runner.verify_recovery_exit(pair)
+                    item.write_bytes(expected)
+            runner.verify_recovery_exit(pair)
 
     def test_report_requires_exactly_one_passing_expected_method(self):
         method = runner.METHODS[0]
@@ -418,6 +467,7 @@ class EmployeeProcessTests(unittest.TestCase):
                 if not measure_discovery:
                     writer_exit_fixture(pair)
                     start_exit_fixture(pair)
+                    recovery_exit_fixture(pair)
                 build = Mock()
                 build.wait.return_value = 0
                 output = io.StringIO()
@@ -431,6 +481,7 @@ class EmployeeProcessTests(unittest.TestCase):
                         patch.object(runner, "verify_capacity") as capacity, \
                         patch.object(runner, "verify_writer_exit", wraps=runner.verify_writer_exit) as writer_exit, \
                         patch.object(runner, "verify_start_exit", wraps=runner.verify_start_exit) as start_exit, \
+                        patch.object(runner, "verify_recovery_exit", wraps=runner.verify_recovery_exit) as recovery_exit, \
                         patch.object(runner, "verify_reservation_order") as reserved, \
                         patch.object(runner, "verify_discovery", return_value=expected) as discovery, \
                         redirect_stdout(output), redirect_stderr(errors):
@@ -441,13 +492,17 @@ class EmployeeProcessTests(unittest.TestCase):
                 if measure_discovery:
                     writer_exit.assert_not_called()
                     start_exit.assert_not_called()
+                    recovery_exit.assert_not_called()
                     self.assertNotIn("Verified three action worker exits", errors.getvalue())
                     self.assertNotIn("Verified HTTP writer exit", errors.getvalue())
+                    self.assertNotIn("Verified recovery in a new process", errors.getvalue())
                 else:
                     writer_exit.assert_called_once_with(pair)
                     start_exit.assert_called_once_with(pair)
+                    recovery_exit.assert_called_once_with(pair)
                     self.assertIn("Verified three action worker exits and one lost acknowledgement without a repeated call\n", errors.getvalue())
                     self.assertIn("Verified HTTP writer exit at three checkpoints with telemetry off and on\n", errors.getvalue())
+                    self.assertIn("Verified recovery in a new process for pending and skipped actions\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
                 self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
@@ -492,6 +547,23 @@ class EmployeeProcessTests(unittest.TestCase):
             self.assert_rehearsal_rejects_receipt(pair, "^Missing start exit confirmation for committed$")
             receipt.write_bytes(b"started-one-call")
             self.assert_rehearsal_rejects_receipt(pair, "^Unexpected start exit confirmation for committed$")
+
+    def test_rehearsal_without_both_valid_recovery_exit_receipts_emits_no_success(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            start_exit_fixture(pair)
+            recovery_exit_fixture(pair)
+            receipts = {item: item.read_bytes() for item in pair.glob("recovery-exit.*")}
+            for item, expected in receipts.items():
+                with self.subTest(receipt=item.name):
+                    state = item.name.removeprefix("recovery-exit.")
+                    item.unlink()
+                    self.assert_rehearsal_rejects_receipt(pair, f"^Missing recovery exit confirmation for {state}$")
+                    other_state = next(value for value in receipts.values() if value != expected)
+                    item.write_bytes(other_state)
+                    self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected recovery exit confirmation for {state}$")
+                    item.write_bytes(expected)
 
     def test_failure_cleans_both_processes_without_waiting(self):
         failed = Mock()

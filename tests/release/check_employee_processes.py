@@ -225,6 +225,13 @@ def verify_start_exit(pair: Path) -> None:
     })
 
 
+def verify_recovery_exit(pair: Path) -> None:
+    verify_exit_receipts(pair, "recovery-exit", {
+        "pending": b"confirmation-required",
+        "skipped": b"completed-once",
+    })
+
+
 def verify_reservation_order(pair: Path) -> None:
     try:
         if (pair / "reservation-order").read_bytes() != b"both-confirmed":
@@ -262,6 +269,7 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
                 verify_capacity(pair)
                 verify_writer_exit(pair)
                 verify_start_exit(pair)
+                verify_recovery_exit(pair)
             verify_reservation_order(pair)
             discovery = verify_discovery(pair, rounds=64 if measure_discovery else 3)
     print("Verified both organizations during overlapping reservations", file=sys.stderr)
@@ -271,6 +279,7 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
         print("Verified both observation workers, four capacity orders and stopped worker recovery", file=sys.stderr)
         print("Verified HTTP writer exit at three checkpoints with telemetry off and on", file=sys.stderr)
         print("Verified three action worker exits and one lost acknowledgement without a repeated call", file=sys.stderr)
+        print("Verified recovery in a new process for pending and skipped actions", file=sys.stderr)
     print(json.dumps(discovery, sort_keys=True, separators=(",", ":")))
 
 

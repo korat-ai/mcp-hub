@@ -137,6 +137,7 @@ public sealed partial class OrganizationPublicationWebTests
         foreach (var order in CapacityOrders) await RunCapacityOperatorAsync(order);
         Signal("capacity.operator", "verified");
         await CheckStartExitAsync();
+        await CheckRecoveryExitAsync();
     }
 
     // A private third process exits after the UPDATE and before COMMIT. The
@@ -164,6 +165,10 @@ public sealed partial class OrganizationPublicationWebTests
     {
         // This entry point is compiled only in the alternate test artifact.
         RequireProcessFixture();
+        if (args is ["recovery-exit", "pending" or "skipped"])
+            return await PrepareRecoveryExitAsync(args[1]);
+        if (args is ["recovery-resume", "pending" or "skipped"])
+            return await RunRecoveryResumeAsync(args[1]);
         if (args is ["capacity-exit"]) return await RunCapacityExitChildAsync();
         if (args is ["start-exit", "reserved" or "invoked" or "committed"])
             return await RunStartExitChildAsync(args[1]);

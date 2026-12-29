@@ -53,8 +53,11 @@ public sealed partial class OrganizationPublicationWebTests
             .Select(e => e.ConfirmedAt).SingleAsync(ct));
         Assert.Null(await db.Set<MemberActivation>().Where(a => a.Id == start.ActivationId)
             .Select(a => a.InvalidationCompletedAt).SingleAsync(ct));
-        return new(start.ReservationId, start.OrganizationId, start.ActivationId, start.ActivationVersion,
+        return ReadStartHistory(start);
+    }
+
+    private static StartHistory ReadStartHistory(MemberActionStart start) =>
+        new(start.ReservationId, start.OrganizationId, start.ActivationId, start.ActivationVersion,
             start.GrantId, start.PolicyRevision, start.SessionId, start.ExecutionId, start.RequestId,
             start.ReservedAt, start.FinishedAt);
-    }
 }
