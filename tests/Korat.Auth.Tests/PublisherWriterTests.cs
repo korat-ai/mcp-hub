@@ -89,6 +89,21 @@ public sealed class PublisherWriterTests
 
         await Assert.ThrowsAsync<TimeoutException>(() => write.WaitAsync(Deadline));
         await connection.Stalled.WaitAsync(Deadline);
+        await connection.EndedByTheHubAsync();
+    }
+
+    [Fact]
+    public async Task MessageBehindTheOneThatStalled_IsNotSent()
+    {
+        await using var connection = await Connection.OpenAsync(TimeSpan.FromSeconds(1));
+
+        var write = connection.Writer.WriteAsync(Message("large", 1024 * 1024), default);
+        var waiting = connection.Writer.WriteAsync(Message("next"), default);
+
+        await Assert.ThrowsAsync<TimeoutException>(() => write.WaitAsync(Deadline));
+        // The gateway takes this for the ordinary end of a stream.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(Deadline));
+        await connection.EndedByTheHubAsync();
     }
 
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(20);
@@ -139,10 +154,16 @@ public sealed class PublisherWriterTests
 
         public async Task<GatewayToNodeMessage> ReadAsync()
         {
-            using var limit = new CancellationTokenSource(Deadline);
-            Assert.True(await _call.ResponseStream.MoveNext(limit.Token));
+            // Without a token: cancelling here would end the call from this side.
+            Assert.True(await _call.ResponseStream.MoveNext().WaitAsync(Deadline));
             return _call.ResponseStream.Current;
         }
+
+        /// <summary>Reads to the end of the call. A call that stays open runs into the deadline.</summary>
+        public Task EndedByTheHubAsync() => Assert.ThrowsAsync<RpcException>(async () =>
+        {
+            while (true) await ReadAsync();
+        });
 
         public async ValueTask DisposeAsync()
         {
