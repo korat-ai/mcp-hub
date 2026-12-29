@@ -631,15 +631,31 @@ public interface IPublisherRegistrationGrain : IGrainWithStringKey
     Task<Node> ConnectPublisherAsync(ConnectionId connection, SpaceId space, string displayName, GatewayId gateway,
         IReadOnlyList<string>? capabilities, string? hostname, string? os, string? arch, string? version);
     Task<bool> IsCurrentAsync(ConnectionId connection);
-    Task<bool> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway);
-    Task<bool> DisconnectIfCurrentAsync(ConnectionId connection);
 
     /// <summary>
-    /// Marks the node offline and returns true, unless another connection has replaced this one. Unlike
-    /// <see cref="DisconnectIfCurrentAsync"/>, it also does so when a restart has made the grain forget
-    /// its connection: otherwise a node that has left would stay online.
+    /// Returns the <see cref="Node.UpdatedAt"/> that belongs to the heartbeat, or null when the connection
+    /// is not the current one. After a restart the grain knows none, so the publisher has to connect again.
     /// </summary>
-    Task<bool> DisconnectUnlessReplacedAsync(ConnectionId connection);
+    Task<DateTimeOffset?> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway);
+    /// <summary>
+    /// Whether another connection has replaced this one. A restart makes the grain forget its connection.
+    /// Then <paramref name="asOf"/> decides, the <see cref="Node.UpdatedAt"/> that this connection was
+    /// told last. If the node has not changed since, nobody else has connected. If it has, the answer is
+    /// null: that can have been another connection.
+    /// </summary>
+    Task<bool?> WasReplacedAsync(ConnectionId connection, DateTimeOffset asOf);
+
+    /// <summary>
+    /// A heartbeat of any connection. Returns the <see cref="Node.UpdatedAt"/> that belongs to it, or null
+    /// when another connection has replaced this one or may have.
+    /// </summary>
+    Task<DateTimeOffset?> HeartbeatPublisherAsync(ConnectionId connection, GatewayId gateway, DateTimeOffset asOf);
+
+    /// <summary>
+    /// Marks the node offline and returns true, unless another connection has replaced this one or may
+    /// have. It also does so after a restart of the grain: otherwise a node that has left would stay online.
+    /// </summary>
+    Task<bool> DisconnectIfCurrentAsync(ConnectionId connection, DateTimeOffset asOf);
 }
 
 /// <summary>

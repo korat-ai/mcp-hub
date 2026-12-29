@@ -182,8 +182,9 @@ public sealed partial class OrganizationPublicationWebTests
                 ended.AddRange(sessions);
                 return Task.CompletedTask;
             }
+            PublisherConnection Connection(long at) => new(new(at, TimeSpan.Zero), () => Task.FromResult(false), End);
             var wire = new PublisherWire();
-            var epoch = await routes.RegisterStreamAsync(node, new PublisherWriter(wire), default, Provisioned(opened), End);
+            var epoch = await routes.RegisterStreamAsync(node, new PublisherWriter(wire), default, Provisioned(opened), Connection(1));
             if (fromAnotherHub)
             {
                 Assert.Equal(FrameForwardOutcome.Delivered,
@@ -198,7 +199,7 @@ public sealed partial class OrganizationPublicationWebTests
             else await AdmitPublisherLeaseInputAsync(routes, opened, wire, epoch, 1);
 
             var next = new PublisherWire();
-            await routes.RegisterStreamAsync(node, new PublisherWriter(next), default, Provisioned(opened), End);
+            await routes.RegisterStreamAsync(node, new PublisherWriter(next), default, Provisioned(opened), Connection(2));
 
             Assert.Equal([id], ended);
             Assert.NotEqual(FrameForwardOutcome.Delivered,

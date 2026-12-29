@@ -56,8 +56,8 @@ internal sealed class ConnectionContext
     public ConnectionId ConnectionId { get; set; }
     /// <summary>Set only where publisher checks are on.</summary>
     public IPublisherRegistrationGrain? PublisherRegistration { get; set; }
-    /// <summary>When the publisher connected, by the clock of its grain. Later for each new connection.</summary>
-    public DateTimeOffset ConnectedAt { get; set; }
+    /// <summary>The time of the last change of the node that this connection has made, by the node's grain.</summary>
+    public DateTimeOffset NodeAsOf { get; set; }
 
     /// <summary>
     /// 022: role of this node (Agent / Publisher), parsed from Hello.NodeKind in HandleHelloAsync.
@@ -286,9 +286,11 @@ public sealed class NodeGatewayService(
                                         () => presence.IsCurrentAsync(connection));
                                 }
                                 streamEpoch = await routingTable.RegisterStreamAsync(conn.NodeId, responseStream,
-                                    streamToken, registration,
-                                    ended => sessionTerminator.TerminateSessionsAsync(ended, SessionCloseReason.Completed),
-                                    conn.ConnectedAt);
+                                    streamToken, registration, new(conn.NodeAsOf,
+                                        async () => await PublisherOf(conn).WasReplacedAsync(conn.ConnectionId, conn.NodeAsOf)
+                                            // Nobody can tell, so the publisher has to connect again.
+                                            ?? throw new RpcException(new Status(StatusCode.Unavailable, "Connect again")),
+                                        ended => sessionTerminator.TerminateSessionsAsync(ended, SessionCloseReason.Completed)));
                                 if (registration is not null)
                                     memberInbox = new MemberPublisherInbox(routingTable, conn.NodeId, streamEpoch, registration,
                                         (notice, ct) => HandleCloseSessionAsync(notice, conn, routingTable,
@@ -505,12 +507,14 @@ public sealed class NodeGatewayService(
                 {
                     // Publisher path: epoch compare-and-remove. It ends the sessions of this stream and no
                     // others. The publisher may have connected again meanwhile, here or on another machine.
-                    var wasLast = await routingTable.UnregisterStreamAsync(conn.NodeId, streamEpoch);
+                    var registered = streamEpoch != Guid.Empty;
+                    var wasLast = !registered || await routingTable.UnregisterStreamAsync(conn.NodeId, streamEpoch);
 
                     // Sessions that no stream has had a message of. They are for a newer stream, if there
                     // is one, and nobody else ends them. A session opened after this line can be one that
-                    // a newer stream serves.
-                    var unused = routingTable.FindSessionsForNode(conn.NodeId);
+                    // a newer stream serves. If this stream ended before it was registered, an earlier one
+                    // may still serve them all.
+                    var unused = registered ? routingTable.FindSessionsForNode(conn.NodeId) : [];
                     if (wasLast && await PublisherLeftAsync(conn))
                         await sessionTerminator.TerminateSessionsAsync(unused, SessionCloseReason.Completed);
                 }
@@ -867,7 +871,7 @@ public sealed class NodeGatewayService(
                 gatewayId, capabilities, host, os, arch, version)
             : await nodeGrain.ConnectAsync(conn.SpaceId, hello.DisplayName, gatewayId, nodeKind,
                 capabilities, host, os, arch, version);
-        conn.ConnectedAt = node.UpdatedAt;
+        conn.NodeAsOf = node.UpdatedAt;
         // Use conn.SpaceId (authoritative) rather than hello.SpaceId: for Bearer callers
         // hello.SpaceId may be empty, and conn.SpaceId was resolved server-side above.
         var spaceGrain = clusterClient.GetGrain<ISpaceGrain>(conn.SpaceId.Value);
@@ -915,11 +919,8 @@ public sealed class NodeGatewayService(
     {
         try
         {
-            var left = conn.PublisherRegistration is { } presence
-                ? presence.DisconnectIfCurrentAsync(conn.ConnectionId)
-                : clusterClient.GetGrain<IPublisherRegistrationGrain>(conn.NodeId.Value)
-                    .DisconnectUnlessReplacedAsync(conn.ConnectionId);
-            return await left.WaitAsync(TimeSpan.FromSeconds(2));
+            return await PublisherOf(conn).DisconnectIfCurrentAsync(conn.ConnectionId, conn.NodeAsOf)
+                .WaitAsync(TimeSpan.FromSeconds(2));
         }
         catch (Exception ex)
         {
@@ -928,6 +929,9 @@ public sealed class NodeGatewayService(
             return false;
         }
     }
+
+    private IPublisherRegistrationGrain PublisherOf(ConnectionContext conn) =>
+        clusterClient.GetGrain<IPublisherRegistrationGrain>(conn.NodeId.Value);
 
     private async Task HandleHeartbeatAsync(
         Heartbeat heartbeat,
@@ -949,9 +953,12 @@ public sealed class NodeGatewayService(
         // G2: use stable gateway id for heartbeat attribution as well.
         if (conn.PublisherRegistration is { } presence)
         {
-            if (!await presence.HeartbeatIfCurrentAsync(conn.ConnectionId, StableGatewayId))
-                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Publisher registration changed."));
+            conn.NodeAsOf = await presence.HeartbeatIfCurrentAsync(conn.ConnectionId, StableGatewayId)
+                ?? throw new RpcException(new Status(StatusCode.FailedPrecondition, "Publisher registration changed."));
         }
+        else if (conn.NodeKind == NodeKind.Publisher)
+            conn.NodeAsOf = await PublisherOf(conn).HeartbeatPublisherAsync(conn.ConnectionId, StableGatewayId, conn.NodeAsOf)
+                ?? conn.NodeAsOf;
         else await clusterClient.GetGrain<INodeGrain>(attributedNodeId).HeartbeatAsync(StableGatewayId);
         await responseStream.WriteAsync(new GatewayToNodeMessage
         {

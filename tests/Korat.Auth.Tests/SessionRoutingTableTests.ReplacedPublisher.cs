@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading.Channels;
 using Google.Protobuf;
 using Grpc.Core;
@@ -135,7 +136,7 @@ public partial class SessionRoutingTableTests
             await using var two = new Hub(bus);
             await using var third = new Hub(bus);
             var (dead, live) = (new Inbox(), new Inbox());
-            var (given, taken) = (Hub.Connect(), Hub.Connect());
+            var (given, taken) = (bus.Grain.Connect(), bus.Grain.Connect());
             var epochs = await Task.WhenAll(
                 Task.Run(() => one.RegisterAsync(Publisher, dead, given)),
                 Task.Run(() => two.RegisterAsync(Publisher, live, taken)));
@@ -163,7 +164,7 @@ public partial class SessionRoutingTableTests
         await using var one = new Hub(bus);
         await using var two = new Hub(bus);
         var (dead, live) = (new Inbox(), new Inbox());
-        var given = Hub.Connect();
+        var given = bus.Grain.Connect();
         await two.RegisterAsync(Publisher, live);
         Assert.True(await two.SendAsync("before"));
 
@@ -181,6 +182,96 @@ public partial class SessionRoutingTableTests
         Assert.False(await late.Table.UnregisterStreamAsync(Publisher, epoch));
         Assert.True(await two.SendAsync("before"));
         Assert.Equal(1, bus.Inboxes);
+    }
+
+    /// <summary>
+    /// The same, and messages reach the inbox of the slow stream before the hub knows better. The newer
+    /// stream serves the first session. The other one is new, and nobody got its message but the slow one.
+    /// </summary>
+    [Fact]
+    public async Task AnEarlierPublisherStreamThatWasSlow_LeavesTheSessionsToTheNewerOne()
+    {
+        var bus = new Bus();
+        await using var one = new Hub(bus);
+        await using var two = new Hub(bus);
+        await using var third = new Hub(bus);
+        var (dead, live) = (new Inbox(), new Inbox());
+        var given = bus.Grain.Connect();
+        var newest = await two.RegisterAsync(Publisher, live);
+        Assert.True(await third.SendAsync("still-live"));
+        await live.WaitForAsync(1);
+
+        bus.Meeting = Meeting.OwnFirst; // The slow one hears of the newer one last.
+        var registration = one.RegisterAsync(Publisher, dead, given);
+        await bus.WaitForInboxesAsync(2);
+        Assert.True(await third.SendAsync("still-live"));
+        bus.SendToOneInbox(one, new() { Frame = new RelayFrame { SessionId = "seen-by-one", Direction = "client_to_server" } });
+        await bus.SettleAsync();
+        await two.Table.AnnounceAgainAsync(Publisher, newest, default);
+        await registration;
+        await two.WaitForEndedAsync(1);
+        await bus.SettleAsync();
+
+        Assert.Equal(["seen-by-one"], two.Ended);
+        Assert.Empty(one.Ended);
+        Assert.True(await third.SendAsync("still-live"));
+        await live.WaitForAsync(3);
+        Assert.Empty(dead.Sessions);
+    }
+
+    /// <summary>
+    /// A stream is busy with a write. The first message of a session waits in its inbox, and so does the
+    /// question of a slow earlier stream whether it serves another one. Then the publisher connects anew.
+    /// The newest inbox began later, so it has neither.
+    /// </summary>
+    [Fact]
+    public async Task WhatWaitsInTheInboxOfAReplacedStream_IsNotForgotten()
+    {
+        var bus = new Bus();
+        await using var one = new Hub(bus);
+        await using var two = new Hub(bus);
+        await using var third = new Hub(bus);
+        var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var begun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var busy = new Inbox { BeforeWrite = () => { begun.TrySetResult(); return turn.Task; } };
+        await two.RegisterAsync(Publisher, busy);
+        Assert.True(await third.SendAsync("being-written"));
+        await begun.Task.WaitAsync(Deadline);
+        Assert.True(await third.SendAsync("waits"));
+        Assert.True(await ((IPublisherAnnouncements)one.Connection).AskForSessionAsync(Publisher, new SessionId("asked"), default));
+
+        await two.RegisterAsync(Publisher, new Inbox());
+        turn.SetResult();
+        await two.WaitForEndedAsync(3);
+        await bus.SettleAsync();
+
+        Assert.Equal(["asked", "being-written", "waits"], two.Ended.Order());
+    }
+
+    /// <summary>
+    /// The publisher does not read, so the first message waits in the network and the second one behind
+    /// it. Then the publisher connects anew. The second one must not reach the earlier stream any more.
+    /// </summary>
+    [Fact]
+    public async Task AMessageThatWaitsForItsTurn_DoesNotGoToAReplacedStream()
+    {
+        await using var hub = new Hub(new NullRelayBackplane());
+        var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var begun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (before, after) = (new Inbox { BeforeWrite = () => { begun.TrySetResult(); return turn.Task; } }, new Inbox());
+        await hub.RegisterAsync(Publisher, before);
+        var first = hub.SendAsync("being-written");
+        await begun.Task.WaitAsync(Deadline);
+        var second = hub.SendAsync("waits");
+
+        await hub.RegisterAsync(Publisher, after);
+        turn.SetResult();
+
+        Assert.True(await first.WaitAsync(Deadline));
+        Assert.False(await second.WaitAsync(Deadline));
+        Assert.Equal(["being-written"], before.Sessions);
+        Assert.Empty(after.Sessions);
+        Assert.Equal(["being-written", "waits"], hub.Ended.Order());
     }
 
     /// <summary>
@@ -247,8 +338,11 @@ public partial class SessionRoutingTableTests
 
         for (var i = 1; i <= 60; i++)
         {
-            streams.Add(new Inbox());
-            await hubs[Random.Shared.Next(2)].RegisterAsync(Publisher, streams[^1]);
+            // Now and then two attempts overlap, and the later one is faster.
+            var attempts = Enumerable.Range(0, Random.Shared.Next(4) == 0 ? 2 : 1)
+                .Select(_ => (Stream: new Inbox(), At: bus.Grain.Connect(), Hub: hubs[Random.Shared.Next(2)])).ToArray();
+            streams.AddRange(attempts.Select(attempt => attempt.Stream));
+            await Task.WhenAll(attempts.Reverse().Select(attempt => attempt.Hub.RegisterAsync(Publisher, attempt.Stream, attempt.At)));
             await Task.Delay(1);
         }
         await enough.CancelAsync();
@@ -257,11 +351,18 @@ public partial class SessionRoutingTableTests
 
         var got = streams.SelectMany((stream, i) => stream.Sessions.Select(session => (session, i)))
             .ToLookup(x => x.session, x => x.i);
-        var ended = hubs.SelectMany(hub => hub.Ended).ToHashSet();
         var all = sent.SelectMany((count, h) => Enumerable.Range(0, count).Select(n => $"{h}-{n}")).ToArray();
         Assert.True(all.Length > 60, $"Only {all.Length} sessions began.");
-        Assert.All(all, session => Assert.True(ended.Contains(session) || got[session].SequenceEqual([streams.Count - 1]),
-            $"{session}: streams [{string.Join(", ", got[session])}] of {streams.Count}, not ended"));
+        // A replaced stream asks the next one about its sessions in the background.
+        string[] forgotten = all;
+        for (var waited = Stopwatch.StartNew(); waited.Elapsed < Deadline; await Task.Delay(10))
+        {
+            var ended = hubs.SelectMany(hub => hub.Ended).ToHashSet();
+            forgotten = [.. all.Where(session => !ended.Contains(session) && !got[session].SequenceEqual([streams.Count - 1]))];
+            if (forgotten.Length == 0) break;
+        }
+        Assert.True(forgotten.Length == 0, string.Join("; ", forgotten.Take(5).Select(session =>
+            $"{session} went to [{string.Join(", ", got[session])}] of {streams.Count} streams and did not end")));
         // Two streams can get the same message only when senders pass each other, and never for a session that goes on.
         Assert.True(sendersPassEachOther || all.All(session => got[session].Count() <= 1));
     }
@@ -338,25 +439,26 @@ public partial class SessionRoutingTableTests
     {
         private readonly ConcurrentQueue<string> _ended = new();
 
-        public Hub(Bus bus) : this(new Bus.Connection(bus)) { }
+        public Hub(Bus bus) : this(new Bus.Connection(bus), bus.Grain) { }
 
-        public Hub(IRelayBackplane backplane) => Table = new(backplane, new FakeResolver(), NoopInspector(),
-            _ => new FakeSessionGrain(), _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance);
+        public Hub(IRelayBackplane backplane, Grain? grain = null) => (Connection, _grain, Table) = (backplane, grain ?? new(), new(backplane, new FakeResolver(), NoopInspector(),
+            _ => new FakeSessionGrain(), _ => throw new NotSupportedException(), NullLogger<SessionRoutingTable>.Instance));
 
+        private readonly Grain _grain;
+        public IRelayBackplane Connection { get; }
         public SessionRoutingTable Table { get; }
         public IReadOnlyCollection<string> Ended => _ended;
 
-        private static long _clock;
-
-        /// <summary>What the publisher's grain says when a stream says hello: every time is a later one.</summary>
-        public static DateTimeOffset Connect() => new(Interlocked.Increment(ref _clock), TimeSpan.Zero);
-
-        public Task<Guid> RegisterAsync(NodeId node, Inbox stream, DateTimeOffset? connectedAt = null) =>
-            Table.RegisterStreamAsync(node, stream, default, null, sessions =>
+        /// <param name="connectedAt">When the stream said hello. The default is now.</param>
+        public Task<Guid> RegisterAsync(NodeId node, IAsyncStreamWriter<GatewayToNodeMessage> stream, DateTimeOffset? connectedAt = null)
+        {
+            var at = connectedAt ?? _grain.Connect(node);
+            return Table.RegisterStreamAsync(node, stream, default, null, new(at, () => Task.FromResult(_grain.WasReplaced(node, at)), sessions =>
             {
                 foreach (var session in sessions) _ended.Enqueue(session.Value);
                 return Task.CompletedTask;
-            }, connectedAt ?? Connect());
+            }));
+        }
 
         public void Open(string session, NodeId? publisher = null) =>
             Table.OpenSession(new SessionId(session), Agent, publisher ?? Publisher, Server, Space);
@@ -371,6 +473,14 @@ public partial class SessionRoutingTableTests
 
         public Task WaitForEndedAsync(int count) => WaitForCountAsync(() => _ended.Count, count);
         public ValueTask DisposeAsync() => Table.DisposeAsync();
+    }
+
+    /// <summary>What the publisher's grain says: every connection has a later time, and the last one counts.</summary>
+    private sealed class Grain
+    {
+        private readonly ConcurrentDictionary<NodeId, long> _connected = new();
+        public DateTimeOffset Connect(NodeId? node = null) => new(_connected.AddOrUpdate(node ?? Publisher, 1, (_, last) => last + 1), TimeSpan.Zero);
+        public bool WasReplaced(NodeId node, DateTimeOffset at) => _connected[node] != at.Ticks;
     }
 
     private static async Task WaitForCountAsync(Func<int> actual, int expected)
@@ -392,10 +502,12 @@ public partial class SessionRoutingTableTests
 
         public Task WaitForAsync(int frames) => WaitForCountAsync(() => Sessions.Count, frames);
 
-        public Task WriteAsync(GatewayToNodeMessage message)
+        public Func<Task> BeforeWrite { get; init; } = () => Task.CompletedTask;
+
+        public async Task WriteAsync(GatewayToNodeMessage message)
         {
+            await BeforeWrite();
             _written.Enqueue(message);
-            return Task.CompletedTask;
         }
 
         public Task WriteAsync(GatewayToNodeMessage message, CancellationToken cancellationToken) => WriteAsync(message);
@@ -412,14 +524,29 @@ public partial class SessionRoutingTableTests
         private readonly List<Subscription> _subscriptions = [];
         private readonly List<(PublisherOrder Stream, Connection Sender)> _together = [];
         private readonly Queue<Action> _overdue = [];
+        private readonly Connection _elsewhere;
+        public Bus() => _elsewhere = new(this);
         private Removal? _held;
 
+        public Grain Grain { get; } = new();
         public bool LosesAnnouncements { get; set; }
         /// <summary>Senders pass each other now and then.</summary>
         public bool Mixes { get; init; }
         /// <summary>For the first two announcements.</summary>
         public Meeting Meeting { get; set; }
         public int Inboxes { get { lock (_gate) return _subscriptions.Count; } }
+
+        public async Task WaitForInboxesAsync(int count)
+        {
+            using var deadline = new CancellationTokenSource(Deadline);
+            while (Inboxes < count) await Task.Delay(1, deadline.Token);
+        }
+
+        /// <summary>A message that was sent before the other inboxes began.</summary>
+        public void SendToOneInbox(Hub hub, GatewayToNodeMessage message)
+        {
+            lock (_gate) _subscriptions.Single(inbox => inbox.Owner == hub.Connection).Accept(_elsewhere, message);
+        }
 
         /// <summary>The next inbox that is disposed is gone, but the call does not return yet.</summary>
         public Removal HoldNextRemoval()
@@ -480,6 +607,9 @@ public partial class SessionRoutingTableTests
                 }
                 return Task.FromResult(true);
             }
+
+            public Task<bool> AskForSessionAsync(NodeId publisher, SessionId session, CancellationToken ct) =>
+                PublishToNodeAsync(publisher, PublisherAnnouncement.Unserved(session), ct);
 
             public Task<IAsyncDisposable> SubscribeNodeAsync(NodeId nodeId,
                 Func<GatewayToNodeMessage, CancellationToken, Task> onMessage, CancellationToken cancellationToken)

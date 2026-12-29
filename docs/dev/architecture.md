@@ -197,7 +197,9 @@ at most once, so the announcement goes out again with every heartbeat of the
 publisher. An instance that missed it stops using the earlier stream after 25
 seconds at the latest. When a stream ends, its cleanup ends the sessions of this
 stream only, and the grain marks the node offline only if no newer connection
-has replaced it.
+has replaced it. A restart makes the grain forget the connection. It then compares
+the time of the node's last change, which the stream has kept. If somebody else has
+changed the node since, the cleanup leaves the status and the other sessions alone.
 
 Sessions of `korat connect` are end-to-end encrypted with keys from an ECDH
 exchange that the publisher signs. HTTP and Space-MCP legs terminate at the Cloud

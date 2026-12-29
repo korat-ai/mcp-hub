@@ -115,32 +115,44 @@ public sealed class NodeGrain(IMetadataRepository repository, ILogger<NodeGrain>
         _state.Kind == NodeKind.Publisher && _state.Status == NodeStatus.Online;
 
     // For UpdatedAt, which never goes back, also when the clock does or the grain has moved to a machine
-    // whose clock is behind. A microsecond is what the database keeps.
+    // whose clock is behind. The database keeps microseconds, and a restart must not change the time.
     private DateTimeOffset Now()
     {
-        var (now, next) = (DateTimeOffset.UtcNow, _state.UpdatedAt.AddMicroseconds(1));
-        return now > next ? now : next;
+        var next = _state.UpdatedAt.AddMicroseconds(1);
+        var now = DateTimeOffset.UtcNow;
+        if (now < next) now = next;
+        return now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
     }
 
     public Task<bool> IsCurrentAsync(ConnectionId connection) => Task.FromResult(IsCurrent(connection));
 
-    public async Task<bool> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway)
+    public async Task<DateTimeOffset?> HeartbeatIfCurrentAsync(ConnectionId connection, GatewayId gateway)
     {
-        if (!IsCurrent(connection)) return false;
+        if (!IsCurrent(connection)) return null;
         await HeartbeatAsync(gateway);
-        return true;
+        return _state.UpdatedAt;
     }
 
-    public async Task<bool> DisconnectIfCurrentAsync(ConnectionId connection)
+    public Task<bool?> WasReplacedAsync(ConnectionId connection, DateTimeOffset asOf) =>
+        Task.FromResult(WasReplaced(connection, asOf));
+
+    private bool? WasReplaced(ConnectionId connection, DateTimeOffset asOf)
     {
-        if (!IsCurrent(connection)) return false;
-        await MarkOfflineAsync();
-        return true;
+        if (!string.IsNullOrEmpty(_publisherConnection.Value)) return connection != _publisherConnection;
+        return _state.UpdatedAt == asOf ? false : null;
     }
 
-    public async Task<bool> DisconnectUnlessReplacedAsync(ConnectionId connection)
+    public async Task<DateTimeOffset?> HeartbeatPublisherAsync(ConnectionId connection, GatewayId gateway, DateTimeOffset asOf)
     {
-        if (!string.IsNullOrEmpty(_publisherConnection.Value) && connection != _publisherConnection) return false;
+        var current = _state.Id != default && WasReplaced(connection, asOf) is false;
+        if (current) _publisherConnection = connection; // after a restart the grain knows it again
+        await HeartbeatAsync(gateway);
+        return current ? _state.UpdatedAt : null;
+    }
+
+    public async Task<bool> DisconnectIfCurrentAsync(ConnectionId connection, DateTimeOffset asOf)
+    {
+        if (WasReplaced(connection, asOf) is not false) return false;
         if (_state.Id != default) await MarkOfflineAsync(); // its owner may have removed it
         return true;
     }

@@ -21,7 +21,17 @@ internal interface IPublisherAnnouncements
 {
     /// <summary>Returns false when it was not sent.</summary>
     Task<bool> AnnouncePublisherAsync(NodeId publisher, PublisherOrder stream, CancellationToken ct);
+
+    /// <summary>Asks the stream in use to end the session, unless it serves it.</summary>
+    Task<bool> AskForSessionAsync(NodeId publisher, SessionId session, CancellationToken ct);
 }
+
+/// <summary>What the gateway knows of the connection behind a publisher's stream.</summary>
+/// <param name="At">What the publisher's grain said when it connected. It decides which stream is the newest.</param>
+/// <param name="WasReplaced">Asks the grain whether the publisher has connected again meanwhile.</param>
+/// <param name="EndSessions">Tells the apps that these sessions are over.</param>
+internal sealed record PublisherConnection(DateTimeOffset At, Func<Task<bool>> WasReplaced,
+    Func<IReadOnlyCollection<SessionId>, Task> EndSessions);
 
 /// <summary>
 /// Tells which of two streams of a publisher is the newer one. The time comes from the publisher's
@@ -42,11 +52,24 @@ internal readonly record struct PublisherOrder(long ConnectedAt, Guid Epoch)
 internal static class PublisherAnnouncement
 {
     private const string Reason = "publisher-connected";
+    private const string UnservedReason = "publisher-session-unserved";
 
     internal static GatewayToNodeMessage Create(PublisherOrder stream) => new()
     {
         CloseSession = new CloseSession { SessionId = $"{stream.ConnectedAt:x16}{stream.Epoch:N}", Reason = Reason }
     };
+
+    internal static GatewayToNodeMessage Unserved(SessionId session) => new()
+    {
+        CloseSession = new CloseSession { SessionId = session.Value, Reason = UnservedReason }
+    };
+
+    internal static bool TryReadUnserved(GatewayToNodeMessage message, out SessionId session)
+    {
+        var unserved = message.CloseSession is { Reason: UnservedReason };
+        session = unserved ? new(message.CloseSession.SessionId) : default;
+        return unserved;
+    }
 
     /// <summary>False when the message is not an announcement.</summary>
     internal static bool TryRead(GatewayToNodeMessage message, out PublisherOrder stream)

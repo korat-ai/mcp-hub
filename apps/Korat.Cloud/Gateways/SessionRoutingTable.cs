@@ -224,25 +224,21 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     ///
     /// The newest stream of a node replaces an earlier one, on this machine or on another. The
     /// publisher cannot go on with a session of its earlier connection: the server's process and
-    /// the keys went with it. So those sessions end here, and <paramref name="endSessions"/> tells
-    /// their apps. Without it they would wait for answers that nobody can give.
-    ///
-    /// <paramref name="connectedAt"/> is what the publisher's grain said when this stream said hello.
-    /// It decides which stream is the newest, not the moment when this method runs.
+    /// the keys went with it. So those sessions end here, and their apps hear it. Otherwise they would
+    /// wait for answers that nobody can give.
     /// </summary>
     public Task<Guid> RegisterStreamAsync(NodeId nodeId, IAsyncStreamWriter<GatewayToNodeMessage> writer, CancellationToken cancellationToken)
         => RegisterStreamAsync(nodeId, writer, cancellationToken, null);
 
     internal async Task<Guid> RegisterStreamAsync(NodeId nodeId, IAsyncStreamWriter<GatewayToNodeMessage> writer,
-        CancellationToken cancellationToken, MemberPublisherRegistration? registration,
-        Func<IReadOnlyCollection<SessionId>, Task>? endSessions = null, DateTimeOffset? connectedAt = null)
+        CancellationToken cancellationToken, MemberPublisherRegistration? registration, PublisherConnection? connection = null)
     {
         var epoch = Guid.NewGuid();
-        var order = new PublisherOrder((connectedAt ?? DateTimeOffset.UtcNow).UtcTicks, epoch);
+        var order = new PublisherOrder((connection?.At ?? DateTimeOffset.UtcNow).UtcTicks, epoch);
         bool Current() => _streamsByNode.TryGetValue(nodeId, out var entry) && entry.Epoch == epoch;
         var member = registration is null ? null :
             new MemberPublisherStream(nodeId, epoch, (PublisherWriter)writer, registration, Current, cancellationToken, _logger);
-        var stream = new StreamEntry(writer, order, member, endSessions);
+        var stream = new StreamEntry(writer, order, member, connection?.EndSessions);
         var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var early = new ConcurrentQueue<SessionId>();
@@ -278,6 +274,16 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                     }
                     return;
                 }
+                // An earlier stream got a message of this session. It cannot tell whether this one did, too.
+                if (PublisherAnnouncement.TryReadUnserved(message, out var asked))
+                {
+                    if (!announced.Task.IsCompleted) early.Enqueue(asked);
+                    else if (stream.InboxDone.Task.IsCompleted || _ended.ContainsKey(asked)) return;
+                    // The next one may have no inbox yet, so it has not been asked.
+                    else if (stream.Replaced) _ = LeaveAsync(nodeId, stream, [asked]);
+                    else if (!stream.Sessions.ContainsKey(asked.Value)) _ = EndAsync(stream, [asked]);
+                    return;
+                }
                 // Another instance ended the session. Its frames pass through this one, so drop
                 // the cached route now instead of waiting for the sweep.
                 if (message.CloseSession is { } close)
@@ -294,11 +300,12 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 // session, the app would wait for the answer.
                 if (await WriteLocalAsync(nodeId, message, ct, stream) is not true && session is { } unserved
                     && !_ended.ContainsKey(unserved))
-                    _ = EndAsync(stream, [unserved]);
+                    _ = stream.Replaced ? LeaveAsync(nodeId, stream, [unserved]) : EndAsync(stream, [unserved]);
             },
             cancellationToken);
 
         var heard = false;
+        var late = false;
         try
         {
             if (member is not null && _backplane is IMemberBackplane members)
@@ -319,6 +326,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
             if (!heard && others is not null)
                 _logger.LogWarning("Publisher announcement did not come back node={NodeId}", nodeId.Value);
             announced.TrySetResult();
+            // The publisher may have connected again meanwhile. Then that stream is the one in use.
+            late = connection is not null && await connection.WasReplaced().WaitAsync(cancellationToken);
         }
         catch
         {
@@ -329,9 +338,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         IReadOnlyCollection<SessionId> ended = [];
         lock (_registrationGate)
         {
-            if (_subscriptions.TryGetValue(nodeId, out replaced) && replaced.Stream.Order.IsNewerThan(order))
+            if ((_subscriptions.TryGetValue(nodeId, out replaced) && replaced.Stream.Order.IsNewerThan(order)) || late)
             {
-                // The publisher has connected again meanwhile, and that stream was faster.
                 stream.Replaced = true;
                 replaced = (stream, subscription);
             }
@@ -345,7 +353,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         registered.SetResult();
         // They belong to an earlier stream, so they are over. That stream may not have got the message:
         // NATS keeps the order of one sender only, and there it may have come after the announcement.
-        _ = EndAsync(stream, [.. early.Distinct().Where(id => !_ended.ContainsKey(id))]);
+        SessionId[] before = [.. early.Distinct().Where(id => !_ended.ContainsKey(id))];
+        _ = stream.Replaced ? LeaveAsync(nodeId, stream, before) : EndAsync(stream, before);
         if (replaced.Stream is not null)
         {
             // Not awaited: the publisher's new stream must not wait for the apps of the earlier one.
@@ -391,6 +400,19 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     /// <summary>
+    /// A replaced stream got messages of these sessions and did not hand them to its publisher. The newer
+    /// stream may serve the sessions, so that one ends those it does not know.
+    /// </summary>
+    private async Task LeaveAsync(NodeId nodeId, StreamEntry stream, IReadOnlyCollection<SessionId> sessions)
+    {
+        if (sessions.Count == 0 || _backplane is not IPublisherAnnouncements others) return;
+        // Before its announcement the newer one may have no inbox yet.
+        await stream.InboxDone.Task.WaitAsync(RetireLimit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        foreach (var id in sessions)
+            await others.AskForSessionAsync(nodeId, id, CancellationToken.None);
+    }
+
+    /// <summary>
     /// Takes the place from a stream and returns the sessions that it leaves behind. From here on
     /// this machine refuses them, so none of their messages reaches the newer stream.
     /// </summary>
@@ -420,16 +442,17 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
     /// <summary>
     /// The local stream that a message goes to. A session belongs to the stream that gets its first
-    /// message, and only the current one can get it.
+    /// message, and only the current one can get it. With <paramref name="only"/>, no other one gets it.
     /// </summary>
-    private StreamEntry? StreamFor(NodeId nodeId, string? sessionId)
+    private StreamEntry? StreamFor(NodeId nodeId, string? sessionId, StreamEntry? only)
     {
         if (!_streamsByNode.TryGetValue(nodeId, out var stream) || string.IsNullOrEmpty(sessionId)
             || stream.Sessions.ContainsKey(sessionId))
             return stream;
         lock (_registrationGate)
         {
-            if (_streamsByNode.TryGetValue(nodeId, out stream) && !_ended.ContainsKey(new SessionId(sessionId)))
+            if (_streamsByNode.TryGetValue(nodeId, out stream) && (only is null || only == stream)
+                && !_ended.ContainsKey(new SessionId(sessionId)))
                 stream.Sessions.TryAdd(sessionId, default);
             return stream;
         }
@@ -1609,7 +1632,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         StreamEntry? only = null)
     {
         var session = SessionOf(message);
-        if (StreamFor(nodeId, session) is not { } entry)
+        if (StreamFor(nodeId, session, only) is not { } entry)
             return null;
         if (only is not null && !ReferenceEquals(entry, only))
             return false;
@@ -1630,6 +1653,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         await entry.Lock.WaitAsync(cancellationToken);
         try
         {
+            // An earlier write can take long, and meanwhile the publisher may have connected anew.
+            if (entry.Replaced || entry.Removed) return false;
             await entry.Writer.WriteAsync(message, cancellationToken);
             return true;
         }
