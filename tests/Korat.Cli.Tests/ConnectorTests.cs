@@ -126,7 +126,7 @@ public sealed class ConnectorTests
     [Fact]
     public async Task During_a_long_outage_requests_fail_at_once_and_later_ones_work()
     {
-        await using var run = new Run(patience: TimeSpan.Zero);
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(300));
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         run.Refuse(new ConnectorException("offline"));
@@ -286,27 +286,46 @@ public sealed class ConnectorTests
         Assert.Contains("\"id\":4", await second.HearAsync());
     }
 
-    [Fact]
-    public async Task A_request_whose_time_ends_while_the_new_server_takes_the_opening_is_not_sent()
+    /// <summary>
+    /// The new server has answered, but it takes long over one message. The time of the requests behind that
+    /// one still counts, also when they come only then.
+    /// </summary>
+    [Theory]
+    [InlineData("notifications/initialized", false)]
+    [InlineData("notifications/initialized", true)]
+    [InlineData("tools/call", false)]
+    [InlineData("tools/call", true)]
+    public async Task The_time_of_requests_counts_until_the_new_server_has_what_was_in_line(string held, bool inTime)
     {
-        var patience = TimeSpan.FromSeconds(1);
-        await using var run = new Run(patience);
+        await using var run = new Run(patience: inTime ? null : TimeSpan.FromSeconds(2));
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         first.End("offline");
         var second = await run.NextServerAsync();
         Assert.Equal(Initialize, await second.HearAsync());
         var taken = new TaskCompletionSource();
-        second.Hold(taken.Task);
-        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+        second.Hold(taken.Task, held);
+        if (held == "tools/call") await run.SayAsync("""{"jsonrpc":"2.0","id":6,"method":"tools/call"}""");
+        await run.SayAsync("""{"jsonrpc":"2.0","id":7,"method":"ping"}""");
         second.Say(InitializeAnswer);
         Assert.Equal(Initialized, await second.HearAsync());
-        await Task.Delay(patience + TimeSpan.FromMilliseconds(200));
-        taken.SetResult();
+        if (held == "tools/call") Assert.Contains("\"id\":6", await second.HearAsync());
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        await run.SayAsync("""{"jsonrpc":"2.0","id":8,"method":"ping"}""");
+        if (inTime)
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
+        else
+            foreach (var id in new[] { 7, 8 }) Assert.Contains($"\"id\":{id},\"error\"", await run.HearAsync());
 
-        Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
-        await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
-        Assert.Contains("\"id\":2", await second.HearAsync());
+        taken.SetResult();
+        if (inTime)
+            foreach (var id in new[] { 7, 8 }) Assert.Contains($"\"id\":{id}", await second.HearAsync());
+        await run.SayAsync("""{"jsonrpc":"2.0","id":9,"method":"ping"}""");
+        Assert.Contains("\"id\":9", await second.HearAsync());
+        // The one that was under way has no limit.
+        var last = held == "tools/call" ? 6 : 9;
+        second.Say($$$"""{"jsonrpc":"2.0","id":{{{last}}},"result":{}}""");
+        Assert.Contains($"\"id\":{last},\"result\"", await run.HearAsync());
     }
 
     [Fact]
@@ -540,7 +559,7 @@ public sealed class ConnectorTests
     [Fact]
     public async Task A_new_session_that_is_slow_to_open_does_not_keep_requests_waiting()
     {
-        await using var run = new Run(patience: TimeSpan.Zero);
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(300));
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         var hub = new TaskCompletionSource();
@@ -732,11 +751,11 @@ public sealed class ConnectorTests
         private readonly Channel<string> _heard = Channel.CreateUnbounded<string>();
         private readonly Channel<byte[]> _said = Channel.CreateUnbounded<byte[]>();
 
-        private volatile Task _hold = Task.CompletedTask;
+        private (Task Until, string What) _hold = (Task.CompletedTask, "");
 
         public bool Disposed { get; private set; }
-        /// <summary>What it hears next is not taken from the connector before that.</summary>
-        public void Hold(Task until) => _hold = until;
+        /// <summary>It hears messages with this text, but the connector has not sent them before that.</summary>
+        public void Hold(Task until, string what) => _hold = (until, what);
         public void Say(byte[] bytes) => _said.Writer.TryWrite(bytes);
         public void Say(string line) => Say(Encoding.UTF8.GetBytes(line + "\n"));
         public void End(string reason) => _said.Writer.TryComplete(new ConnectorException(reason));
@@ -747,7 +766,7 @@ public sealed class ConnectorTests
             var text = Encoding.UTF8.GetString(bytes.Span);
             Assert.EndsWith("\n", text);
             _heard.Writer.TryWrite(text[..^1]);
-            return _hold.WaitAsync(ct);
+            return text.Contains(_hold.What) ? _hold.Until.WaitAsync(ct) : Task.CompletedTask;
         }
 
         public async Task<byte[]> ReceiveAsync(CancellationToken ct)

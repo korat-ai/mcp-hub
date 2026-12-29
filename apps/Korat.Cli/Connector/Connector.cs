@@ -89,28 +89,26 @@ internal sealed class Connector(
         _ = Task.Run(() => ReadAppAsync(stop), CancellationToken.None);
         var connected = false;
         TimeSpan? lost = null;
-        var reason = string.Empty;
+        string? refusal = null; // what a request hears when its time is up
         while (true)
         {
             var began = _clock.Elapsed;
             try
             {
                 // The first attempt has no limit: its outcome says what the owner has to do.
-                var opened = lost is null ? await OpenAsync(stop) : await OpenAnsweringAsync(reason, stop);
+                var opened = refusal is null ? await OpenAsync(stop) : await OpenAnsweringAsync(refusal, stop);
                 if (opened is not var (session, lines)) return 0;
                 await using var _ = session;
-                TakeFromApp();
-                var limited = lost is not null;
                 if (connected) Log("Connected again.");
                 (connected, lost) = (true, null);
                 Pauses.OnConnected();
-                await CarryAsync(session, lines, limited ? reason : null, stop);
+                await CarryAsync(session, lines, refusal, stop);
                 return 0;
             }
             catch (ConnectorException ex)
             {
                 lost ??= connected ? _clock.Elapsed : TimeSpan.Zero;
-                reason = ex.Message;
+                refusal = $"Still connecting. The last attempt failed: {ex.Message}";
                 Log(ex.Message);
                 RefuseSent(ex.Message);
                 var late = _clock.Elapsed - lost > Patience;
@@ -150,19 +148,14 @@ internal sealed class Connector(
     /// long enough. Null: the app closed its end.
     /// </summary>
     private async Task<(IServerSession Session, LineReader Lines)?> OpenAnsweringAsync(
-        string reason, CancellationToken stop)
+        string refusal, CancellationToken stop)
     {
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        using var over = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var opening = OpenAsync(attempt.Token);
-        var answering = AnswerMeanwhileAsync($"Still connecting. The last attempt failed: {reason}", over.Token);
         var appIsThere = false;
         try
         {
-            await Task.WhenAny(opening, answering);
-            over.Cancel();
-            // Only then may the session read the app's messages.
-            appIsThere = await answering;
+            appIsThere = await AnswerDuringAsync(opening, refusal, stop);
         }
         finally
         {
@@ -179,7 +172,9 @@ internal sealed class Connector(
     // ── With a session ────────────────────────────────────────────────────────
 
     /// <summary>Returns when the app has closed its end.</summary>
-    /// <param name="refusal">For requests in line whose time is up. Null: their time has no limit.</param>
+    /// <param name="refusal">
+    /// For requests whose time is up before everything from the time without a session is sent. Null: no limit.
+    /// </param>
     private async Task CarryAsync(IServerSession session, LineReader lines, string? refusal, CancellationToken stop)
     {
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -196,25 +191,28 @@ internal sealed class Connector(
         byte[]? opening = null;
         while (true)
         {
-            // Before each one: sending the one before can have taken long.
+            TakeFromApp();
             if (refusal is not null) RefuseWaiting(refusal, _clock.Elapsed - Patience);
             // Only now: the app can have sent it without a session, and its time can be up.
             if (_protocolVersion is not null && _initialized is { } initialized && initialized != opening)
             {
-                await session.SendAsync(opening = initialized, ct);
+                await SendAnsweringAsync(opening = initialized);
                 continue;
             }
             if (!_waiting.TryDequeue(out var sent)) break;
-            await PassOnAsync(sent.Line);
+            if (NoteFromApp(sent.Line) is { } current) await SendAnsweringAsync(current);
             opening = _initialized; // when it was in this line
         }
         while (await _fromApp.Reader.WaitToReadAsync(ct))
             while (_fromApp.Reader.TryRead(out var sent))
-                await PassOnAsync(sent.Line);
+                if (NoteFromApp(sent.Line) is { } current) await session.SendAsync(current, ct);
 
-        async Task PassOnAsync(byte[] line)
+        // This can take long too, and the others are still in line.
+        async Task SendAnsweringAsync(byte[] line)
         {
-            if (NoteFromApp(line) is { } current) await session.SendAsync(current, ct);
+            var sending = session.SendAsync(line, ct);
+            if (refusal is not null) await AnswerDuringAsync(sending, refusal, ct);
+            await sending;
         }
     }
 
@@ -285,15 +283,27 @@ internal sealed class Connector(
         return true;
     }
 
-    /// <summary>Answers requests that have waited long enough. False: the app closed its end.</summary>
-    private async Task<bool> AnswerMeanwhileAsync(string reason, CancellationToken over)
+    /// <summary>
+    /// Fails requests that have waited long enough, until <paramref name="work"/> has ended. False: the
+    /// app closed its end before.
+    /// </summary>
+    private async Task<bool> AnswerDuringAsync(Task work, string refusal, CancellationToken stop)
     {
-        while (!over.IsCancellationRequested)
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var answering = AnswerAsync();
+        await Task.WhenAny(work, answering);
+        over.Cancel();
+        return await answering; // only then may others read the app's messages
+
+        async Task<bool> AnswerAsync()
         {
-            RefuseWaiting(reason, _clock.Elapsed - Patience);
-            if (!await ListenAsync(NextEnd, over)) return false;
+            while (!over.IsCancellationRequested)
+            {
+                RefuseWaiting(refusal, _clock.Elapsed - Patience);
+                if (!await ListenAsync(NextEnd, over.Token)) return false;
+            }
+            return true;
         }
-        return true;
     }
 
     /// <summary>Before the end: an app that has just started this program sends its first request at once.</summary>
