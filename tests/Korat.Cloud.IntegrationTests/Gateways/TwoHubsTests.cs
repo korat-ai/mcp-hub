@@ -162,9 +162,10 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
     }
 
     /// <summary>
-    /// The earlier stream has ended, and its hub takes long to clean up. Meanwhile the publisher
-    /// connects anew and an app uses it. The cleanup belongs to the earlier stream only, also when the
-    /// node's grain has restarted and does not remember which connection is the current one.
+    /// The earlier stream has ended, and its hub takes long to clean up. The app hears of the end before
+    /// that. Meanwhile the publisher connects anew and an app uses it. The cleanup belongs to the earlier
+    /// stream only, also when the node's grain has restarted and does not remember which connection is
+    /// the current one.
     /// </summary>
     [Theory]
     [InlineData(PublisherHub, false, false)]
@@ -192,6 +193,7 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
 
         people.Publisher.Dispose();
         await held.Begun.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await AssertClosesAsync(people.App, before.Id);
         using var publisher = await ConnectAsync(newHub, hub, "first", "publisher", people.PublisherNode);
         await HeartbeatAsync(publisher, people.PublisherNode); // so its stream is registered
         using var next = await OpenAsync(people with { Publisher = publisher });
@@ -203,8 +205,6 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         }
         held.MayEnd.SetResult();
 
-        await AssertClosesAsync(people.App, before.Id);
-        await AssertClosesAsync(publisher, before.Id); // it does not know the session and ignores that
         await Task.Delay(500);
         await next.CallAsync("after the cleanup");
         Assert.Equal(NodeStatus.Online, await PublisherStatusAsync(people));
