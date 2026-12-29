@@ -51,24 +51,36 @@ public sealed partial class OrganizationPublicationWebTests
                 async key => await LocalRunbookResponseAsync(peer.Opening.Policy, peer.Principal, key, ct,
                     _ => Task.FromResult(AlternateRunbookResult)), ct);
 
-            await WithMemberAsync(original, run);
+            await WithMemberAsync(original, client, run);
             AssertNoClusterCalls(writer);
 
-            async Task ReplaceAsync(Func<ActionHttpEntry, Task> check)
+            async Task WithPeerAppAsync(string clientId, Func<ActionHttpEntry, Task> check)
+            {
+                await RegisterConsentClientAsync(writer, clientId);
+                using var other = CreateRenewalClient(reader);
+                var approval = await ApproveRegisteredRunbookAsync(writer, reader, other, owner, employee,
+                    original.PublicationId, clock, original.Opening.Withdraw, restricted: true, clientId: clientId);
+                await WithMemberAsync(approval, other, check);
+            }
+
+            async Task ReplaceAsync(Func<Task>? afterRevoke, Func<ActionHttpEntry, Task> check)
             {
                 // Revoke only this grant. Keep the assignment, publication and application.
                 var current = Assert.Single((await ReadRequestsAsync(owner)).Received,
-                    row => row.EmployeeId == employee.Id && row.Status == "approved");
+                    row => row.Id == original.RequestId);
+                Assert.Equal((employee.Id, original.PublicationId, original.Opening.Pin.ClientId, "approved"),
+                    (current.EmployeeId, current.PublicationId, current.ClientId, current.Status));
                 Assert.Equal(System.Net.HttpStatusCode.NoContent, await ActOnRequestAsync(owner, current, "revoke"));
                 Assert.False(await original.Principal.CanDeliverAsync(ct));
+                if (afterRevoke is not null) await afterRevoke();
                 var replacement = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, employee,
                     current.PublicationId, clock, original.Opening.Withdraw, restricted: true);
                 Assert.True(await replacement.Principal.CanDeliverAsync(ct));
                 Assert.False(await original.Principal.CanDeliverAsync(ct));
-                await WithMemberAsync(replacement, check);
+                await WithMemberAsync(replacement, client, check);
             }
 
-            async Task WithMemberAsync(RegisteredRunbookApproval member, Func<ActionHttpEntry, Task> check)
+            async Task WithMemberAsync(RegisteredRunbookApproval member, HttpClient transport, Func<ActionHttpEntry, Task> check)
             {
                 // Seed the owner review fixture. The live installation below replaces this
                 // observation basis with its own independently completed worker witness.
@@ -92,7 +104,7 @@ public sealed partial class OrganizationPublicationWebTests
                 ActionHttpEntry? fixture = null;
                 try
                 {
-                    var handle = await routes.OpenAsync(client, "/mcp", member.Tokens.Access!, member.Principal, async key =>
+                    var handle = await routes.OpenAsync(transport, "/mcp", member.Tokens.Access!, member.Principal, async key =>
                     {
                         installation = WithInstalledConnectionAsync(seed, async source =>
                         {
@@ -105,7 +117,8 @@ public sealed partial class OrganizationPublicationWebTests
                         if (await Task.WhenAny(ready.Task, installation).WaitAsync(ct) == installation)
                             await installation;
                         var installed = await ready.Task.WaitAsync(ct);
-                        fixture = new(writer, reader, member, peer, client, key, peerHandle, installed, output, ReplaceAsync);
+                        fixture = new(writer, reader, member, peer, transport, key, peerHandle, installed, output,
+                            ReplaceAsync, WithPeerAppAsync);
                         return fixture.Aggregator;
                     }, ct);
                     var entry = Assert.IsType<ActionHttpEntry>(fixture);
@@ -135,7 +148,8 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed class ActionHttpEntry(WebApplication writer, WebApplication reader,
         RegisteredRunbookApproval member, RegisteredRunbookApproval peer,
         HttpClient client, string handle, string peerHandle, InstalledConnection source, ActionHttpOutputProbe output,
-        Func<Func<ActionHttpEntry, Task>, Task> replace)
+        Func<Func<Task>?, Func<ActionHttpEntry, Task>, Task> replace,
+        Func<string, Func<ActionHttpEntry, Task>, Task> withPeerApp)
     {
         internal WebApplication Writer => writer;
         internal WebApplication Reader => reader;
@@ -158,7 +172,9 @@ public sealed partial class OrganizationPublicationWebTests
         internal Action? BeforeCall { get; set; }
 
         internal ActionHttpOutputProbe Output => output;
-        internal Task WithReplacementAsync(Func<ActionHttpEntry, Task> check) => replace(check);
+        internal Task WithPeerAppAsync(string clientId, Func<ActionHttpEntry, Task> check) => withPeerApp(clientId, check);
+        internal Task WithReplacementAsync(Func<ActionHttpEntry, Task> check, Func<Task>? afterRevoke = null) =>
+            replace(afterRevoke, check);
 
         internal async Task<RegisteredRunbookResponse> SendAsync(string? body = null, CancellationToken? ct = null)
         {

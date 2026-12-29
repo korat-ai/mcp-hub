@@ -86,6 +86,7 @@ on:
       - 'src/Korat.Persistence/KoratDbContext.cs'
       - 'src/Korat.Persistence/IMember*.cs'
       - 'operations/employee/action-inventory.sql'
+      - 'operations/employee/action-history-size.sql'
       - 'operations/employee/observation-inventory.sql'
       - 'sdks/conformance/runbooks-v1.json'
       - 'tests/Korat.Auth.Tests/**'
@@ -102,7 +103,7 @@ jobs:
   publisher_contracts:
     name: Publisher protocol, gateway and storage
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -169,6 +169,7 @@ PRODUCT_CASES = {
               "RegisteredActionHttpRemainsClosedWithoutDeliveryOptIn",
               "RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding",
               "RegisteredActionHttpCancellationAtDispatchNeverBecomesAServerError",
+              "RegisteredActionHttpPeerAppKeepsItsOwnResponseAfterTargetedRevocation",
           ) for telemetry in (False, True)),
         *(("RegisteredActionHttpReplacementGrantCannotInheritAReadyResponse",
            f"telemetry: {telemetry}, originalFirst: {first}")
@@ -284,6 +285,7 @@ PRODUCT_CASES = {
         "ActionTransferEarlyReceiptWaitsForPublicationInvocation",
         "ActionTransferWithdrawInsideCallbackDrainsOnlyOriginalRegistration",
         "ActionTransferASecondCompanyCanReturnWhileFirstReceiverWaits",
+        "ActionTransferOverflowKeepsMissingReplyPendingAfterDrain",
         *((method, f'stage: "{stage}"')
           for method in (
               "ActionTransferLostReturnLeavesOnlyTheOriginalObligation",
@@ -319,6 +321,7 @@ PRODUCT_CASES = {
         "QueuedActionLostHttpReplyCannotReplayTheAttemptOrReuseItsBackendId",
         "QueuedActionWorkerStopDrainsTheQueueWithoutStartingItOnReconnect",
         "QueuedActionAnotherEmployeeAppAndOrganizationProgressWhileAnnaWaits",
+        "QueuedActionOrganizationBurstPreservesEachAttemptAndIndependentReplies",
         "QueuedActionAReplacementGrantCannotInheritTheWithdrawnQueue",
         "MemberActionPolicyDecisionCommitsOnceAndRejectsStaleChoices",
         "MemberActionPolicyConcurrentEditorsHaveOneWinner",
@@ -755,6 +758,9 @@ PRODUCT_CASES = {
         "MemberActionInventoryScopesOriginalGrantAndDistinguishesEmptyFromUnknown",
         "MemberActionInventoryBindsConfirmationToOriginalOpening",
         "MemberActionInventoryKeepsUnconfirmedSkipSeparateFromUncertainOutput",
+        "MemberActionHistorySizeTracksOneOrganizationAcrossRevocation",
+        "MemberActionHistorySizeCountsOnlyLinkedTransfersAndHttpWrites",
+        "MemberActionHistorySizeMeasuresIndependentRequestGrowth",
         "MemberToolInventoryCountsSlotsAndEndedActivations",
         "MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown",
         "MemberToolInventoryTracksIndependentSlotAgesAcrossReadsAndScopes",
