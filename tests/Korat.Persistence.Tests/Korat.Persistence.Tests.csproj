@@ -4,6 +4,7 @@
     <Using Include="Xunit" />
     <EmbeddedResource Include="../directory-fixtures/approved-ad.ldif" LogicalName="DirectoryFixture.approved-ad.ldif" />
     <EmbeddedResource Include="../../operations/employee/action-inventory.sql" LogicalName="Employee.action-inventory.sql" />
+    <EmbeddedResource Include="../../operations/employee/action-history-size.sql" LogicalName="Employee.action-history-size.sql" />
     <EmbeddedResource Include="../../operations/employee/observation-inventory.sql" LogicalName="Employee.observation-inventory.sql" />
   </ItemGroup>
 
