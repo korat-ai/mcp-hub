@@ -14,13 +14,16 @@ import check_employee_processes as runner
 
 def trx(method, *, outcome="Passed", total=1, extra_result=False):
     name = f"{runner.PILOT_WEB_CLASS}.{method}"
-    result = f'<UnitTestResult testId="id" testName="{name}" outcome="{outcome}"/>'
+    execution = "f9365159-e861-4396-a975-7a62494e1c38"
+    result = f'<UnitTestResult testId="id" executionId="{execution}" testName="{name}" outcome="{outcome}"/>'
     return f"""<TestRun>
       <TestDefinitions>
         <UnitTest id="id" name="{name}">
+          <Execution id="{execution}"/>
           <TestMethod className="{runner.PILOT_WEB_CLASS}" name="{method}"/>
         </UnitTest>
       </TestDefinitions>
+      <TestEntries><TestEntry testId="id" executionId="{execution}"/></TestEntries>
       <Results>{result}{result if extra_result else ""}</Results>
       <ResultSummary outcome="Completed">
         <Counters total="{total}" executed="1" passed="1" failed="0" notExecuted="0"/>
@@ -266,6 +269,11 @@ class EmployeeProcessTests(unittest.TestCase):
                 trx(method, outcome="Failed"),
                 trx(method, total=2),
                 trx(method, extra_result=True),
+                trx(method).replace('<TestEntry testId="id"', '<TestEntry testId="other"'),
+                trx(method).replace('executionId="f936', 'executionId="a123', 1),
+                trx(method).replace('<Execution id="f936', '<Execution id="b456'),
+                trx(method).replace('<UnitTestResult testId="id" executionId="f936',
+                                    '<UnitTestResult testId="id" executionId="c789'),
                 trx(runner.METHODS[1]),
                 "<invalid",
             ):

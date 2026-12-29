@@ -102,14 +102,15 @@ def stop(processes: list[subprocess.Popen]) -> None:
 def verify_report(report: Path, method: str) -> None:
     try:
         root = ET.parse(report).getroot()
-        if (root.tag.split("}")[-1] != "TestRun"
-                or len(root.findall("./{*}TestDefinitions")) != 1
-                or len(root.findall("./{*}Results")) != 1
-                or len(root.findall(".//{*}UnitTest")) != 1
-                or len(root.findall(".//{*}UnitTestResult")) != 1):
+        definition = root.find("./{*}TestDefinitions/{*}UnitTest")
+        if definition is None:
             raise ValueError("Expected one result")
+        # This is one fixed Fact. Its ID is assigned by the runner. Require
+        # that all three TRX sections refer to this same test and execution.
+        name = f"{PILOT_WEB_CLASS}.{method}"
         with redirect_stdout(io.StringIO()):
-            check_trx(report, {PILOT_WEB_CLASS}, required_cases={PILOT_WEB_CLASS: (method,)})
+            check_trx(report, {PILOT_WEB_CLASS}, required_cases={PILOT_WEB_CLASS: (method,)},
+                      discovered={definition.get("id", ""): (name, name)})
     except (OSError, ET.ParseError, ValueError):
         raise RuntimeError("Employee process result was missing or unsuccessful") from None
 

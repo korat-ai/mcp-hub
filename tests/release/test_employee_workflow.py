@@ -75,6 +75,9 @@ class EmployeeWorkflowTests(unittest.TestCase):
             "apps/Korat.Cloud/Gateways/Admission/ISessionAdmission.cs",
             "apps/Korat.Cloud/Gateways/Admission/SessionAdmission.cs",
             "apps/Korat.Cloud/Observability/SentryScrub.cs",
+            "apps/Korat.Cloud/Security/Audit/AuditVerifier.cs",
+            "apps/Korat.Cloud/Security/Audit/AuditCanonical.cs",
+            "apps/Korat.Cloud/Security/Audit/AuditLogger.cs",
             "src/Korat.GrainInterfaces/IGrains.cs",
             "src/Korat.GrainInterfaces/Korat.GrainInterfaces.csproj",
             "src/Korat.Grains/Korat.Grains.csproj",
@@ -254,6 +257,66 @@ if __name__ == "__main__":
                     self.assertIn("--only-binary=:all:", args)
                     self.assertRegex(args[-1], r"^PyYAML==\d+\.\d+\.\d+$")
 
+    def test_recovery_requires_both_checkouts_and_candidate_sdk(self):
+        jobs = PR["jobs"]
+        recovery = jobs["recovery_versions"]
+        candidate, previous, setup, check = recovery["steps"]
+        self.assertEqual(recovery["runs-on"], "ubuntu-24.04")
+        self.assertEqual(recovery["timeout-minutes"], 25)
+        self.assertEqual(recovery["permissions"], {"contents": "read"})
+        self.assertNotIn("needs", recovery)
+        for node in (recovery, *recovery["steps"]):
+            self.assertNotIn("if", node)
+            self.assertFalse(node.get("continue-on-error"))
+        for step, ref, directory in (
+            (candidate, "${{ github.sha }}", "candidate"),
+            (previous, "45ceec5e29b020c868af1285edc4b509d73baad7", "previous"),
+        ):
+            with self.subTest(directory=directory):
+                self.assertEqual(step["uses"], jobs["product_tests"]["steps"][0]["uses"])
+                self.assertEqual(step["with"], {
+                    "ref": ref,
+                    "path": directory,
+                    "persist-credentials": False,
+                })
+        self.assertEqual(setup["uses"], jobs["product_tests"]["steps"][1]["uses"])
+        self.assertEqual(setup["with"], {"global-json-file": "candidate/global.json"})
+        self.assertEqual(check["working-directory"], "candidate")
+        self.assertEqual(check["run"], (
+            "python3 -B tests/release/check_employee_versions.py --previous ../previous "
+            "--postgres-bin /usr/lib/postgresql/16/bin"
+        ))
+
+    def test_recovery_check_propagates_runner_failure(self):
+        check, = [step for step in PR["jobs"]["recovery_versions"]["steps"] if "run" in step]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            candidate = root / "candidate"
+            candidate.mkdir()
+            (root / "previous").mkdir()
+            python = root / "python3"
+            python.write_text(
+                '#!/bin/sh\n'
+                'printf "%s\\n" "$PWD" "$@" > "$CALLS"\n'
+                'exit "$PYTHON_EXIT"\n'
+            )
+            python.chmod(0o700)
+            calls = root / "calls"
+            command = ["/bin/bash", "-c", check["run"]]
+            for exit_code in (0, 7):
+                with self.subTest(exit_code=exit_code):
+                    result = subprocess.run(command, cwd=candidate, env={
+                        "PATH": str(root), "CALLS": str(calls), "PYTHON_EXIT": str(exit_code),
+                    }, capture_output=True)
+                    self.assertEqual(result.returncode, exit_code, result.stderr)
+                    self.assertEqual(calls.read_text().splitlines(), [
+                        str(candidate.resolve()), "-B", "tests/release/check_employee_versions.py",
+                        "--previous", "../previous", "--postgres-bin", "/usr/lib/postgresql/16/bin",
+                    ])
+            python.unlink()
+            result = subprocess.run(command, cwd=candidate, env={"PATH": str(root)}, capture_output=True)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+
     def test_pr_gate_depends_on_the_same_product_checks_as_release(self):
         pr_jobs = PR["jobs"]
         release_product = RELEASE["jobs"]["product_tests"].copy()
@@ -263,7 +326,7 @@ if __name__ == "__main__":
         self.assertNotRegex(RELEASE["jobs"]["publish"].get("if", ""), r"\b(?:always|failure|cancelled)\s*\(")
         self.assertEqual(PR["permissions"], {"contents": "read"})
         gate = pr_jobs["http_consumer"]
-        self.assertEqual(set(gate["needs"]), {"product_tests", "publisher_contracts", "release_validation"})
+        self.assertEqual(set(gate["needs"]), {"product_tests", "publisher_contracts", "release_validation", "recovery_versions"})
         self.assertEqual(gate["if"], "always()")
         self.assertFalse(gate.get("continue-on-error"))
         step, = gate["steps"]
@@ -273,15 +336,19 @@ if __name__ == "__main__":
             "PRODUCT_TESTS": "${{ needs.product_tests.result }}",
             "PUBLISHER_CONTRACTS": "${{ needs.publisher_contracts.result }}",
             "RELEASE_VALIDATION": "${{ needs.release_validation.result }}",
+            "RECOVERY_VERSIONS": "${{ needs.recovery_versions.result }}",
         })
         success = dict.fromkeys(step["env"], "success")
         for key, bad_status in [(None, None), *(
-            (key, status) for key in success for status in ("failure", "cancelled", "skipped", "")
+            (key, status) for key in success for status in ("failure", "cancelled", "skipped", "", None)
         )]:
             with self.subTest(key=key, status=bad_status):
                 env = success.copy()
                 if key is not None:
-                    env[key] = bad_status
+                    if bad_status is None:
+                        del env[key]
+                    else:
+                        env[key] = bad_status
                 result = subprocess.run(["/bin/bash", "-c", step["run"]], env=env, capture_output=True)
                 self.assertEqual(result.returncode, 0 if key is None else 1, result.stderr)
 

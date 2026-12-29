@@ -125,6 +125,32 @@ A service rollback and a schema downgrade have different consequences.
    settings against the recovery point. Adding a missing column again
    creates default values and cannot recover the owner's choice.
 
+### Rehearse a change of worker version
+
+The pull request check `recovery_versions` builds two disposable test
+workers from source. To repeat it on Linux, use the candidate checkout,
+its .NET SDK, Git, Python 3 and PostgreSQL 16 binaries as a regular user.
+Use a fresh sibling directory for the pinned revision. The runner refuses
+an existing modified checkout, including untracked and ignored files.
+
+```sh
+git worktree add --detach ../previous 45ceec5e29b020c868af1285edc4b509d73baad7
+python3 -B tests/release/check_employee_versions.py --previous ../previous --postgres-bin /usr/lib/postgresql/16/bin
+git worktree remove ../previous
+```
+
+Each direction gets a fresh private PostgreSQL cluster. The first worker
+exits before its replacement starts. A pending action must still need
+confirmation. A skipped action must complete its withdrawal exactly once.
+Both outcomes must hold with an unclaimed task and after a held claim
+expires. The check matches each launch to its source revision, compares
+the queue and schedule across the migration, and verifies that the audit
+chain retains every original event. Both directions must report success.
+
+Only forward migrations run. Returning to an older worker keeps the
+candidate schema. This exercise does not certify a schema downgrade,
+simultaneous mixed-version servers, installed clients or a deployed release.
+
 ### What a refusal protects
 
 A multi-step downgrade can commit an earlier step before a later refusal.

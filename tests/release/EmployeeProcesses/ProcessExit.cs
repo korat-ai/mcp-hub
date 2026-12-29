@@ -41,12 +41,13 @@ public sealed partial class OrganizationPublicationWebTests
         }
     }
 
-    private static async Task<T> WithTestChildAsync<T>(string[] arguments, Func<Process, Task, Task<T>> verify)
+    private static async Task<T> WithTestChildAsync<T>(string[] arguments, Func<Process, Task, Task<T>> verify,
+        bool previousVersion = false)
     {
         var launch = new ProcessStartInfo("dotnet")
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-            ArgumentList = { typeof(OrganizationPublicationWebTests).Assembly.Location }
+            ArgumentList = { previousVersion ? PreviousRecoveryWorker() : typeof(OrganizationPublicationWebTests).Assembly.Location }
         };
         foreach (var argument in arguments) launch.ArgumentList.Add(argument);
         // A hung or abruptly terminated child cannot report its own exception.
@@ -59,6 +60,15 @@ public sealed partial class OrganizationPublicationWebTests
         var exit = child.WaitForExitAsync();
         try
         {
+            // Report the assembly actually passed to dotnet, independently of
+            // the version requested by the supervisor. The driver checks each role.
+            if (arguments[0] is "recovery-exit" or "recovery-resume")
+            {
+                var assembly = child.StartInfo.ArgumentList[0];
+                var version = FileVersionInfo.GetVersionInfo(assembly).ProductVersion;
+                Assert.NotNull(version);
+                Signal($"revision-{arguments[0]}.{arguments[1]}", version.Split('+')[^1]);
+            }
             var result = await verify(child, exit);
             File.Delete(Handshake(checkpoint));
             return result;
@@ -73,7 +83,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static Task<(TCheckpoint Ready, THistory History)> CheckProcessExitAsync<TCheckpoint, THistory>(
         string readyFile, string[] arguments,
-        Func<TCheckpoint, KoratDbContext, IDbContextFactory<KoratDbContext>, CancellationToken, Task<THistory>> read)
+        Func<TCheckpoint, KoratDbContext, IDbContextFactory<KoratDbContext>, CancellationToken, Task<THistory>> read,
+        bool previousVersion = false)
         where TCheckpoint : IExitCheckpoint =>
         WithTestChildAsync(arguments, async (child, exit) =>
         {
@@ -91,7 +102,7 @@ public sealed partial class OrganizationPublicationWebTests
             // Open a new, non-pooled provider after the OS has confirmed exit.
             Assert.Equal(before, await ReadExitSnapshotAsync(ready, read));
             return (ready, before);
-        });
+        }, previousVersion);
 
     private static async Task<THistory> ReadExitSnapshotAsync<TCheckpoint, THistory>(TCheckpoint ready,
         Func<TCheckpoint, KoratDbContext, IDbContextFactory<KoratDbContext>, CancellationToken, Task<THistory>> read)
