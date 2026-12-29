@@ -169,6 +169,7 @@ PRODUCT_CASES = {
               "RegisteredActionHttpRemainsClosedWithoutDeliveryOptIn",
               "RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding",
               "RegisteredActionHttpCancellationAtDispatchNeverBecomesAServerError",
+              "RegisteredActionHttpPeerAppKeepsItsOwnResponseAfterTargetedRevocation",
           ) for telemetry in (False, True)),
         *(("RegisteredActionHttpReplacementGrantCannotInheritAReadyResponse",
            f"telemetry: {telemetry}, originalFirst: {first}")

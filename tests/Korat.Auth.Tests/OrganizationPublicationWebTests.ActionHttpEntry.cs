@@ -179,7 +179,7 @@ public sealed partial class OrganizationPublicationWebTests
         }, enabled: false);
 
     private static async Task<MemberActionResult> AssertSelectedHttpReplyAsync(ActionHttpEntry entry, string request,
-        List<int> ids)
+        List<int> ids, int otherWrites = 0)
     {
         var before = await entry.WritesAsync();
         var reply = await entry.SendAsync(request);
@@ -191,8 +191,8 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(mapped.Bytes.ToByteArray(), reply.Content);
         Assert.Equal(mapped.Bytes.ToByteArray(), entry.Output.Offered.Last());
         Assert.Equal(mapped.Bytes.ToByteArray(), entry.Output.Returned.Last());
-        Assert.Equal(ids.Count + 1, entry.Output.Offered.Count);
-        Assert.Equal(ids.Count + 1, entry.Output.Returned.Count);
+        Assert.Equal(otherWrites + ids.Count + 1, entry.Output.Offered.Count);
+        Assert.Equal(otherWrites + ids.Count + 1, entry.Output.Returned.Count);
 
         var dispatch = mapped.Source.Dispatch;
         ids.Add((int)dispatch.RequestId);
@@ -225,7 +225,7 @@ public sealed partial class OrganizationPublicationWebTests
         return mapped;
     }
 
-    private static async Task AssertSelectedHttpTotalsAsync(ActionHttpEntry entry, List<int> ids)
+    private static async Task AssertSelectedHttpTotalsAsync(ActionHttpEntry entry, List<int> ids, int otherWrites = 0)
     {
         entry.Queue.AssertReceived(entry.Source, ids.ToArray());
         Assert.Equal(ids.Count, entry.Queue.OfferedReplies.Count);
@@ -233,8 +233,8 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(ids.Count, entry.Selected.Count);
         Assert.Equal(ids.Count, entry.Dispatches.Count);
         Assert.All(entry.Dispatches, call => Assert.Equal(nameof(ISpaceMcpAggregatorGrain.DispatchMemberToolCallAsync), call));
-        Assert.Equal(ids.Count, entry.Output.Offered.Count);
-        Assert.Equal(ids.Count, entry.Output.Returned.Count);
+        Assert.Equal(otherWrites + ids.Count, entry.Output.Offered.Count);
+        Assert.Equal(otherWrites + ids.Count, entry.Output.Returned.Count);
         var writes = await entry.WritesAsync();
         Assert.Equal(ids.Count + 1, writes.Length); // the registered initializer also writes.
         Assert.All(writes, write => Assert.NotNull(write.ConfirmedAt));
