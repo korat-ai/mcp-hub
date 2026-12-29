@@ -33,6 +33,12 @@ public sealed partial class OrganizationPublicationWebTests
                 """).SingleAsync(ct);
             Assert.Equal(0L, await RecordedStartsAsync());
 
+            var peerGrant = entry.Peer.Opening.Pin.GrantId;
+            Assert.NotEqual(pin.GrantId, peerGrant);
+            Assert.NotEqual(entry.Handle, entry.PeerHandle);
+            var peerWrites = await ReadWritesAsync(entry.PeerHandle, peerGrant);
+            Assert.Single(peerWrites);
+
             var ids = new List<int>();
             var admitted = await AssertSelectedHttpReplyAsync(entry, WaiterRequest(17), ids);
             var body = JsonNode.Parse(admitted.Bytes.Span)!;
@@ -40,6 +46,7 @@ public sealed partial class OrganizationPublicationWebTests
             AssertRunbookResult(body["result"]);
             await AssertSelectedHttpTotalsAsync(entry, ids);
             Assert.Equal(1L, await RecordedStartsAsync());
+            await CheckPeerWritesAsync(0);
             var starts = db.Set<MemberActionStart>().AsNoTracking().Where(s => s.OrganizationId == organization);
             var first = await starts.SingleAsync(ct);
             var outputs = db.Set<MemberActionOutput>().AsNoTracking().Where(o => o.AttemptId == first.AttemptId);
@@ -95,10 +102,13 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(replies, entry.Output.Returned.Count);
 
             await entry.AssertPeerAsync();
+            await CheckPeerWritesAsync(1);
             await entry.Member.Opening.Withdraw().WaitAsync(ct);
             await entry.Source.ExpectWorkerClosedAsync();
             Assert.Equal((404, 0, 0), (await entry.SendAsync(WaiterRequest(17 + replies))).Summary);
+            await CheckPeerWritesAsync(0);
             await entry.AssertPeerAsync();
+            await CheckPeerWritesAsync(1);
             Assert.Equal(replies, entry.Dispatches.Count);
             Assert.Equal(replies, entry.Output.Offered.Count);
             Assert.Equal(replies, entry.Output.Returned.Count);
@@ -109,6 +119,12 @@ public sealed partial class OrganizationPublicationWebTests
 
             async Task<HttpHistorySnapshot> SnapshotAsync(Guid org, string key, string grant)
             {
+                var writes = await ReadWritesAsync(key, grant);
+                return new(Assert.IsType<HistorySize>(await ReadHistorySizeAsync(db, org)), writes);
+            }
+
+            async Task<MemberResponseWrite[]> ReadWritesAsync(string key, string grant)
+            {
                 var writes = await db.Set<MemberResponseWrite>().AsNoTracking()
                     .Where(w => w.Handle == key).ToArrayAsync(ct);
                 Assert.All(writes, write =>
@@ -118,7 +134,17 @@ public sealed partial class OrganizationPublicationWebTests
                 });
                 Assert.Equal((long)writes.Length, await db.Set<MemberResponseCoverage>().Where(c => c.Handle == key)
                     .Select(c => c.AttemptCount).SingleAsync(ct));
-                return new(Assert.IsType<HistorySize>(await ReadHistorySizeAsync(db, org)), writes);
+                return writes;
+            }
+
+            async Task CheckPeerWritesAsync(int added)
+            {
+                // The organization total cannot detect a same-size change on another opening.
+                var next = await ReadWritesAsync(entry.PeerHandle, peerGrant);
+                Assert.Equal(peerWrites.Length + added, next.Length);
+                foreach (var old in peerWrites)
+                    Assert.Equivalent(old, Assert.Single(next, w => w.AttemptId == old.AttemptId), strict: true);
+                peerWrites = next;
             }
 
             async Task CheckGrowthAsync(int refusals, int otherReplies)
@@ -127,6 +153,7 @@ public sealed partial class OrganizationPublicationWebTests
                 var nextNeighbor = await SnapshotAsync(south, handle, other.Opening.Pin.GrantId);
                 home.AssertOrdinaryGrowth(next, refusals);
                 neighbor.AssertOrdinaryGrowth(nextNeighbor, otherReplies);
+                await CheckPeerWritesAsync(0);
                 (home, neighbor) = (next, nextNeighbor);
             }
 

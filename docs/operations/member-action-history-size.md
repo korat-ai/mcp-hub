@@ -65,11 +65,19 @@ estimating headroom.
 In the [registered HTTP rehearsal](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionHttpOrder.Capacity.cs),
 one synthetic organization reaches its ceiling after one successful start.
 Two batches of four refusals add eight confirmed ordinary writes. The
-original start and its outputs stay intact. Another organization sharing
-the database receives its own reply before, between and after the batches.
+original start and its outputs stay intact. A colleague using the same client
+has a separate opening. Each read adds one confirmed write to that opening.
+Withdrawing the first member's assignment adds none. The test compares the
+colleague's retained writes field by field, including their timestamps.
+Another organization sharing the database receives its own reply before,
+between and after the batches.
 Each reply increases only that organization's ordinary write count and bytes.
 The test knows which requests it sent. Production totals alone cannot
 attribute an increase to refusals or establish a sustained request rate.
+
+A [separate test with two applications](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ActionHttpOrder.PeerApp.cs)
+uses two client registrations for one account. It checks the second application's
+initial write both while the first application has no grant and after reapproval.
 
 The first ten columns retain their earlier meaning and order. Readers that
 expect a fixed column count must accept two additional columns. Use the
