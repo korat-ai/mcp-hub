@@ -3,7 +3,7 @@ name: Test mixed versions
 # A person updates the hub and the CLI at different times. This runs an older CLI with the current
 # hub and the current CLI with an older hub, as real programs.
 # The second job ends the current hub and starts it again while the current CLI is connected.
-# Then it cuts the network of the computer with the server.
+# Then it cuts the network of the computer with the server. At last it runs `korat up` beside the service.
 
 on:
   pull_request:
@@ -87,3 +87,7 @@ jobs:
       - name: Test a silent network
         if: ${{ !cancelled() }}
         run: python3 tests/versions/check_network.py .
+
+      - name: Test korat up beside the service
+        if: ${{ !cancelled() }}
+        run: python3 tests/versions/check_service_and_up.py .
