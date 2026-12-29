@@ -263,7 +263,7 @@ public sealed class ConnectorTests
         first.End("offline");
         await run.LoggedAsync("offline"); // from now on, nothing is sent to the first server
         await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
-        await Task.Delay(TimeSpan.FromMilliseconds(800));
+        await run.AttemptedAsync(2); // an error that nobody reads would hold up the pause before it
         await run.SayAsync("""{"jsonrpc":"2.0","id":2,"method":"ping"}""");
         await Task.Delay(TimeSpan.FromMilliseconds(1600)); // now the first error waits for the app
         await run.SayAsync("""{"jsonrpc":"2.0","id":3,"method":"ping"}""");
@@ -322,7 +322,8 @@ public sealed class ConnectorTests
     {
         const string batch = $$"""[{{Initialized}},{"jsonrpc":"2.0","id":7,"method":"ping"}]""";
         var slow = before == "its time was up when the hub was back";
-        await using var run = new Run(patience: TimeSpan.FromSeconds(1), appReadsAtOnce: !slow);
+        var patience = TimeSpan.FromSeconds(slow ? 2 : 1);
+        await using var run = new Run(patience, appReadsAtOnce: !slow);
         var first = await run.NextServerAsync();
         await run.SayAsync(Initialize);
         await first.HearAsync();
@@ -346,10 +347,10 @@ public sealed class ConnectorTests
         {
             // The app does not read this error, and meanwhile the time of the next request ends.
             await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
-            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            await run.AttemptedAsync(2); // an error that nobody reads would hold up the pause before it
         }
         if (before.StartsWith("its time was up")) await run.SayAsync(batch);
-        if (slow) await Task.Delay(TimeSpan.FromMilliseconds(1200));
+        if (slow) await Task.Delay(patience + TimeSpan.FromMilliseconds(300));
         else if (before != "it was answered") Assert.Contains("\"id\":7,\"error\"", await run.HearAsync());
 
         hub.SetResult();
