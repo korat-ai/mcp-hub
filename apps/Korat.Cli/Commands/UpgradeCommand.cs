@@ -114,12 +114,12 @@ public static class UpgradeCommand
         var currentVersion = CliVersion.Bare();
         var latestClean = latestVersion.TrimStart('v');
         // Everything below that changes files uses this path.
-        var processPath = ProgramFile.Own(Environment.ProcessPath);
+        var processPath = Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet" ? null : Environment.ProcessPath;
 
         if (currentVersion == latestClean)
         {
             Console.WriteLine($"Already on latest ({latestVersion})");
-            if (OperatingSystem.IsWindows() && processPath is not null) ProgramExchange.RemoveLeftovers(processPath);
+            if (OperatingSystem.IsWindows() && Environment.ProcessPath is { } current) ProgramExchange.RemoveLeftovers(current);
             return;
         }
 
