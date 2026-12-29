@@ -35,6 +35,7 @@ message NodeToGatewayMessage {
     MemberOutput member_output = 20;
     // Sent only when requested in the first allowed decision on this stream.
     MemberPublisherStopped member_publisher_stopped = 21;
+    RenewSignIn renew_sign_in = 22;
   }
 
   // Номера 9, 10, 11, 16, 17 занимала агент-платформа (publish/unpublish/sync inference
@@ -66,6 +67,7 @@ message GatewayToNodeMessage {
     MemberDispatchOffer member_dispatch_offer = 18;
     MemberDispatchDecision member_dispatch_decision = 19;
     MemberLeaseDecision member_lease_decision = 20;
+    SignInRenewed sign_in_renewed = 21;
   }
 
   // Номера 10, 11, 12 занимала агент-платформа (publish_inference_point_ack,
@@ -170,6 +172,29 @@ message GatewayHello {
   // (e.g. the "default" seed written before first successful connect).
   // Field 5 is additive — existing field numbers 1-4 are unchanged.
   string resolved_space_id = 5;
+  // Set for an app that signed in with its own OAuth token: the identity that the hub derived for
+  // it. The app never sends one. It needs the value for the key exchange transcript (CRYPTO.md §2.3).
+  string consumer_id = 6;
+  // The hub takes RenewSignIn on this stream. False from an older hub, and for a stream that was not
+  // opened with a token of the sign-in provider.
+  bool accepts_sign_in_renewal = 7;
+}
+
+// A new token of the sign-in provider for a stream that is already open, sent before the old one
+// expires, because the hub then ends the stream. The hub checks it like the one that opened the
+// stream. It has to belong to the same person: a token of somebody else ends the stream. Never log
+// this message.
+message RenewSignIn {
+  string access_token = 1;
+  // Comes back with the answer, so that a late one does not count for the next token.
+  string request_id = 2;
+}
+
+// Not accepted means that the hub could not verify the token. Nothing changes, and the runtime may
+// try again.
+message SignInRenewed {
+  bool accepted = 1;
+  string request_id = 2;
 }
 
 message Heartbeat {
@@ -189,6 +214,9 @@ message PublishMcpServer {
   string transport = 4;
   string command = 5;
   repeated string args = 6;
+  // The runtime refuses every session for this server that is not end-to-end encrypted. The hub
+  // only uses this to offer the server where it can be used; the runtime enforces it.
+  bool encrypted_only = 7;
 }
 
 // Cloud's reply to PublishMcpServer carrying the assigned mcp_server_id so a
@@ -228,12 +256,18 @@ message ServerDesc {
   string transport = 2;
   string command = 3;
   repeated string args = 4;
+  bool encrypted_only = 5; // as in PublishMcpServer
 }
 
 message RequestSession {
   string request_id = 1;
-  string agent_client_id = 2;
+  string agent_client_id = 2; // ignored for an app that signed in with its own OAuth token
   string mcp_server_id = 3;
+  // The name of the server in the Space of this stream. Used when mcp_server_id is empty.
+  string server_name = 4;
+  // From an earlier AccessPending, by an app that asks again while it waits for the owner. When
+  // the owner has denied that request, the answer is AccessDenied and not another request.
+  string access_request_id = 5;
 }
 
 message AccessPending {
@@ -375,12 +409,11 @@ message RegisterPushToken {
 //     The cloud sees: session_id, agent_client_id, publisher_node_id, offer.pub_key,
 //     answer.pub_key, offer.salt, confirm.confirm_tag, all frame ciphertexts + metadata.
 //     With only public keys it cannot compute the ECDH shared secret; K_payload ≡ opaque.
-//   ACTIVE cloud (MITM, key-swap): CAN substitute pub_key in the offer/answer.
-//     The confirm tags (HMAC over the transcript hash that binds both keys) do NOT prevent
-//     this — a key-swapping relay can produce consistent tags on a forged transcript.
-//     This is a DOCUMENTED RESIDUAL. Upgrade path: long-term publisher identity keypair
-//     signs "answer.pub_key || transcript_hash"; agent TOFU-pins the fingerprint;
-//     owner pins via console. That rides in a later additive E2eKeyAnswer field.
+//   ACTIVE cloud (MITM, key-swap): can substitute pub_key in the offer/answer, and the confirm
+//     tags do not reveal it — such a relay produces consistent tags on a forged transcript.
+//     The publisher's identity signature does: the consumer compares identity_key with the key
+//     it saw on first use or was given in advance. Only the first contact without a key given in
+//     advance relies on the relay being honest.
 //   DOWNGRADE (cloud sends E2eNotSupported to honest agent): visible to both sides — agent
 //     emits a loud downgrade warning and, under --e2e=require, closes the session.
 //
@@ -418,6 +451,11 @@ message E2eKeyAnswer {
   // without out-of-band identity resolution. Old clouds omit this field (proto3 default "")
   // → both sides fall back to empty string (same behaviour as before this field existed).
   string publisher_node_id = 6;
+  // Who answered (CRYPTO.md §2.7). A consumer that requires encryption refuses an answer without
+  // these fields. The relay forwards them unchanged; older consumers ignore them.
+  bytes  identity_key       = 7; // the runtime's long-lived P-256 public key, SPKI DER encoding
+  bytes  identity_signature = 8; // ECDSA over the transcript hash and server_name; r || s, 64 bytes
+  string server_name        = 9; // the server this runtime starts for the session
 }
 
 // Agent → cloud → publisher: close the handshake; confirms agent derived the same session key.

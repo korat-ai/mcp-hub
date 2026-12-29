@@ -28,9 +28,9 @@ namespace Korat.Protocol;
 /// <list type="bullet">
 ///   <item>Passive cloud (DB/log/sniff) sees only public keys, salt, confirm tags,
 ///     ciphertexts and metadata — cannot derive K_payload.</item>
-///   <item>Active cloud (key swap) is a DOCUMENTED RESIDUAL: confirm tags bind the
-///     transcript but a key-swapping relay produces a consistent forged transcript.
-///     Upgrade path: publisher long-term identity keypair; TOFU/owner pinning (later leg).</item>
+///   <item>Active cloud (key swap): the confirm tags do not reveal it, because such a relay
+///     produces a consistent forged transcript. The signature of the publisher does, see
+///     <see cref="E2ePublisherIdentity"/>.</item>
 /// </list>
 /// </summary>
 public sealed class E2eHandshake : IDisposable
@@ -66,6 +66,14 @@ public sealed class E2eHandshake : IDisposable
     /// <summary>Create a new ephemeral P-256 ECDH key pair. Caller owns the returned instance (IDisposable).</summary>
     public static E2eHandshake CreateEphemeral()
         => new(ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256));
+
+    /// <summary>A fixed key pair, for test vectors. A session key must always be new.</summary>
+    internal static E2eHandshake FromPkcs8(byte[] privateKey)
+    {
+        var ecdh = ECDiffieHellman.Create();
+        ecdh.ImportPkcs8PrivateKey(privateKey, out _);
+        return new(ecdh);
+    }
 
     /// <summary>Generate a 16-byte random salt for the HKDF call.</summary>
     public static byte[] GenerateSalt()

@@ -250,6 +250,51 @@ public sealed class EmailChangeAtomicityPostgresTests
             Assert.Empty(sender.Alerts);
         });
 
+    [SkippableFact]
+    public Task ConfirmAsync_MovesTheMagicLinkLogin_AndClosesOpenLinksOfTheOldAddress() =>
+        WithFreshDatabaseAsync(async (connectionString, deadline) =>
+        {
+            var seed = await SeedAsync(connectionString, deadline);
+            var other = UserId.New();
+            var gitHub = NewLogin(seed.UserId, LoginProvider.GitHub, "gh-1", OldEmail);
+            var link = new MagicLinkToken
+            {
+                Id = Guid.NewGuid(), Email = OldEmail, TokenHash = AuthTokens.Sha256Hex("open"),
+                IssuedAt = Now, ExpiresAt = Now + MagicLinkService.TokenTtl,
+            };
+            await using (var db = CreateContext(connectionString))
+            {
+                db.Users.Add(NewUser(other, "moved-on@example.com"));
+                db.ExternalLogins.AddRange(gitHub,
+                    NewLogin(seed.UserId, LoginProvider.MagicLink, MagicLinkService.ProviderUserId(OldEmail), OldEmail),
+                    NewLogin(seed.UserId, LoginProvider.MagicLink, MagicLinkService.ProviderUserId("older@example.com"), "older@example.com"),
+                    // Left behind by an account that used the new address before.
+                    NewLogin(other, LoginProvider.MagicLink, MagicLinkService.ProviderUserId(NewEmail), NewEmail));
+                db.MagicLinkTokens.Add(link);
+                await db.SaveChangesAsync(deadline);
+            }
+
+            var sender = new RecordingSender();
+            Assert.Equal(EmailChangeConfirmStatus.Success,
+                (await ConfirmInNewContextAsync(connectionString, seed, sender, deadline)).Status);
+
+            await using var observation = CreateContext(connectionString);
+            var logins = await observation.ExternalLogins.AsNoTracking().ToListAsync(deadline);
+            Assert.Equal(2, logins.Count);
+            Assert.Contains(gitHub, logins);
+            var magic = Assert.Single(logins, l => l.Provider == LoginProvider.MagicLink);
+            Assert.Equal((seed.UserId, MagicLinkService.ProviderUserId(NewEmail), NewEmail),
+                (magic.UserId, magic.ProviderUserId, magic.EmailAtLink));
+            Assert.Equal(Now, (await observation.MagicLinkTokens.AsNoTracking()
+                .SingleAsync(t => t.Id == link.Id, deadline)).ConsumedAt);
+        });
+
+    private static ExternalLogin NewLogin(UserId user, LoginProvider provider, string subject, string email) => new()
+    {
+        Id = Guid.NewGuid(), UserId = user, Provider = provider, ProviderUserId = subject,
+        EmailAtLink = email, EmailVerified = true, LinkedAt = Now,
+    };
+
     private static async Task<EmailChangeConfirmResult> ConfirmInNewContextAsync(
         string connectionString, Seed seed, RecordingSender sender, CancellationToken ct,
         params IInterceptor[] interceptors)

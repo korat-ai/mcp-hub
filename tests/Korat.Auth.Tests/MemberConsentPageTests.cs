@@ -50,7 +50,13 @@ public sealed class MemberConsentPageTests
             return style;
         }
 
-        Assert.Equal(InlineStyle(owner), InlineStyle(employee));
+        var noChoice = KoratAuthorizeEndpoints.RenderConsentPage(Context("en"), Consent(dcr: true), Antiforgery);
+        Assert.DoesNotContain("<form", noChoice);
+        Assert.Contains("class=\"dcr-badge\"", noChoice);
+        Assert.Contains("http-equiv=\"Content-Security-Policy\"", employee);
+        var shared = InlineStyle(owner);
+        Assert.Equal(shared, InlineStyle(employee));
+        Assert.Equal(shared, InlineStyle(noChoice));
     }
 
     [Theory]

@@ -49,6 +49,8 @@ function getErrorMessage(error: string | undefined, t: typeof signinMessages.en)
       return t.githubFailed
     case 'google':
       return t.googleFailed
+    case 'provider_unavailable':
+      return t.providerUnavailable
     default:
       return t.signInFailed
   }
@@ -63,6 +65,7 @@ function SignInPage() {
   const [submittedEmail, setSubmittedEmail] = useState<string>()
 
   const errorMessage = getErrorMessage(error, t)
+  const hasReturnPage = Boolean(returnUrl) && returnUrl !== '/app/' && returnUrl !== '/app'
 
   const magicLink = useMagicLinkRequest()
   const signinOptions = useQuery({
@@ -108,6 +111,7 @@ function SignInPage() {
             </li>
             <li>{t.spamBefore}{' '}<span className="font-medium text-foreground">{t.spamAction}</span>{t.spamAfter}</li>
             <li>{t.wrongAddress}</li>
+            {hasReturnPage && <li>{t.returnFromEmail}</li>}
           </ul>
           <button
             type="button"
@@ -228,9 +232,9 @@ function SignInPage() {
           )}
         </form>
 
-        {returnUrl && returnUrl !== '/app/' && returnUrl !== '/app' && (
+        {hasReturnPage && (
           <p className="signin-return">
-            {t.returnAfter}{' '}
+            {showWorkSignIn ? t.returnAfterWithWorkSignIn : t.returnAfter}{' '}
             <Link to="/" className="underline underline-offset-2 hover:text-foreground">
               {t.home}
             </Link>

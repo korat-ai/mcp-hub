@@ -66,6 +66,10 @@ function open(
     }))),
     http.get('/api/version', () => HttpResponse.json({})),
     http.get('/api/space', () => typeof initialSpace === 'function' ? initialSpace() : HttpResponse.json(initialSpace)),
+    // Legacy definitions are absent, but each visible pending request still has a detail row.
+    http.get('/api/access-requests', () => HttpResponse.json(
+      (client.getQueryData<SpaceDto>(queryKeys.space.all)?.pendingAccessRequests ?? []).map(({ id }) => ({ id })),
+    )),
     http.get('/downloads/v1/manifest.json', () => new HttpResponse(null, { status: 404 })),
   );
   const result = render(<ThemeProvider><QueryClientProvider client={client}>
@@ -156,7 +160,7 @@ describe('Takt decision overview', () => {
       userId: 'owner', email: 'owner@example.test', displayName: 'Owner', providers: [],
     })));
     await user.keyboard('{Enter}');
-    expect(await screen.findByRole('button', { name: 'Approve' })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled());
     expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled();
     expect(screen.queryByText(message)).toBeNull();
     expect(writes).toEqual([]);
@@ -487,6 +491,51 @@ describe('personal request decisions across views', () => {
     return { pending, release };
   }
 
+  it('reads the new server definition before approving a reused request ID in a replacement space', async () => {
+    setLanguage('en');
+    const previous = viewerSpace(viewerA, [request('r1', 'Earlier client')]);
+    const replacement = viewerSpace(viewerA, [request('r1', 'New client')], 'replacement-space');
+    const { client, user } = open(previous, () => profile(viewerA));
+    const oldUrl = 'https://earlier.example.test/mcp';
+    const newUrl = 'https://replacement.example.test/mcp';
+    const second = holdResponse();
+    const approvals: unknown[] = [];
+    const definitionRow = (digest: string, remoteUrl: string) => ({
+      id: { value: 'r1' },
+      definition: { digest, remoteUrl, transport: 'http_cloud' },
+    });
+    server.use(http.get('/api/access-requests', () => HttpResponse.json([definitionRow('earlier', oldUrl)])));
+    try {
+      expect(await screen.findByText(oldUrl)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+      server.use(
+        http.get('/api/space', () => HttpResponse.json(replacement)),
+        http.get('/api/access-requests', async () => {
+          await second.pending;
+          return HttpResponse.json([definitionRow('replacement', newUrl)]);
+        }),
+        http.post('/api/access-requests/r1/approve', async ({ request }) => {
+          approvals.push(await request.json());
+          return HttpResponse.json({ id: 'g', status: 'Active' });
+        }),
+      );
+      await act(() => client.refetchQueries({ queryKey: queryKeys.space.all }));
+      expect(await screen.findByRole('link', { name: 'New client' })).toBeVisible();
+      expect(screen.queryByText(oldUrl)).toBeNull();
+      const approve = screen.getByRole('button', { name: 'Approve' });
+      expect(approve).toBeDisabled();
+      await user.click(approve);
+      expect(approvals).toEqual([]);
+      await act(async () => second.release());
+      expect(await screen.findByText(newUrl)).toBeVisible();
+      expect(approve).toBeEnabled();
+      await user.click(approve);
+      await waitFor(() => expect(approvals).toEqual([{ definitionDigest: 'replacement' }]));
+    } finally {
+      second.release();
+    }
+  });
+
   function restoreTab(event: 'pageshow' | 'visibilitychange' = 'pageshow') {
     if (event === 'pageshow') {
       act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
@@ -605,7 +654,7 @@ describe('personal request decisions across views', () => {
       expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
       // A newly mounted toaster must not bring the previous account's receipt back.
       expect(screen.queryByText(receipt)).toBeNull();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
     } finally {
       heldProfile.release();
     }
@@ -643,7 +692,7 @@ describe('personal request decisions across views', () => {
       expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
       expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
       expect(screen.getByTitle('Second workspace')).toBeVisible();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
     } finally {
       heldSpace.release();
     }
@@ -681,7 +730,7 @@ describe('personal request decisions across views', () => {
       expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
       expect(screen.getByTitle('Second workspace')).toBeVisible();
       expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
     } finally {
       first.release();
       second.release();
@@ -835,7 +884,7 @@ describe('personal request decisions across views', () => {
       expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
       expect(screen.getByTitle('Second workspace')).toBeVisible();
       expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
       await user.click(button('Approve'));
       expect(await screen.findByRole('heading', { name: 'Access granted' })).toBeVisible();
       await act(async () => release());
@@ -880,7 +929,7 @@ describe('personal request decisions across views', () => {
       await act(async () => heldSpace.release());
       expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
       expect(screen.getByTitle('Second workspace')).toBeVisible();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
       expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
       expect(screen.getByTitle('1 pending access requests')).toBeVisible();
     } finally {
@@ -924,7 +973,7 @@ describe('personal request decisions across views', () => {
       await act(async () => { heldNewSpace.release(); await previousRead; });
       expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
       expect(screen.getByTitle('Second workspace')).toBeVisible();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
       expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
     } finally {
       heldOldSpace.release();
@@ -962,7 +1011,7 @@ describe('personal request decisions across views', () => {
       await act(async () => heldProfile.release());
       expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
       expect(screen.getByTitle('Second workspace')).toBeVisible();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
       expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
     } finally {
       heldProfile.release();
@@ -1009,7 +1058,7 @@ describe('personal request decisions across views', () => {
       expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
       expect(client.getQueryData<MeDto>(queryKeys.auth.me())?.userId).toBe(viewerB);
       expect(screen.queryByRole('link', { name: 'First owner client' })).toBeNull();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
     } finally {
       before.release();
       after.release();
@@ -1131,7 +1180,7 @@ describe('personal request decisions across views', () => {
       expect(screen.queryByRole('link', { name: 'First owner other client' })).toBeNull();
       expect(screen.getByTitle('1 pending access requests')).toBeVisible();
       expect(screen.queryByTitle('2 pending access requests')).toBeNull();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
     } finally {
       heldProfile.release();
       heldSpace.release();
@@ -1331,7 +1380,8 @@ describe('personal request decisions across views', () => {
     const { user, client } = open(a, () => profile(viewerA));
     server.use(http.post('/api/access-requests/r1/approve', () => HttpResponse.json({ id: 'g', status: 'Active' })));
     const receipt = /access approved · First owner client → Synthetic notes · /;
-    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(button('Approve')).toBeEnabled());
+    await user.click(button('Approve'));
     expect(await screen.findByText(receipt)).toBeVisible();
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const isProfile = failure === 'profile';
@@ -1406,7 +1456,7 @@ describe('personal request decisions across views', () => {
       await user.click(overview());
       expect(await screen.findByRole('link', { name: 'Second owner client' })).toBeVisible();
       expect(screen.queryByRole('link', { name: 'Original' })).toBeNull();
-      expect(button('Approve')).toBeEnabled();
+      await waitFor(() => expect(button('Approve')).toBeEnabled());
     } finally {
       held.release();
       heldSpace.release();

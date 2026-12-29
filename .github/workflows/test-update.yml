@@ -1,0 +1,55 @@
+name: Test the update
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/test-update.yml'
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'apps/Korat.Cli/**'
+      - 'protocol/node-gateway.proto'
+      - 'scripts/install.*'
+      - 'src/Korat.Domain/**'
+      - 'src/Korat.Mcp/**'
+      - 'src/Korat.Protocol/**'
+      - 'tests/Fixtures/PublisherTestChild/**'
+      - 'tests/Korat.Cli.Tests/ConnectorSetupTests.cs'
+      - 'tests/Korat.Cli.Tests/EncryptedPublisher.cs'
+      - 'tests/Korat.Cli.Tests/FakeHub.cs'
+      - 'tests/Korat.Cli.Tests/KoratHome.cs'
+      - 'tests/Korat.Cli.Tests/MadeUpRelease.cs'
+      - 'tests/Korat.Cli.Tests/UpdateTests.cs'
+      - 'tests/update/**'
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: Update while korat runs (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
+      - name: Update korat with a release that this machine makes up
+        shell: bash
+        run: |
+          # The child apphost checks DOTNET_ROOT_<ARCH> before setup-dotnet's DOTNET_ROOT.
+          export "DOTNET_ROOT_$RUNNER_ARCH=$DOTNET_ROOT"
+          tests/update/check_update.sh

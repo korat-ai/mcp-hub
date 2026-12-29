@@ -21,7 +21,7 @@ public sealed class PayloadLimitTracker
     }
 
     public PayloadLimitPolicy Policy => _policy;
-    public long TotalBytes => _totalBytes;
+    public long TotalBytes => Interlocked.Read(ref _totalBytes);
     public bool WarningRaised { get; private set; }
 
     public PayloadLimitViolation RecordFrame(long frameBytes)
@@ -29,12 +29,13 @@ public sealed class PayloadLimitTracker
         if (frameBytes > _policy.PerMessageLimitBytes)
             return PayloadLimitViolation.PerMessage;
 
-        _totalBytes += frameBytes;
+        // Both directions of a session record frames at the same time.
+        var total = Interlocked.Add(ref _totalBytes, frameBytes);
 
-        if (_totalBytes > _policy.SessionHardLimitBytes)
+        if (total > _policy.SessionHardLimitBytes)
             return PayloadLimitViolation.SessionHardLimit;
 
-        if (!WarningRaised && _totalBytes > _policy.SessionWarningBytes)
+        if (!WarningRaised && total > _policy.SessionWarningBytes)
             WarningRaised = true;
 
         return PayloadLimitViolation.None;

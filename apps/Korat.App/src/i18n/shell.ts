@@ -24,6 +24,7 @@ export const shell = defineMessages({
     console: 'Console', server: 'Server', commit: 'Commit', built: 'Built', loading: 'Loading…',
     unavailable: 'Unavailable', environment: 'Environment', region: 'Region', instance: 'Instance',
     release: 'Release', serverTime: 'Server time',
+    notFound: 'Page not found', notFoundHint: 'The address may be mistyped or the page may have moved.', toOverview: 'Go to overview',
   },
   ru: {
     language: 'Язык', automatic: 'Язык браузера', catalog: 'Каталог', overview: 'Обзор',
@@ -48,6 +49,7 @@ export const shell = defineMessages({
     console: 'Консоль', server: 'Сервер', commit: 'Коммит', built: 'Дата сборки', loading: 'Загрузка…',
     unavailable: 'Нет данных', environment: 'Окружение', region: 'Регион', instance: 'Экземпляр',
     release: 'Выпуск', serverTime: 'Время сервера',
+    notFound: 'Страница не найдена', notFoundHint: 'Возможно, в адресе опечатка или страница переехала.', toOverview: 'Перейти к обзору',
   },
   es: {
     language: 'Idioma', automatic: 'Usar el idioma del navegador', catalog: 'Catálogo', overview: 'Resumen',
@@ -72,5 +74,6 @@ export const shell = defineMessages({
     console: 'Consola', server: 'Servidor', commit: 'Commit', built: 'Compilación', loading: 'Cargando…',
     unavailable: 'No disponible', environment: 'Entorno', region: 'Región', instance: 'Instancia',
     release: 'Versión', serverTime: 'Hora del servidor',
+    notFound: 'Página no encontrada', notFoundHint: 'Puede que la dirección tenga un error o que la página se haya movido.', toOverview: 'Ir al resumen',
   },
 });

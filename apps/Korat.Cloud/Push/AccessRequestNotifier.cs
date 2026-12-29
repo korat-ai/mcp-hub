@@ -92,7 +92,7 @@ public sealed class AccessRequestNotifier(
         try
         {
             agentNames = await locator.ResolveAgentNamesAsync(
-                new[] { request.ConsumerId.Value }, nodeNames, ct);
+                spaceId.Value, new[] { request.ConsumerId.Value }, nodeNames, ct);
         }
         catch (Exception ex)
         {

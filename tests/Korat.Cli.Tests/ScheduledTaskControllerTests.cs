@@ -10,83 +10,10 @@ namespace Korat.Cli.Tests;
 /// These tests are intentionally cross-platform: the helpers are pure functions with
 /// no OS-specific calls, so they run fine on the macOS CI box.
 ///
-/// Windows-runtime integration (actual registry read/write, schtasks invocation) is
-/// NOT tested here because it requires a live Windows session.  Real-Windows
-/// verification is done manually on the user's Windows machine via a pre-release build.
+/// The real Task Scheduler and registry are covered by <see cref="WindowsServiceTests"/>.
 /// </summary>
 public class ScheduledTaskControllerTests
 {
-    // ─────────────────────────────────────────────────────────────────────────
-    // SchTasksCommand.BuildCreateArguments — pure arg-string builder
-    // ─────────────────────────────────────────────────────────────────────────
-
-    [Fact]
-    public void SchTasksCommand_BuildCreateArguments_contains_Create_verb()
-    {
-        var args = SchTasksCommand.BuildCreateArguments("KoratNode", @"C:\korat\korat.exe");
-        Assert.Contains("/Create", args);
-    }
-
-    [Fact]
-    public void SchTasksCommand_BuildCreateArguments_contains_task_name()
-    {
-        var args = SchTasksCommand.BuildCreateArguments("KoratNode", @"C:\korat\korat.exe");
-        Assert.Contains("/TN \"KoratNode\"", args);
-    }
-
-    [Fact]
-    public void SchTasksCommand_BuildCreateArguments_contains_ONLOGON_schedule()
-    {
-        var args = SchTasksCommand.BuildCreateArguments("KoratNode", @"C:\korat\korat.exe");
-        Assert.Contains("/SC ONLOGON", args);
-    }
-
-    [Fact]
-    public void SchTasksCommand_BuildCreateArguments_contains_RL_LIMITED()
-    {
-        var args = SchTasksCommand.BuildCreateArguments("KoratNode", @"C:\korat\korat.exe");
-        Assert.Contains("/RL LIMITED", args);
-    }
-
-    [Fact]
-    public void SchTasksCommand_BuildCreateArguments_contains_IT_flag()
-    {
-        var args = SchTasksCommand.BuildCreateArguments("KoratNode", @"C:\korat\korat.exe");
-        Assert.Contains("/IT", args);
-    }
-
-    [Fact]
-    public void SchTasksCommand_BuildCreateArguments_contains_force_flag()
-    {
-        var args = SchTasksCommand.BuildCreateArguments("KoratNode", @"C:\korat\korat.exe");
-        Assert.Contains("/F", args);
-    }
-
-    [Fact]
-    public void SchTasksCommand_BuildCreateArguments_embeds_service_run_in_TR()
-    {
-        var args = SchTasksCommand.BuildCreateArguments("KoratNode", @"C:\korat\korat.exe");
-        Assert.Contains("service run", args);
-    }
-
-    [Fact]
-    public void SchTasksCommand_BuildCreateArguments_quotes_exe_path_in_TR()
-    {
-        // The exe path must appear inside escaped quotes in /TR so spaces are handled.
-        // schtasks /TR value format: "\"<path>\" service run"
-        // In the raw arg string the inner quotes appear as \" (backslash-quote character sequence).
-        var args = SchTasksCommand.BuildCreateArguments("KoratNode", @"C:\Program Files\korat\korat.exe");
-        // Check that the path is surrounded by backslash-quote (\") in the actual string.
-        Assert.Contains("\\\"C:\\Program Files\\korat\\korat.exe\\\"", args);
-    }
-
-    [Fact]
-    public void SchTasksCommand_BuildCreateArguments_simple_path_still_quoted()
-    {
-        var args = SchTasksCommand.BuildCreateArguments("KoratNode", @"C:\korat\korat.exe");
-        Assert.Contains("\\\"C:\\korat\\korat.exe\\\"", args);
-    }
-
     // ─────────────────────────────────────────────────────────────────────────
     // RunKeyCommand.BuildRunKeyValue — pure Run-key value builder
     // ─────────────────────────────────────────────────────────────────────────
@@ -103,7 +30,7 @@ public class ScheduledTaskControllerTests
     public void RunKeyCommand_BuildRunKeyValue_ends_with_service_run()
     {
         var value = RunKeyCommand.BuildRunKeyValue(@"C:\korat\korat.exe");
-        Assert.EndsWith("service run", value);
+        Assert.EndsWith("service run --background", value);
     }
 
     [Fact]
@@ -117,16 +44,16 @@ public class ScheduledTaskControllerTests
     [Fact]
     public void RunKeyCommand_BuildRunKeyValue_full_format()
     {
-        // Exact expected format: "<exePath>" service run
+        // Exact expected format: "<exePath>" service run --background
         var value = RunKeyCommand.BuildRunKeyValue(@"C:\korat\korat.exe");
-        Assert.Equal(@"""C:\korat\korat.exe"" service run", value);
+        Assert.Equal(@"""C:\korat\korat.exe"" service run --background", value);
     }
 
     [Fact]
     public void RunKeyCommand_BuildRunKeyValue_full_format_with_spaces_in_path()
     {
         var value = RunKeyCommand.BuildRunKeyValue(@"C:\Program Files\korat\korat.exe");
-        Assert.Equal(@"""C:\Program Files\korat\korat.exe"" service run", value);
+        Assert.Equal(@"""C:\Program Files\korat\korat.exe"" service run --background", value);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -193,14 +120,12 @@ public class ScheduledTaskControllerTests
 
     // ─────────────────────────────────────────────────────────────────────────
     // Windows-runtime-only: registry read/write round-trip
-    // Skipped on non-Windows CI (macOS/Linux).
     // ─────────────────────────────────────────────────────────────────────────
 
-    [Fact]
+    [SkippableFact]
     public void ReadRunKeyValue_returns_null_when_not_installed()
     {
-        if (!OperatingSystem.IsWindows())
-            return; // Skip on non-Windows CI.
+        Skip.IfNot(OperatingSystem.IsWindows(), "reads the Windows registry");
 
         // After a fresh install on a test machine the key should either not exist
         // or contain an unrelated value. We just verify the API does not throw.

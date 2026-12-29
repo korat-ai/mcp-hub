@@ -109,7 +109,7 @@ internal sealed class SpaceWebEntry
         // same scoped SpaceSlugService/ICliTokenService per-request lifetime.
         builder.Services.AddScoped<SpaceMcpDispatcher>();
         // The pre-registered MCP OAuth client config. Same plain-singleton binding style as above.
-        builder.Services.AddSingleton(client ?? ClientOptions(builder));
+        builder.Services.AddSingleton<SpaceMcpOAuthOptions>(client ?? ClientOptions(builder));
 
         // The limiter needs the trusted proxy decision and DCR bounds at registration
         // time. As in Program, later changes do not affect these startup limits.

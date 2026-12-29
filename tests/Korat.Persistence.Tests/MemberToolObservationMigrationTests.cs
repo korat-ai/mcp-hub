@@ -47,7 +47,8 @@ public sealed partial class MemberActivationStorageTests
                 stream, new MemberToolStreamGap { SessionId = sessionId, StreamId = Guid.Empty },
                 new MemberToolStreamGap { SessionId = sessionId, StreamId = stream.StreamId });
             await db.SaveChangesAsync();
-            Assert.Empty(await db.Sessions.ToListAsync());
+            // Query row existence without selecting columns added after this migration.
+            Assert.False(await db.Sessions.AnyAsync());
             Assert.Equal(observation.SnapshotId, await db.Set<MemberToolObservation>()
                 .AsNoTracking().Select(x => x.SnapshotId).SingleAsync());
             Assert.Equal(observation.Revision, await db.Set<MemberToolReadHead>()

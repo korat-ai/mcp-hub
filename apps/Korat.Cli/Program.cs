@@ -1,7 +1,18 @@
 using System.CommandLine;
+using System.CommandLine.Builder;
+using System.CommandLine.Parsing;
 using Korat.Cli.Commands;
+using Korat.Cli.Service;
 using Korat.Cli.Telemetry;
+using Korat.Cli.Util;
 using Sentry;
+
+// Before anything is written, and at once: an earlier Windows shows the window of the service until then.
+if (OperatingSystem.IsWindows())
+{
+    if (string.Join(' ', args) == SchTasksCommand.RunInBackground) ServiceLog.ReplaceConsole();
+    else ConsoleWindow.OpenAsUsual();
+}
 
 // ---------------------------------------------------------------------------
 // Initialize optional error telemetry before command dispatch.
@@ -11,12 +22,12 @@ using Sentry;
 //   or baked at publish time (-p:KoratSentryDsn=... in release.yml).
 // ---------------------------------------------------------------------------
 
-// Try to load the anonymous NodeId for non-PII Sentry tagging.
+// Try to load the anonymous NodeId for non-PII Sentry tagging. Read-only: this runs before
+// EVERY command, `--version` and `--help` included, so it must not create or touch config.json.
 string? nodeId = null;
 try
 {
-    var identity = new LocalIdentityStore().LoadOrCreate();
-    nodeId = identity.NodeId;
+    nodeId = new LocalIdentityStore().LoadAuthoritative().NodeId;
 }
 catch { /* best-effort; do not block startup */ }
 
@@ -51,7 +62,7 @@ root.SetHandler(() =>
     Console.WriteLine("  Space       Your isolated tenant. Relay access never crosses Space boundaries.");
     Console.WriteLine("  Runtime     A live Korat transport endpoint; a publisher runtime is usually a device.");
     Console.WriteLine("  MCP server  A local or HTTP MCP endpoint published into the Space.");
-    Console.WriteLine("  Consumer    A stable MCP client identity created by `korat connect --agent`.");
+    Console.WriteLine("  Consumer    An MCP app with its own sign-in, for example one set up by `korat connect`.");
     Console.WriteLine("  Permission  Owner approval for one Consumer to use one MCP server.");
     Console.WriteLine("  Session          One active or historical relay connection.");
     Console.WriteLine();
@@ -63,8 +74,8 @@ root.SetHandler(() =>
     Console.WriteLine("     or: korat up             Run it in the foreground for debugging");
     Console.WriteLine("  3. korat mcp add <name>     Register a local MCP server");
     Console.WriteLine("  4. korat mcp list --ids     Inspect real availability and stable server IDs");
-    Console.WriteLine("  5. korat connect <server> --agent my-client");
-    Console.WriteLine("                              Connect with a stable consumer identity");
+    Console.WriteLine("  5. korat connect <server> --agent <app> --setup");
+    Console.WriteLine("                              Let an app on another computer use it, end-to-end encrypted");
     Console.WriteLine();
 
     if (!authenticated)
@@ -79,7 +90,7 @@ root.SetHandler(() =>
 root.AddCommand(LoginCommand.Create());
 root.AddCommand(LogoutCommand.Create());
 root.AddCommand(UpCommand.Create());
-root.AddCommand(ConnectCommand.Create());
+root.AddCommand(Korat.Cli.Connector.ConnectorCommand.Create());
 
 var mcp = new Command("mcp", "Manage local MCP servers");
 mcp.AddCommand(McpAddCommand.Create());
@@ -111,10 +122,28 @@ root.AddCommand(runtime);
 // (they may carry secrets/paths).
 // ---------------------------------------------------------------------------
 
+// An unreadable config.json is the user's to repair, so report it as a plain message
+// instead of the default handler's stack trace.
+var parser = new CommandLineBuilder(root)
+    .UseDefaults()
+    .AddMiddleware(async (context, next) =>
+    {
+        try
+        {
+            await next(context);
+        }
+        catch (LocalConfigException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            context.ExitCode = 1;
+        }
+    })
+    .Build();
+
 int exitCode;
 try
 {
-    exitCode = await root.InvokeAsync(args);
+    exitCode = await parser.InvokeAsync(args);
 }
 catch (Exception ex)
 {
@@ -129,4 +158,6 @@ catch (Exception ex)
 // Flush before exit so events are not lost on a short-lived CLI run.
 await SentrySdk.FlushAsync(TimeSpan.FromSeconds(3));
 
-return exitCode;
+// Commands report failure through Environment.ExitCode, which the runtime ignores when the entry
+// point returns a value of its own.
+return exitCode != 0 ? exitCode : Environment.ExitCode;

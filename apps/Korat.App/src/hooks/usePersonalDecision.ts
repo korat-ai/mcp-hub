@@ -1,13 +1,13 @@
 import { QueryObserver, skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useApproveRequest } from './useApproveRequest';
+import { isDefinitionChanged, useApproveRequest } from './useApproveRequest';
 import { useDenyRequest } from './useDenyRequest';
 import { getIdValue } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
 import type { MeDto, SpaceDto } from '@/types/api';
 
 type Action = 'approve' | 'deny';
-type Decision = { action: Action; status: 'pending' | 'success' | 'error' };
-type Labels = { agentLabel: string; serverLabel: string };
+type Decision = { action: Action; status: 'pending' | 'success' | 'error'; error?: unknown };
+type Labels = { agentLabel: string; serverLabel: string; definitionDigest?: string };
 
 export function usePersonalDecision(accountId: string | undefined, spaceId: string | undefined, requestId: string) {
   const client = useQueryClient();
@@ -38,16 +38,24 @@ export function usePersonalDecision(accountId: string | undefined, spaceId: stri
     const release = new QueryObserver<Decision>(client, options).subscribe(() => {});
     const attempt = client.setQueryData<Decision>(key, { action, status: 'pending' });
     let status: Decision['status'];
+    let error: unknown;
     try {
       await (action === 'approve' ? approve : deny).mutateAsync({ requestId, ...labels });
       status = 'success';
-    } catch {
+    } catch (cause) {
       status = 'error';
+      if (action === 'approve' && isDefinitionChanged(cause)) error = cause;
     }
     // A completion after sign-out must not recreate a cleared entry.
-    client.setQueryData<Decision>(key, latest => latest === attempt ? { action, status } : undefined);
+    client.setQueryData<Decision>(key, latest => latest === attempt ? { action, status, error } : undefined);
     release();
   }
 
-  return { decide, decision, unavailable: !accountId || !spaceId };
+  function reset() {
+    if (isCurrent() && client.getQueryData<Decision>(key)?.status === 'error') {
+      void client.resetQueries({ queryKey: key, exact: true });
+    }
+  }
+
+  return { decide, decision, reset, unavailable: !accountId || !spaceId };
 }

@@ -23,6 +23,8 @@ public static class KoratError
         KoratErrorCode.DuplicateChannelBotId => "This channel bot is already bound to another channel.",
         KoratErrorCode.ChannelAlreadyVerified => "This channel is already verified.",
         KoratErrorCode.ServerNeedsReauth => "MCP server needs re-authorization.",
+        KoratErrorCode.DefinitionChanged => "The server definition changed since it was shown. Review it again before approving.",
+        KoratErrorCode.EncryptionRequired => "This MCP server accepts only end-to-end encrypted connections. Use `korat connect`.",
         _ => "An error occurred."
     };
 

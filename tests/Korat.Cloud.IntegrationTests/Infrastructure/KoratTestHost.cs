@@ -371,7 +371,6 @@ public sealed class KoratIntegrationFixture : IAsyncLifetime
 
         // Extract the cookie token value from the Set-Cookie header.
         // Format: "__Secure-korat_xsrf=<value>; path=/; samesite=strict; httponly"
-        // (CookieSecurePolicy is overridden to SameAsRequest in the test host.)
         string? cookieToken = null;
         foreach (var setCookie in ctx.Response.Headers.SetCookie)
         {
@@ -516,7 +515,8 @@ public sealed class KoratIntegrationFixture : IAsyncLifetime
                 services.AddSerializer(serializerBuilder =>
                     serializerBuilder.AddJsonSerializer(isSupported: type => type.Namespace?.StartsWith("Korat") == true));
                 services.AddDbContextFactory<KoratDbContext>(options =>
-                    options.UseInMemoryDatabase(KoratTestDatabase.Name, KoratTestDatabase.Root));
+                    options.UseInMemoryDatabase(KoratTestDatabase.Name, KoratTestDatabase.Root)
+                        .AddInterceptors(SaveFailureInjector.Instance));
                 services.AddSingleton<IMetadataRepository, EfMetadataRepository>();
                 // PR-2 Task 3: ThreadGrain needs IEnvelopeCrypto — the silo has its OWN DI
                 // container (separate from the web host's), so it needs its own KEK. See
@@ -576,6 +576,7 @@ public sealed class KoratIntegrationFixture : IAsyncLifetime
                 // resolve here regardless. NullAlertPushSender mirrors Program.cs's degrade-when-
                 // unconfigured fallback (no Korat:Apns/Korat:Fcm secrets in test config) — the
                 // notify itself is fire-and-forget best-effort either way.
+                services.AddSingleton<Korat.Cloud.Mcp.Space.ConnectedClientNames>();
                 services.AddSingleton<Korat.Cloud.Push.IAccessRequestGrainLocator, Korat.Cloud.Push.ClusterAccessRequestGrainLocator>();
                 services.AddSingleton<Korat.Cloud.Push.IAlertPushSender, Korat.Cloud.Push.NullAlertPushSender>();
                 services.Configure<Korat.Cloud.Push.AccessRequestNotifyOptions>(_ => { });
@@ -720,16 +721,6 @@ public sealed class KoratTestHost : WebApplicationFactory<Program>
             // calls to the Resend API.
             services.RemoveAll<IEmailChangeEmailSender>();
             services.AddSingleton<IEmailChangeEmailSender>(EmailChangeEmailSender);
-
-            // Antiforgery is configured with SecurePolicy=Always for production (HTTPS).
-            // The test HTTP client runs over plain HTTP, so antiforgery's SSL guard fires
-            // before the token check and throws InvalidOperationException instead of
-            // AntiforgeryValidationException. Override to SameAsRequest so the filter
-            // can reach the token-presence check and return 400 as expected.
-            services.PostConfigure<AntiforgeryOptions>(opts =>
-            {
-                opts.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
-            });
 
             // Fable plan-review, Blocker 1: same façade-host decorator as the silo's
             // SiloConfigurator.Configure above — the web host has no override for

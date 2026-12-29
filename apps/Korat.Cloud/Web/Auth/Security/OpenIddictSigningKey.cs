@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using Korat.Cloud.Security;
 using Microsoft.Extensions.Configuration;
 
 namespace Korat.Cloud.Web.Auth.Security;
@@ -19,20 +20,17 @@ public static class OpenIddictSigningKey
     /// <remarks>
     /// Precedence:
     /// <list type="number">
-    ///   <item><description>If <c>OpenIddict:SigningKeyPath</c> is set and the file exists, load from file.</description></item>
+    ///   <item><description>If <c>OpenIddict:SigningKeyPath</c> is set and the file exists, load from file. Throws when it cannot be read.</description></item>
     ///   <item><description>Else if <c>OpenIddict:SigningKeyBase64</c> is non-empty, decode and load from bytes.</description></item>
     ///   <item><description>Otherwise return <c>null</c> — callers should use ephemeral dev certs or throw.</description></item>
     /// </list>
     /// </remarks>
     public static X509Certificate2? Resolve(IConfiguration configuration)
     {
-        var keyPath = configuration["OpenIddict:SigningKeyPath"];
-        if (!string.IsNullOrEmpty(keyPath) && File.Exists(keyPath))
-        {
-            // LoadPkcs12FromFile reads both the certificate and its private key.
-            // LoadCertificateFromFile only loads the public cert (DER) — signing would fail.
-            return X509CertificateLoader.LoadPkcs12FromFile(keyPath, password: null);
-        }
+        // LoadPkcs12 reads both the certificate and its private key.
+        // LoadCertificate only loads the public cert (DER) — signing would fail.
+        if (ReadFile(configuration) is { } file)
+            return X509CertificateLoader.LoadPkcs12(file, password: null);
 
         var keyBase64 = configuration["OpenIddict:SigningKeyBase64"];
         if (!string.IsNullOrEmpty(keyBase64))
@@ -51,11 +49,14 @@ public static class OpenIddictSigningKey
     /// </summary>
     public static bool IsAvailable(IConfiguration configuration)
     {
-        var keyPath = configuration["OpenIddict:SigningKeyPath"];
-        if (!string.IsNullOrEmpty(keyPath) && File.Exists(keyPath))
+        if (ReadFile(configuration) is not null)
             return true;
 
         var keyBase64 = configuration["OpenIddict:SigningKeyBase64"];
         return !string.IsNullOrEmpty(keyBase64);
     }
+
+    /// <summary>A file that exists but cannot be read stops the start instead of counting as absent.</summary>
+    private static byte[]? ReadFile(IConfiguration configuration) =>
+        configuration["OpenIddict:SigningKeyPath"] is { Length: > 0 } path ? KeyFiles.Read(path) : null;
 }

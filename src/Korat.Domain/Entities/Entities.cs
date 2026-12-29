@@ -129,9 +129,20 @@ public sealed class McpServer
     public string? PreviousLaunchArguments { get; set; }
     /// <summary>Р27: when the definition last changed. Null = never changed since publication.</summary>
     public DateTimeOffset? DefinitionChangedAt { get; set; }
+    /// <summary>
+    /// The publisher runtime declared that it refuses every session for this server that is not
+    /// end-to-end encrypted. The runtime enforces it. Here it only decides where the server is offered.
+    /// </summary>
+    public bool EncryptedOnly { get; set; }
     public DateTimeOffset? LastSeenAt { get; set; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; set; }
+
+    /// <summary>
+    /// A copy to change and persist before it replaces the original, so a failed write never
+    /// leaves in-memory state that the database does not have.
+    /// </summary>
+    public McpServer Copy() => (McpServer)MemberwiseClone();
 }
 
 /// <summary>
@@ -181,6 +192,9 @@ public sealed class AccessRequest
     public DateTimeOffset RequestedAt { get; init; }
     public DateTimeOffset? ResolvedAt { get; set; }
     public UserId? ResolvedByUserId { get; set; }
+
+    /// <inheritdoc cref="McpServer.Copy"/>
+    public AccessRequest Copy() => (AccessRequest)MemberwiseClone();
 }
 
 /// <summary>Выданное разрешение: пара (агент, MCP-сервер) может открыть relay-сессию.</summary>
@@ -206,6 +220,9 @@ public sealed class Grant
     public DateTimeOffset ApprovedAt { get; init; }
     public DateTimeOffset? RevokedAt { get; set; }
     public UserId? RevokedByUserId { get; set; }
+
+    /// <inheritdoc cref="McpServer.Copy"/>
+    public Grant Copy() => (Grant)MemberwiseClone();
 }
 
 /// <summary>Операционная история relay-сессии. Содержимое MCP-пакетов не хранится — только метаданные.</summary>
@@ -227,6 +244,8 @@ public sealed class RelaySession
     public long BytesClientToServer { get; set; }
     public long BytesServerToClient { get; set; }
     public bool LargeTransferWarning { get; set; }
+    /// <summary>The publisher accepted end-to-end encryption for this session.</summary>
+    public bool Encrypted { get; set; }
 
     /// <summary>
     /// 022/Step-A: per-stream ConnectionId of the agent bridge that opened this session.

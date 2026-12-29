@@ -62,6 +62,20 @@ public class ResendEmailSenderTests
     }
 
     [Fact]
+    public async Task LocalSender_PrintsTheLink_ForThisMachineOnly()
+    {
+        var output = new StringWriter();
+        var sender = new LocalSignInLinkSender(output);
+        await sender.SendMagicLinkAsync(
+            "a@b.co", new Uri("http://localhost:5191/c?token=abc"), TimeSpan.FromMinutes(15), default);
+        Assert.Contains("http://localhost:5191/c?token=abc", output.ToString());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sender.SendMagicLinkAsync(
+            "a@b.co", new Uri("https://hub.example.test/c?token=def"), TimeSpan.FromMinutes(15), default));
+        Assert.DoesNotContain("def", output.ToString());
+    }
+
+    [Fact]
     public async Task SendMagicLinkAsync_PostsToResend_WithBearer_WhenConfigured()
     {
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));

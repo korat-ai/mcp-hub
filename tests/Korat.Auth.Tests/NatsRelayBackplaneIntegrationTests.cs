@@ -68,8 +68,8 @@ public class NatsRelayBackplaneIntegrationTests
             // Agent is connected to machine A; publisher to machine B.
             var publisherWriter = new RecordingWriter();
             var epochAgent = await tableA.RegisterStreamAsync(Agent, new RecordingWriter(), CancellationToken.None);
-            // RegisterStreamAsync awaits SubscribeCoreAsync, so B's subscription is established
-            // on the server before this returns — no pre-publish settle delay needed.
+            // RegisterStreamAsync returns once the server has confirmed B's subscription — no
+            // pre-publish settle delay needed.
             var epochPublisher = await tableB.RegisterStreamAsync(Publisher, publisherWriter, CancellationToken.None);
 
             var frame = new RelayFrame
@@ -92,6 +92,54 @@ public class NatsRelayBackplaneIntegrationTests
 
             await tableA.UnregisterStreamAsync(Agent, epochAgent);
             await tableB.UnregisterStreamAsync(Publisher, epochPublisher);
+        }
+        finally
+        {
+            if (nats is not null)
+                await nats.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A peer may publish the moment a registration returns. Nothing repeats a frame that reached
+    /// the broker before the subscription did.
+    /// </summary>
+    [SkippableFact]
+    public async Task FrameSentAsSoonAsRegistrationReturns_IsDelivered()
+    {
+        NatsContainer? nats = null;
+        try
+        {
+            try
+            {
+                nats = new NatsBuilder("nats:2.9").Build();
+                await nats.StartAsync();
+            }
+            catch (Exception ex)
+            {
+                throw new SkipException($"Docker/NATS container unavailable: {ex.GetType().Name}");
+            }
+
+            await using var connA = new NatsConnection(NatsUrl.ToOpts(nats.GetConnectionString(), "machine-a"));
+            await using var connB = new NatsConnection(NatsUrl.ToOpts(nats.GetConnectionString(), "machine-b"));
+            await connA.ConnectAsync();
+            await connB.ConnectAsync();
+            var publisherSide = new NatsRelayBackplane(connA, NullLogger<NatsRelayBackplane>.Instance);
+            var agentSide = new NatsRelayBackplane(connB, NullLogger<NatsRelayBackplane>.Instance);
+
+            const int registrations = 300;
+            var received = 0;
+            for (var i = 0; i < registrations; i++)
+            {
+                var connection = new ConnectionId($"conn-{i}");
+                await agentSide.SubscribeConnectionAsync(connection,
+                    (_, _) => { Interlocked.Increment(ref received); return Task.CompletedTask; }, CancellationToken.None);
+                Assert.True(await publisherSide.PublishToConnectionAsync(connection,
+                    new GatewayToNodeMessage { CloseSession = new CloseSession { SessionId = "s" } }, CancellationToken.None));
+            }
+
+            await WaitUntilAsync(() => Volatile.Read(ref received) == registrations, TimeSpan.FromSeconds(10));
+            Assert.Equal(registrations, received);
         }
         finally
         {

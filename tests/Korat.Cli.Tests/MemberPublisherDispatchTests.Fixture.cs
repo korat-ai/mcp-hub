@@ -20,6 +20,7 @@ public sealed partial class MemberPublisherDispatchTests
         private readonly CancellationTokenSource _disconnected = new();
         private readonly LocalIdentity _identity = new() { NodeId = NewId() };
         private int _checksSent;
+        private int _unconfirmedExits;
         private int _leaseChecksSent;
         private int _writeCount;
         private IReadOnlyList<LocalMcpServer> _locals;
@@ -44,13 +45,15 @@ public sealed partial class MemberPublisherDispatchTests
                     return process;
                 },
                 clock: Clock,
-                readServers: () => Locals);
+                readServers: () => Locals,
+                exitUnconfirmed: () => Interlocked.Increment(ref _unconfirmedExits));
         }
 
         public ConcurrentQueue<RecordingProcess> Processes { get; } = new();
         public ConcurrentQueue<MemberPublisherStopped> StopAttempts { get; } = new();
         public SessionBridge Bridge { get; }
         public ManualClock Clock { get; } = new(TestDeadline);
+        public int UnconfirmedExits => Volatile.Read(ref _unconfirmedExits);
         public int ChecksSent => Volatile.Read(ref _checksSent);
         public int LeaseChecksSent => Volatile.Read(ref _leaseChecksSent);
         public IOException? CheckFailure { get; set; }
@@ -188,8 +191,7 @@ public sealed partial class MemberPublisherDispatchTests
             return Task.CompletedTask;
         }
 
-        public Task SendE2eKeyAnswerAsync(string sessionId, uint version, string curve, byte[] pubKey, byte[] confirmTag,
-            CancellationToken cancellationToken = default) =>
+        public Task SendE2eKeyAnswerAsync(E2eKeyAnswer answer, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Unexpected key exchange in a synthetic stdio test.");
 
         public Task SendE2eFrameAsync(string sessionId, ReadOnlyMemory<byte> wirePayload, ulong sequenceNumber,

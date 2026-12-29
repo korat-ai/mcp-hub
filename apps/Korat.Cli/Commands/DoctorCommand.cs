@@ -127,6 +127,14 @@ public static class DoctorCommand
         if (creds is not null && identity is not null)
             RunEnvCoherenceCheck(creds, identity, checks);
 
+        // ── publisher-key ────────────────────────────────────────────────────
+        // Absent until this computer has published: nothing to report then.
+        var (publisherKey, publisherKeyError) = StatusCommand.PublisherKey();
+        if (publisherKeyError is not null)
+            checks.Add(new DoctorCheck("publisher-key", "fail", publisherKeyError, null));
+        else if (publisherKey is not null)
+            checks.Add(new DoctorCheck("publisher-key", "ok", publisherKey, null));
+
         // ── service ──────────────────────────────────────────────────────────
         await RunServiceCheckAsync(checks, ct);
 
@@ -212,7 +220,8 @@ public static class DoctorCommand
         var renewal = string.IsNullOrWhiteSpace(creds.RefreshToken)
             ? ", no automatic renewal"
             : ", renews automatically";
-        var issuer = string.IsNullOrWhiteSpace(creds.Issuer) ? string.Empty : $", issued by {creds.Issuer}";
+        var issuer = HubSignIn.Issued(creds) ? ", issued by the hub"
+            : string.IsNullOrWhiteSpace(creds.Issuer) ? string.Empty : $", issued by {creds.Issuer}";
         checks.Add(new DoctorCheck("credentials", "ok",
             $"valid — scope={creds.Scope}, expires {creds.ExpiresAt:yyyy-MM-dd HH:mm} UTC{renewal}{issuer}",
             null));
@@ -236,7 +245,7 @@ public static class DoctorCommand
         {
             checks.Add(new DoctorCheck("env-coherence", "fail",
                 $"could not read local runtime config: {ex.Message}",
-                "run `korat login` to recreate it"));
+                "repair config.json, or move it aside and run `korat login`"));
             return null;
         }
     }

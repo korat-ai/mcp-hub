@@ -224,6 +224,7 @@ public sealed partial class MemberPublisherDispatchTests
 
             await AssertSanitizedShutdownErrorAsync(fixture.Bridge.ShutdownAllAsync());
             await AssertSanitizedShutdownErrorAsync(fixture.Bridge.DisposeAsync().AsTask());
+            Assert.Equal(1, fixture.UnconfirmedExits);
             fixture.AssertEffects(launches: 3, writes: lateLaunch ? 2 : 3);
             Assert.All(fixture.Processes, process =>
             {

@@ -210,6 +210,7 @@ async function checkVersionDialog(page, field, requests, locale) {
   assert.ok(!requests.includes('/api/version'), 'An unopened dialog needs no server metadata');
   await field.fill('Guía Delta');
   const trigger = page.locator('.takt-header-version button');
+  const triggerNode = await trigger.elementHandle();
   await trigger.press('Enter');
   const dialog = page.getByRole('dialog');
   await dialog.getByText('test-node', { exact: true }).waitFor({ state: 'visible' });
@@ -239,7 +240,9 @@ async function checkVersionDialog(page, field, requests, locale) {
   }), 'Close stays in view at the end of the details');
   await close.press('Escape');
   await dialog.waitFor({ state: 'detached' });
-  assert.ok(await trigger.evaluate(node => document.activeElement === node));
+  // Radix restores focus asynchronously after the focus scope unmounts.
+  await page.waitForFunction(node => document.activeElement === node, triggerNode, { timeout: 6000 });
+  await triggerNode.dispose();
   assert.equal(await field.inputValue(), 'Guía Delta');
 }
 
@@ -595,6 +598,11 @@ async function exerciseOwnerRevocation(browser, locale, width) {
     await activate(page, selected.locator('summary'), mobile);
     await activate(page, revoke(selected), mobile);
     const dialog = page.getByRole('dialog');
+    // The dialog is already mounted at opacity zero on the first frame, even with
+    // reduced motion. Measure the text after its entrance animation finishes.
+    await dialog.evaluate(async element => {
+      await Promise.all(element.getAnimations().map(animation => animation.finished));
+    });
     await checkRequestFacts(page, dialog, original, locale, labels, 'Owner revocation');
     for (const text of [original.employeeId, 'offline_access']) assert.ok(await dialog.getByText(text, { exact: true }).isVisible());
     assert.equal(await dialog.getByText(peer.employeeId, { exact: true }).count(), 0);

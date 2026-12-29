@@ -1,0 +1,12 @@
+[project]
+name = "korat-launcher-check"
+version = "1.0.0"
+description = "Answers every line with the arguments it was started with. For LauncherTests."
+requires-python = ">=3.12"
+
+[project.scripts]
+korat-launcher-check = "korat_launcher_check:main"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.15"]
+build-backend = "uv_build"

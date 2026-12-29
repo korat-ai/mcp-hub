@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, useRef } from 'react';
 import { useMessages, formatMessage } from '@/i18n';
 import { accessMessages } from '@/i18n/access';
 import { overviewMessages } from '@/i18n/overview';
@@ -8,9 +8,10 @@ import { Button } from '@/components/ui/button';
 import { relativeFromNow } from '@/lib/time';
 import { getIdValue } from '@/lib/api';
 import type { ServerAvailability } from '@/lib/presence';
-import type { AccessRequestSummaryDto } from '@/types/api';
+import type { AccessRequestSummaryDto, ServerDefinitionDto } from '@/types/api';
 import { EntityLink } from '@/components/domain/EntityLink';
 import { DefinitionChangeNotice } from '@/components/domain/DefinitionChangeNotice';
+import { ServerChangedNotice } from '@/components/domain/ServerChangedNotice';
 
 interface Props {
   request: AccessRequestSummaryDto;
@@ -29,21 +30,30 @@ interface Props {
   showClientId?: boolean;
   showServerId?: boolean;
   showRequestId?: boolean;
+  /** The server definition an approval applies to. */
+  definition?: ServerDefinitionDto | null;
+  /** Approving waits while the definition is unknown: still loading, or it could not be read. */
+  definitionState?: 'ready' | 'loading' | 'failed';
+  /** Set when the server changed after `definition` was shown; asks for the current version. */
+  onReview?: () => void;
 }
 
 export function AccessRequestCard({
   request, onApprove, onDeny, disabled, approvePending, denyPending, nowMs, focused = false,
   spaceName, serverAvailability, outcome, failure, showClientId, showServerId, showRequestId,
+  definition, definitionState = 'ready', onReview,
 }: Props) {
   const t = useMessages(accessMessages);
   const v = useMessages(overviewMessages);
   const identityDescription = useId();
   const requestDescription = useId();
+  const articleRef = useRef<HTMLElement>(null);
   const requestId = getIdValue(request.id);
   const agentId = getIdValue(request.consumerId);
   const serverId = getIdValue(request.mcpServerId);
   const anyPending = approvePending || denyPending;
-  const needsReview = request.hasDefinitionChange || Boolean(request.definitionChange);
+  const definitionChanged = request.hasDefinitionChange || Boolean(request.definitionChange);
+  const needsReview = definitionChanged || request.reapprovalReason != null;
   const agent = (
     <EntityLink name={request.consumerDisplayName} rawId={agentId}
       to="/grants" search={{ agent: agentId }} />
@@ -54,7 +64,12 @@ export function AccessRequestCard({
   );
 
   const clientIdentifier = showClientId && <small className="request-identity-id">{agentId}</small>;
-  const serverIdentifier = showServerId && <small className="request-identity-id">{serverId}</small>;
+  const serverIdentifier = (
+    <>
+      {showServerId && <small className="request-identity-id">{serverId}</small>}
+      {definition?.remoteUrl && <small className="request-identity-id request-server-url" dir="ltr">{definition.remoteUrl}</small>}
+    </>
+  );
   const describedBy = `${identityDescription} ${requestDescription}`;
 
   const warning = serverAvailability === 'NeedsReauth'
@@ -64,7 +79,7 @@ export function AccessRequestCard({
     : undefined;
 
   return (
-    <article className={focused ? 'request-decision request-decision-focus' : 'request-decision request-decision-row'}>
+    <article ref={articleRef} tabIndex={-1} className={focused ? 'request-decision request-decision-focus' : 'request-decision request-decision-row'}>
       <header className="request-decision-header">
         <span className={outcome === 'approved' ? 'request-status request-status-approved' : outcome === 'denied' ? 'request-status request-status-denied' : 'request-status'}>
           {outcome === 'approved' ? <Check aria-hidden="true" /> : outcome === 'denied' ? <X aria-hidden="true" /> : <Clock aria-hidden="true" />}
@@ -106,23 +121,34 @@ export function AccessRequestCard({
       </div>
       <p className="request-grant-scope">{v.grantScope}{' '}<Link to="/grants">{t.permissions}</Link>.</p>
 
+      {onReview && !outcome && (
+        <div className="mt-3.5">
+          <ServerChangedNotice onReview={() => {
+            onReview();
+            articleRef.current?.focus();
+          }} />
+        </div>
+      )}
       {!outcome && (needsReview ? (
         <div className="request-review">
           {request.definitionChange
             ? <DefinitionChangeNotice change={request.definitionChange} />
-            : <p className="text-sm font-semibold text-destructive">{t.changed}</p>}
+            : definitionChanged
+              ? <p className="text-sm font-semibold text-destructive">{t.changed}</p>
+              : <p className="text-sm font-semibold">{request.reapprovalReason === 'older_hub_approval' ? t.olderHubApproval : t.reapprovalRequired}</p>}
           <Button asChild className="request-action">
-            <Link to="/approve/$requestId" params={{ requestId }}>{t.compare}</Link>
+            <Link to="/approve/$requestId" params={{ requestId }}>{definitionChanged ? t.compare : t.reviewRequest}</Link>
           </Button>
         </div>
-      ) : (
+      ) : (<>
+        {definitionState === 'failed' && <p className="request-error" role="alert">{t.requestError}</p>}
         <div className="request-actions">
           <Button
             className="request-action"
             type="button"
             aria-label={v.approve}
             aria-describedby={describedBy}
-            disabled={disabled || anyPending}
+            disabled={disabled || anyPending || definitionState !== 'ready' || Boolean(onReview)}
             onClick={onApprove}
           >
             <Check aria-hidden="true" />
@@ -141,7 +167,7 @@ export function AccessRequestCard({
             {denyPending ? v.denying : t.deny}
           </Button>
         </div>
-      ))}
+      </>))}
       {failure && !outcome && (
         <p className="request-error" role="alert">{failure === 'approve' ? t.approvalFailed : t.denyFailed}</p>
       )}

@@ -69,15 +69,42 @@ public sealed class McpOAuthDiscoveryService(IOutboundHttpClientFactory httpClie
             throw new McpOAuthDiscoveryException("Protected resource metadata lists no authorization servers.");
         var issuerCandidate = RequireString(authServers[0], "Protected resource metadata's authorization_servers[0] is not a string.");
 
-        var asMetadataUrl = issuerCandidate.TrimEnd('/') + "/.well-known/oauth-authorization-server";
-        var asMetadata = await FetchJsonAsync(asMetadataUrl, ct);
+        var asMetadata = await FetchAuthorizationServerMetadataAsync(issuerCandidate, ct);
 
         var issuer = RequireString(asMetadata["issuer"], "Authorization server metadata is missing issuer.");
+        // RFC 8414 §3.3: the document must name the issuer it was fetched for. Otherwise a hostile
+        // MCP server could present an honest provider's issuer and authorization endpoint next to
+        // its own token endpoint, and receive the owner's code together with the PKCE verifier.
+        if (!CanonicalUrlEquals(issuer, issuerCandidate))
+            throw new McpOAuthDiscoveryException("Authorization server metadata names a different issuer.");
         var authorizationEndpoint = RequireString(asMetadata["authorization_endpoint"], "Authorization server metadata is missing authorization_endpoint.");
         var tokenEndpoint = RequireString(asMetadata["token_endpoint"], "Authorization server metadata is missing token_endpoint.");
         var registrationEndpoint = OptionalString(asMetadata["registration_endpoint"]);
 
         return new McpOAuthServerMetadata(issuer, authorizationEndpoint, tokenEndpoint, registrationEndpoint);
+    }
+
+    /// <summary>
+    /// RFC 8414 §3.1 puts the well-known part between the host and the issuer's path
+    /// (<c>https://host/.well-known/oauth-authorization-server/tenant</c>). Some providers serve it
+    /// after the path instead, so that address is tried second.
+    /// </summary>
+    private async Task<JsonNode> FetchAuthorizationServerMetadataAsync(string issuer, CancellationToken ct)
+    {
+        const string wellKnown = "/.well-known/oauth-authorization-server";
+        var appended = issuer.TrimEnd('/') + wellKnown;
+        if (!Uri.TryCreate(issuer, UriKind.Absolute, out var uri) || uri.AbsolutePath.Trim('/').Length == 0)
+            return await FetchJsonAsync(appended, ct);
+
+        try
+        {
+            return await FetchJsonAsync(
+                uri.GetLeftPart(UriPartial.Authority) + wellKnown + uri.AbsolutePath.TrimEnd('/'), ct);
+        }
+        catch (McpOAuthDiscoveryException)
+        {
+            return await FetchJsonAsync(appended, ct);
+        }
     }
 
     /// <summary>

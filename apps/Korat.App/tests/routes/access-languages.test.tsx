@@ -67,7 +67,10 @@ describe('access administration across languages', () => {
     expect(writes).toEqual([]);
     expect(paused).toBe(false);
     expect(attempt.state.status).toBe('error');
-    await user.click(await screen.findByRole('button', { name: 'Permitir acceso' }));
+    // The accessible name stays the same while the previous decision settles.
+    const retry = await screen.findByRole('button', { name: 'Permitir acceso' });
+    await waitFor(() => expect(retry).toBeEnabled());
+    await user.click(retry);
     await waitFor(() => expect(writes).toEqual(['/api/access-requests/via-phone/approve']));
   });
 
@@ -121,6 +124,7 @@ describe('access administration across languages', () => {
     expect(within(current).getByText('Аргументы')).toBeVisible();
     expect(within(current).getByText('informe-{id}')).toBeVisible();
     const allow = screen.getByRole('button', { name: 'Разрешить доступ' });
+    await waitFor(() => expect(allow).toBeEnabled());
     expect(current.compareDocumentPosition(allow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(writes).toEqual([]);
     await user.click(allow);

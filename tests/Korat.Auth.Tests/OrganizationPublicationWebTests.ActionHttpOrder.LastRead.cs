@@ -81,6 +81,43 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     [Theory]
+    [InlineData(false, "binding")]
+    [InlineData(true, "binding")]
+    [InlineData(false, "admission")]
+    [InlineData(true, "admission")]
+    public Task RegisteredActionHttpStopsBeforeSendingTheAnswer(bool telemetry, string stage) =>
+        WithActionHttpEntryAsync(telemetry, async entry =>
+        {
+            Task Stop()
+            {
+                entry.Reader.Lifetime.StopApplication();
+                return Task.CompletedTask;
+            }
+            if (stage == "binding") entry.BeforeBinding = Stop;
+            else entry.AfterWorker = Stop;
+
+            Assert.Equal((503, 0, 0), (await entry.SendAsync()).Summary);
+            Assert.True(entry.Reader.Lifetime.ApplicationStopping.IsCancellationRequested);
+            Assert.Empty(entry.Output.Offered);
+            Assert.Empty(entry.Output.Returned);
+            if (stage == "binding")
+            {
+                Assert.Empty(entry.Dispatches);
+                entry.Queue.AssertReceived(entry.Source);
+                Assert.Empty(entry.Queue.OfferedReplies);
+                Assert.Single(await entry.WritesAsync()); // initialization only
+                return;
+            }
+
+            var result = await AssertOneActionSourceAsync(entry);
+            var output = Assert.IsType<MemberActionOutput>(await ReadHttpOutputAsync(entry, result));
+            Assert.Equal("skipped", output.State);
+            Assert.Null(output.InvokedAt);
+            Assert.Equal(output.ReservationId, Assert.Single(await entry.WritesAsync(),
+                w => w.ConfirmedAt is null).AttemptId);
+        });
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public Task RegisteredActionHttpWithholdsAfterInvalidationDuringFinalBinding(bool telemetry) =>

@@ -129,7 +129,7 @@
 }
 
 .takt-nav-link svg { flex: none; }
-.takt-nav-link > span { min-width: 0; }
+.takt-nav-link > span { min-width: 0; overflow-wrap: anywhere; }
 .takt-nav-count {
   display: inline-flex;
   align-items: center;

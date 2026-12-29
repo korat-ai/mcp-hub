@@ -15,14 +15,14 @@ import type { CreateHttpMcpServerRequest } from '@/types/mcpServers';
  * plaintext secret for the duration the mutation object is retained; do not let it linger in
  * the MutationCache after every observer has unmounted.
  */
-export function useCreateHttpMcpServer() {
+export function useCreateHttpMcpServer(isCurrent?: () => boolean) {
   const qc = useQueryClient();
   return useMutation({
     ...immediateWrite,
     mutationFn: (body: CreateHttpMcpServerRequest) => api.mcpServers.create(body),
     onSuccess: (_created, body) => {
       qc.invalidateQueries({ queryKey: queryKeys.space.all });
-      toastReceipt('good', serversMessages[getLocale()].created, body.displayName);
+      if (!isCurrent || isCurrent()) toastReceipt('good', serversMessages[getLocale()].created, body.displayName);
     },
     // Mirrors useCreateInferencePoint.ts's B3 rationale: create failures are surfaced INLINE by
     // the form; this empty handler suppresses the global mutations.onError toast so a failure

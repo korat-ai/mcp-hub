@@ -287,8 +287,11 @@ public sealed partial class OrganizationPublicationWebTests
             Task Import(long revision, bool present) => directory.ApplyAsync(Guid.NewGuid(),
                 new ReconcileDirectory(source, revision, clock.Now, [], [],
                     [new(source, revision, 1, 1, present ? [reviewer, employee] : [reviewer])]));
+            var deadline = clock.Now + DirectoryFixtureLifetime;
+            clock.Now = deadline.AddSeconds(-1);
             Assert.NotNull(await ReadDirectoryBindingAsync(second, activation, r));
-            clock.Now += TimeSpan.FromSeconds(6);
+            clock.Now = deadline.AddSeconds(1);
+            Assert.True(clock.Now < r.ExpiresAt && clock.Now < member.ProofExpiresAt);
             Assert.Null(await ReadDirectoryBindingAsync(second, activation, r));
             await Import(2, true);
             Assert.NotNull(await ReadDirectoryBindingAsync(second, activation, r));

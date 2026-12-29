@@ -23,7 +23,36 @@ public enum BearerOutcome
 /// <summary>
 /// Result of <see cref="GrpcAuthHelper.TryResolveBearerAsync"/>.
 /// </summary>
-public readonly record struct GrpcBearerResult(BearerOutcome Outcome, Guid? UserId);
+public readonly record struct GrpcBearerResult(BearerOutcome Outcome, Guid? UserId)
+{
+    /// <summary>The CLI token that was presented, or null when the credential is not a CLI token.</summary>
+    public string? CliToken { get; init; }
+
+    /// <summary>The subject of the sign-in provider's token, or null for a CLI token.</summary>
+    public string? SsoSubject { get; init; }
+
+    /// <summary>When the sign-in provider's token stops being accepted, or null for other credentials.</summary>
+    public DateTimeOffset? SsoAcceptedUntil { get; init; }
+
+    /// <summary>The app that signed in with its own OAuth token, or null for a person's token.</summary>
+    public AppStream? App { get; init; }
+}
+
+/// <summary>Outcome of <see cref="GrpcAuthHelper.RenewAsync"/>.</summary>
+public enum RenewalOutcome
+{
+    /// <summary>A new token of the person who opened the stream.</summary>
+    Accepted,
+
+    /// <summary>The token is not valid, or cannot be verified right now. The stream stays as it was.</summary>
+    NotVerified,
+
+    /// <summary>
+    /// The token is valid, but not for the active account that opened the stream: somebody else signed
+    /// in, or the account was suspended. The stream must end.
+    /// </summary>
+    Refused,
+}
 
 /// <summary>
 /// Pure helper for resolving call-level authentication from gRPC call metadata.
@@ -57,7 +86,8 @@ public static class GrpcAuthHelper
         ISsoTokenValidator ssoTokens,
         ISsoIdentityResolver ssoIdentities,
         CancellationToken ct,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        AppStreamSignIn? apps = null)
     {
         // gRPC metadata keys are case-insensitive; Grpc.Core normalises to lower-case.
         var entry = metadata.FirstOrDefault(
@@ -78,7 +108,9 @@ public static class GrpcAuthHelper
         // scope-less ValidateAsync) so the token's scope can be checked here, at node Hello.
         var validated = await cliTokens.ValidateWithScopeAsync(token, ct);
         if (validated is null)
-            return await TryResolveSsoAsync(token, ssoTokens, ssoIdentities, logger, ct);
+            return apps is not null && await apps.SignInAsync(token, ct) is { } app
+                ? new GrpcBearerResult(BearerOutcome.Valid, app.Owner.Value) { App = app }
+                : await TryResolveSsoAsync(token, ssoTokens, ssoIdentities, logger, ct);
 
         // N-f (adversarial review, second pass): ALLOWLIST, not a denylist. Before this, only the
         // "space-mcp:*" prefix was rejected — so ANY OTHER scope, including one that doesn't
@@ -90,9 +122,54 @@ public static class GrpcAuthHelper
         // anything else — the SAME path as an invalid/expired/revoked token — never falling
         // through to the legacy owner-token path.
         if (validated.Value.Scope is "full" or "bridge-only")
-            return new GrpcBearerResult(BearerOutcome.Valid, validated.Value.UserId);
+            return new GrpcBearerResult(BearerOutcome.Valid, validated.Value.UserId) { CliToken = token };
 
         return new GrpcBearerResult(BearerOutcome.Invalid, null);
+    }
+
+    /// <summary>
+    /// Whether a credential that opened a stream may still keep it open: the CLI token is neither
+    /// revoked nor expired, the owner still lets the app in, or the sign-in provider's subject still
+    /// belongs to an active account.
+    /// The expiry of a sign-in provider token is not checked here. It moves with every
+    /// <see cref="RenewAsync"/>, and the stream itself keeps the time.
+    /// </summary>
+    public static async Task<bool> IsStillValidAsync(
+        GrpcBearerResult credential,
+        ICliTokenService cliTokens,
+        ISsoIdentityResolver ssoIdentities,
+        CancellationToken ct,
+        AppStreamSignIn? apps = null)
+    {
+        if (credential.App is { } app)
+            return apps is not null && await apps.IsStillValidAsync(app, ct);
+        if (credential.CliToken is { } token)
+            return await cliTokens.ValidateWithScopeAsync(token, ct) is { } valid
+                && valid.UserId == credential.UserId;
+        return credential.SsoSubject is { } subject
+            && (await ssoIdentities.FindAsync(subject, ct))?.Value == credential.UserId;
+    }
+
+    /// <summary>
+    /// Checks a new token of the sign-in provider for a stream that is already open. The rules for the
+    /// token are those of a new connection. A stream opened with a CLI token or by an app has nothing
+    /// to renew.
+    /// </summary>
+    /// <returns>The outcome, and for an accepted token until when it counts.</returns>
+    public static async Task<(RenewalOutcome Outcome, DateTimeOffset AcceptedUntil)> RenewAsync(
+        GrpcBearerResult credential,
+        string token,
+        ISsoTokenValidator ssoTokens,
+        ISsoIdentityResolver ssoIdentities,
+        CancellationToken ct)
+    {
+        if (credential.SsoSubject is not { } subject ||
+            await ssoTokens.ValidateAsync(token, ct) is not { } renewed)
+            return (RenewalOutcome.NotVerified, default);
+        return renewed.Subject == subject
+            && (await ssoIdentities.FindAsync(subject, ct))?.Value == credential.UserId
+            ? (RenewalOutcome.Accepted, renewed.AcceptedUntil)
+            : (RenewalOutcome.Refused, default);
     }
 
     /// <summary>
@@ -119,7 +196,11 @@ public static class GrpcAuthHelper
         if (principal is null) return new GrpcBearerResult(BearerOutcome.Invalid, null);
 
         var userId = await ssoIdentities.FindAsync(principal.Subject, ct);
-        if (userId is not null) return new GrpcBearerResult(BearerOutcome.Valid, userId.Value.Value);
+        if (userId is not null)
+            return new GrpcBearerResult(BearerOutcome.Valid, userId.Value.Value)
+            {
+                SsoSubject = principal.Subject, SsoAcceptedUntil = principal.AcceptedUntil,
+            };
 
         // Said out loud on purpose. This path fails closed, so an unlinked subject looks
         // exactly like a bad token from the outside — and the fix is entirely different:
