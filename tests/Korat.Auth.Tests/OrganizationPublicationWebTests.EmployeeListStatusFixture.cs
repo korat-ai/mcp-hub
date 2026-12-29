@@ -24,7 +24,8 @@ public sealed partial class OrganizationPublicationWebTests
         ConsentLog? log = null, bool secondGrant = false, int? reviewSeconds = null, int? ownerReviewSeconds = null,
         TimeSpan captureGap = default, bool maintenance = false, bool budget = false,
         Func<KoratDbContext, MemberToolObserver, MemberToolScope, Guid, Task>? beforeFirst = null,
-        bool capacity = false, IInterceptor? writerInterceptor = null, bool restrictedEnrollment = false)
+        bool capacity = false, IInterceptor? writerInterceptor = null, bool restrictedEnrollment = false,
+        bool startAtCompletion = false)
     {
         Guid? readerOrganization = null;
         return WithRegisteredDeploymentAsync(async (start, clock) =>
@@ -102,7 +103,7 @@ public sealed partial class OrganizationPublicationWebTests
             if (capacity) Assert.Equal(0, await ActiveEmployeeObservationsAsync(db, authorizedOrganization));
             var row = await db.Set<MemberToolObservation>().AsNoTracking().SingleAsync();
             var completed = Assert.IsType<DateTimeOffset>(row.LastCompletedAt);
-            clock.Now = completed.AddSeconds(1);
+            clock.Now = startAtCompletion ? completed : completed.AddSeconds(1);
             var reads = observe(current);
             var key = reads.Key;
             readerOrganization = row.OrganizationId;
