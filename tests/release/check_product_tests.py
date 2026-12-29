@@ -732,6 +732,7 @@ PRODUCT_CASES = {
         "MemberActionStartUpgradeAndEmptyRollbackPreserveExistingApprovals",
         "MemberActionStartRequiresOriginalExecutionAndSingleUseReservation",
         "MemberActionCapacitySeedsRetainedStartsAndPreservesPriorGrant",
+        "MemberActionCapacityKeepsAnotherOrganizationMovingUnderRepeatedContention",
         "MemberActionCapacityKeepsPriorRepliesAndRejectsUnsafeRollback",
         "MemberActionCapacityIncludesWritersAroundUpgradeAndRejectsStaleSnapshots",
         *((method, f"commit: {commit}") for method in (
