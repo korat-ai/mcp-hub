@@ -100,7 +100,7 @@ public sealed class UpdateTests : IAsyncLifetime
 
         var update = await release.UpdateAsync(way);
 
-        Assert.True(update.ExitCode != 0, update.ToString());
+        Assert.True(HasFailed(update, way), update.ToString());
         Assert.Matches(problem switch
         {
             "another checksum" => "SHA-256 mismatch",
@@ -292,7 +292,7 @@ public sealed class UpdateTests : IAsyncLifetime
         using (new FileStream(_home.Program, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             var refused = await release.UpdateAsync(way);
-            Assert.True(refused.ExitCode != 0 && refused.Error.Contains("korat was not updated"), refused.ToString());
+            Assert.True(HasFailed(refused, way) && refused.Error.Contains("korat was not updated"), refused.ToString());
             await AssertVersionAsync(MadeUpRelease.OldVersion);
             Assert.DoesNotContain(Contents().Keys, IsNewProgram);
         }
@@ -303,6 +303,9 @@ public sealed class UpdateTests : IAsyncLifetime
         Assert.False(running.Process.HasExited);
         Assert.Single(Contents().Keys, IsOldProgram);
     }
+
+    /// <summary>An installer may also end with the code of a program that it has used.</summary>
+    private static bool HasFailed(KoratRun update, string way) => way == "korat upgrade" ? update.ExitCode == 1 : update.ExitCode != 0;
 
     /// <summary>In the console of another process.</summary>
     private static async Task<string> ChildAsync(params string[] arguments)
