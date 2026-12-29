@@ -724,7 +724,9 @@ flowchart TD
     B --> C["Parse Location header → latestVersion e.g. v0.1.2"]
     C --> D{"currentVersion == latestVersion?"}
     D -->|yes| E["print 'Already on latest'"]
-    D -->|no| F["print upgrade notice"]
+    D -->|no| P{"a program of its own?"}
+    P -->|"no, .NET runs it"| DOTNET["exit 1"]
+    P -->|yes| F["print upgrade notice"]
     F --> G{"--yes?"}
     G -->|no| H["read the answer from the terminal → y/N"]
     H -->|cancelled| END
@@ -754,6 +756,7 @@ Key implementation details:
 - **macOS quarantine**: after extraction, `xattr -d com.apple.quarantine` removes the Gatekeeper quarantine attribute set by `curl`. Non-zero exit is silently ignored (attribute may not exist on a re-downloaded file).
 - **Confirmation**: without `--yes`, the CLI opens `/dev/tty` directly (not stdin) on macOS/Linux so the prompt works even when stdin is redirected. On Windows, `Console.ReadLine()` is used (interactive terminal); stdin-redirected invocations must pass `--yes`.
 - **Windows**: a program that runs can be neither overwritten nor removed there. `ProgramExchange` writes the new one beside it as `korat.exe.<id>.new`, gives the old one the second name `korat.exe.<id>.old`, and then moves the name `korat.exe` to the new one in a single step, as `install.ps1` does. If it is stopped before that step, `korat.exe` is still the old program. If Windows refuses a step, for example because a virus scanner holds the file, the old program stays and the exit code is 1. The `.old` file stays as long as a korat runs from it, at first the update itself. The next `korat upgrade` removes it, also when there is nothing newer, and so does the next installation.
+- **Started through .NET**: `dotnet Korat.Cli.dll upgrade` changes no files, because the program of the process is then the one of .NET (`ProgramFile.Own`). If there is something newer, it exits with 1 before it asks or downloads.
 - **Version normalization**: version comparison strips a leading `v` and build metadata after `+`. `v0.1.2+abc1234` compares equal to `v0.1.2+xyz9999`.
 
 `DetectPlatform()` returns one of `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, or `win-x64`, which Windows on ARM runs as well. Unsupported OSes cause `Environment.Exit(1)` with a descriptive message.

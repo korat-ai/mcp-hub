@@ -113,12 +113,21 @@ public static class UpgradeCommand
         // Normalise: strip build metadata for comparison, add "v" prefix if missing
         var currentVersion = CliVersion.Bare();
         var latestClean = latestVersion.TrimStart('v');
+        // Everything below that changes files uses this path.
+        var processPath = ProgramFile.Own(Environment.ProcessPath);
 
         if (currentVersion == latestClean)
         {
             Console.WriteLine($"Already on latest ({latestVersion})");
-            if (OperatingSystem.IsWindows() && Environment.ProcessPath is { } current) ProgramExchange.RemoveLeftovers(current);
+            if (OperatingSystem.IsWindows() && processPath is not null) ProgramExchange.RemoveLeftovers(processPath);
             return;
+        }
+
+        if (processPath is null)
+        {
+            Console.Error.WriteLine("korat does not run as a program of its own, for example because .NET has started it. Upgrade aborted.");
+            Environment.Exit(1);
+            return; // unreachable
         }
 
         // Step 3: print upgrade notice to stderr
@@ -207,16 +216,7 @@ public static class UpgradeCommand
             Environment.Exit(1);
         }
 
-        // Step 8: resolve the running executable and its install location.
-        // Environment.ProcessPath is the path of the current process on .NET 6+.
-        var processPath = Environment.ProcessPath;
-        // A program that was built and not released can run in the one of .NET, which is not ours to replace.
-        if (string.IsNullOrEmpty(processPath) || Path.GetFileNameWithoutExtension(processPath) == "dotnet")
-        {
-            Console.Error.WriteLine("Cannot determine the running executable path. Upgrade aborted.");
-            Environment.Exit(1);
-        }
-
+        // Step 8: replace the running executable.
         if (OperatingSystem.IsWindows())
         {
             if (!ReplaceOnWindows(processPath, assetBytes)) Environment.Exit(1);

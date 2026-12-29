@@ -102,7 +102,7 @@ internal sealed class ConnectorSetup(AppProfileStore profiles, AppSignIn signIn,
     private static string Settings(string server, string app)
     {
         // An app that was not started from a terminal rarely knows where korat is.
-        var program = Environment.ProcessPath is { } path && Path.GetFileNameWithoutExtension(path) != "dotnet" ? path : "korat";
+        var program = ProgramFile.Own(Environment.ProcessPath) ?? "korat";
         using var buffer = new MemoryStream();
         using (var json = new Utf8JsonWriter(buffer, new() { Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
         {

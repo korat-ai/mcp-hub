@@ -178,8 +178,10 @@ public sealed class UpdateTests : IAsyncLifetime
         // It was stopped before and after the replacement.
         Assert.Equal([$"korat {MadeUpRelease.OldVersion}", $"korat {MadeUpRelease.NewVersion}"], versions.Distinct());
 
+        // The next attempt updates, whatever the last stop has left.
+        await release.InstallOldAsync();
         var update = await release.UpdateAsync(way);
-        Assert.True(update.ExitCode == 0 || way == "korat upgrade", update.ToString());
+        Assert.True(update.ExitCode == 0 && release.Sent.Task.IsCompleted, update.ToString());
         await AssertVersionAsync(MadeUpRelease.NewVersion);
     }
 
@@ -302,6 +304,38 @@ public sealed class UpdateTests : IAsyncLifetime
         await AssertVersionAsync(MadeUpRelease.NewVersion);
         Assert.False(running.Process.HasExited);
         Assert.Single(Contents().Keys, IsOldProgram);
+    }
+
+    /// <summary>
+    /// When .NET runs korat from a .dll, the program of the process is the one of .NET, in the case that somebody
+    /// typed. Here korat itself has that name, so that no .NET of this computer is in danger.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("korat", MadeUpRelease.NewVersion)]
+    [InlineData("korat", MadeUpRelease.OldVersion)]
+    [InlineData("dotnet", MadeUpRelease.NewVersion)]
+    [InlineData("dotnet", MadeUpRelease.OldVersion)]
+    [InlineData("DotNet", MadeUpRelease.NewVersion)]
+    [InlineData("DotNet", MadeUpRelease.OldVersion)]
+    public async Task It_changes_nothing_that_belongs_to_NET(string name, string installed)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(_home.Directory, "my bin")).FullName;
+        _home.Program = Path.Combine(directory, name + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        await using var release = await MadeUpRelease.StartAsync(_home.Program, _home.Variables);
+        if (installed == MadeUpRelease.NewVersion) await release.InstallNewAsync();
+        string[] beside = [.. new[] { "old", "new" }.Select(kind => $"{_home.Program}.{Guid.NewGuid():N}.{kind}")];
+        foreach (var file in beside) await File.WriteAllTextAsync(file, "It looks like a file of an earlier update.");
+        var before = Contents();
+
+        var update = await release.UpdateAsync("korat upgrade");
+
+        var (isOwn, isLatest) = (name == "korat", installed == MadeUpRelease.NewVersion);
+        Assert.Equal(isOwn || isLatest ? 0 : 1, update.ExitCode);
+        Assert.Contains(isLatest ? "Already on latest" : isOwn ? "Upgraded to" : "Upgrade aborted", update.Output + update.Error);
+        Assert.Equal(isOwn && !isLatest, release.Sent.Task.IsCompleted);
+        if (!isOwn) Assert.Equal(before, Contents());
+        else if (OperatingSystem.IsWindows()) Assert.All(beside, file => Assert.False(File.Exists(file)));
+        await AssertVersionAsync(isOwn ? MadeUpRelease.NewVersion : installed);
     }
 
     /// <summary>An installer may also end with the code of a program that it has used.</summary>

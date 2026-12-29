@@ -29,9 +29,6 @@ internal sealed class MadeUpRelease : IAsyncDisposable
     private const string Releases = "/korat-ai/homebrew-tap/releases";
     private const string Download = $"{Releases}/download/v{NewVersion}";
 
-    /// <summary>What an update says when the background service is installed, and it may not run.</summary>
-    public const string Hint = "The background service is installed. If it runs, it is still the version before. Start the new one with:";
-
     private static readonly string Script = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "install.ps1" : "install.sh");
     private static readonly string? Old = Environment.GetEnvironmentVariable("KORAT_TEST_OLD_PROGRAM");
     private static readonly string? New = Environment.GetEnvironmentVariable("KORAT_TEST_NEW_PROGRAM");
@@ -118,12 +115,23 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         return release;
     }
 
-    public async Task InstallOldAsync()
+    /// <summary>What an update says when the background service is installed, and it may not run.</summary>
+    public static void AssertNamesReinstallation(KoratRun update)
+    {
+        Assert.True(update.ExitCode == 0, update.ToString());
+        Assert.Contains("The background service is installed. If it runs, it is still the version before. Start the new one with:\n" +
+                        "  korat service reinstall   (ends the sessions that are open)\n", update.Output.ReplaceLineEndings("\n"));
+    }
+
+    public Task InstallOldAsync() => InstallAsync(Old!);
+    public Task InstallNewAsync() => InstallAsync(New!);
+
+    private async Task InstallAsync(string version)
     {
         for (var waited = Stopwatch.StartNew(); ; await Task.Delay(50))
             try
             {
-                File.Copy(Old!, _program, overwrite: true);
+                File.Copy(version, _program, overwrite: true);
                 return;
             }
             // Windows: the installer that was stopped had started korat, and that is just ending.

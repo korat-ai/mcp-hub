@@ -170,7 +170,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
         var update = await release.UpdateAsync(way);
 
-        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        MadeUpRelease.AssertNamesReinstallation(update);
         await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
         await _connection.SendFrameAsync("a", "practice", "after the update\n");
         await _connection.ReadUntilAsync("a", "heard after the update");
@@ -212,7 +212,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
         var update = await release.UpdateAsync("powershell.exe");
 
-        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        MadeUpRelease.AssertNamesReinstallation(update);
         Assert.Equal("after the update", (await AskAsync("after the update")).Received);
         Assert.All(processes, process => Assert.False(process.HasExited));
 
@@ -257,7 +257,7 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
         var update = await release.UpdateAsync(way);
 
-        Assert.True(update.ExitCode == 0 && update.Output.Contains(MadeUpRelease.Hint), update.ToString());
+        MadeUpRelease.AssertNamesReinstallation(update);
         Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
         Assert.Empty(await RuntimesAsync());
     }

@@ -9,9 +9,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 case "$(uname -s)/$(uname -m)" in
-  Linux/x86_64) platform=linux-x64 program=Korat.Cli steps=18 ;;
-  Linux/aarch64) platform=linux-arm64 program=Korat.Cli steps=18 ;;
-  MINGW64*/x86_64) platform=win-x64 program=Korat.Cli.exe steps=37 ;;
+  Linux/x86_64) platform=linux-x64 program=Korat.Cli steps=24 ;;
+  Linux/aarch64) platform=linux-arm64 program=Korat.Cli steps=24 ;;
+  MINGW64*/x86_64) platform=win-x64 program=Korat.Cli.exe steps=43 ;;
   *) echo "Not for this system." >&2; exit 2 ;;
 esac
 if [ "$platform" = win-x64 ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${1:-}" != --throw-away-machine ]; then
