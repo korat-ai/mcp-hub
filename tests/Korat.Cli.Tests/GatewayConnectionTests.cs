@@ -6,13 +6,13 @@ using Korat.Relay.V1;
 
 namespace Korat.Cli.Tests;
 
-/// <summary>The gateway stream against a real gRPC server on loopback.</summary>
+/// <summary>
+/// The gateway stream against a real gRPC server on loopback. A test shortens only the limit that it is
+/// about. On a busy machine the first call to a hub can take seconds, so another short limit would end
+/// the connection first, for a different reason.
+/// </summary>
 public sealed class GatewayConnectionTests
 {
-    private static readonly GatewayTimeouts Quick = new(
-        Hello: TimeSpan.FromSeconds(1), Heartbeat: TimeSpan.FromSeconds(1),
-        PingDelay: TimeSpan.FromSeconds(1), PingTimeout: TimeSpan.FromSeconds(1));
-
     [Theory]
     [InlineData(5 * 1024 * 1024)]
     [InlineData(16 * 1024 * 1024)] // the largest payload the cloud relays
@@ -46,7 +46,7 @@ public sealed class GatewayConnectionTests
         await using var hub = await FakeHub.StartAsync();
         hub.Answer = message => message.PayloadCase == NodeToGatewayMessage.PayloadOneofCase.Heartbeat ? [] : null;
         await using var runtime = await NodeGatewayConnection.ConnectAsync(
-            hub.Identity(), "runtime", default, hub.Credentials(), timeouts: Quick);
+            hub.Identity(), "runtime", default, hub.Credentials(), timeouts: GatewayTimeouts.Default with { Heartbeat = TimeSpan.FromSeconds(1) });
 
         await Assert.ThrowsAsync<GatewayDisconnectedException>(
             () => runtime.SendHeartbeatAsync().WaitAsync(FakeHub.Deadline));
@@ -70,11 +70,18 @@ public sealed class GatewayConnectionTests
         await using var hub = await FakeHub.StartAsync();
         hub.Answer = message => message.PayloadCase == NodeToGatewayMessage.PayloadOneofCase.Hello ? [] : null;
 
-        var error = await Assert.ThrowsAsync<GatewayDisconnectedException>(() => NodeGatewayConnection.ConnectAsync(
-            hub.Identity(), "runtime", default, hub.Credentials(), timeouts: Quick).WaitAsync(FakeHub.Deadline));
+        var reached = hub.NextConnectionAsync();
+        do
+        {
+            var error = await Assert.ThrowsAsync<GatewayDisconnectedException>(() => NodeGatewayConnection.ConnectAsync(
+                hub.Identity(), "runtime", default, hub.Credentials(), timeouts: GatewayTimeouts.Default with { Hello = TimeSpan.FromSeconds(1) })
+                .WaitAsync(FakeHub.Deadline));
+            Assert.Contains(hub.GrpcUrl, error.Message);
+        }
+        // Without its hello at the hub, an attempt says nothing about the release of the stream.
+        while (!reached.IsCompleted);
 
-        Assert.Contains(hub.GrpcUrl, error.Message);
-        await (await hub.NextConnectionAsync()).Ended;
+        await (await reached).Ended;
     }
 
     [Fact]
@@ -99,7 +106,10 @@ public sealed class GatewayConnectionTests
         var identity = hub.Identity();
         identity.CloudGrpcUrl = $"http://127.0.0.1:{network.Port}";
         await using var runtime = await NodeGatewayConnection.ConnectAsync(
-            identity, "runtime", default, hub.Credentials(), timeouts: Quick with { Heartbeat = TimeSpan.FromHours(1) });
+            identity, "runtime", default, hub.Credentials(), timeouts: GatewayTimeouts.Default with
+            {
+                Heartbeat = TimeSpan.FromHours(1), PingDelay = TimeSpan.FromSeconds(1), PingTimeout = TimeSpan.FromSeconds(5),
+            });
         await runtime.SendHeartbeatAsync().WaitAsync(FakeHub.Deadline);
 
         // As after a laptop slept: both ends still hold an open socket, and nothing gets through.
