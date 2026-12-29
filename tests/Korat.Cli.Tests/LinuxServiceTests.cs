@@ -39,7 +39,7 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         await RunAsync("systemctl", "--user", "reset-failed", SystemdController.UnitName);
         File.Delete(SystemdController.UnitPath);
         await RunAsync("systemctl", "--user", "daemon-reload");
-        File.Delete(KoratConfigPaths.GetWritePath());
+        OwnFiles.Delete();
         await _hub.DisposeAsync();
     }
 
@@ -123,6 +123,67 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
     }
 
+    /// <summary>
+    /// The earlier version is an older commit. With <c>korat upgrade</c> it updates itself. The restart is the one
+    /// of everything that the user runs, as with the computer.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("install.sh")]
+    [InlineData("korat upgrade")]
+    public async Task From_an_earlier_version_it_goes_on_and_starts_again_as_the_current_one(string way)
+    {
+        SkipWithoutEarlierVersion();
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        await release.InstallEarlierAsync();
+        await AssertChangeAsync(release, way, MadeUpRelease.EarlierVersion, MadeUpRelease.NewVersion);
+    }
+
+    /// <summary>Both versions have the same unit, so that the service does not need its reinstallation here.</summary>
+    [SkippableFact]
+    public async Task Back_at_an_earlier_version_it_goes_on_and_starts_again_as_that_one()
+    {
+        SkipWithoutEarlierVersion();
+        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
+        await release.InstallNewAsync();
+        await AssertChangeAsync(release, "install.sh", MadeUpRelease.NewVersion, MadeUpRelease.EarlierVersion);
+    }
+
+    private async Task AssertChangeAsync(MadeUpRelease release, string way, string from, string to)
+    {
+        await WriteServerAsync("""echo "READY $$"; while read -r line; do echo "heard $line"; done""");
+        await OwnFiles.WriteAsync(_hub, (says, arguments) => KoratAsync(0, says, arguments), "practice-mcp");
+        await KoratAsync(0, "installed successfully", "service", "install");
+        var first = await ServeAsync();
+        await OwnFiles.AssertServesAsync(_connection, _hub, from);
+        var files = await OwnFiles.ReadAsync();
+
+        MadeUpRelease.AssertNamesReinstallation(await release.UpdateAsync(way, way == "korat upgrade" ? null : to));
+        await KoratAsync(0, $"korat {to}+", "version");
+        await _connection.SendFrameAsync("a", "practice", "after the update\n");
+        await _connection.ReadUntilAsync("a", "heard after the update");
+        var another = await StartServerAsync("b");
+        Assert.True(IsRunning(first.Server) && IsRunning(another));
+        Assert.Equal(first.Service, await MainProcessAsync());
+
+        var restart = await RunAsync("sh", "-c", NewSession!);
+        Assert.True(restart.ExitCode == 0, restart.ToString());
+        var second = await ServeAsync();
+        await AssertGoneAsync(first);
+        await OwnFiles.AssertServesAsync(_connection, _hub, to);
+
+        await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
+        var third = await ServeAsync();
+        await AssertGoneAsync(second);
+        await OwnFiles.AssertServesAsync(_connection, _hub, to);
+        Assert.Equal(files, await OwnFiles.ReadAsync());
+
+        await KoratAsync(0, "uninstalled", "service", "uninstall");
+        await AssertGoneAsync(third);
+        Assert.False(File.Exists(SystemdController.UnitPath));
+        Assert.Equal("not-found", (await RunAsync("systemctl", "--user", "is-enabled", SystemdController.UnitName)).Output.Trim());
+        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : False", "service", "status"));
+    }
+
     [SkippableTheory]
     [InlineData("reinstall")]
     [InlineData("uninstall")]
@@ -151,15 +212,23 @@ public sealed class LinuxServiceTests : IAsyncLifetime
     private static void SkipWithoutPracticeUser() =>
         Skip.If(Korat is null, "needs a user of its own, see tests/service/check_linux_service.sh");
 
-    /// <summary>The server lies in a directory with a space, late in <c>PATH</c>, where only its name leads to it.</summary>
+    private static void SkipWithoutEarlierVersion() =>
+        Skip.If(Korat is null || !MadeUpRelease.HasEarlier, "needs an earlier korat, see tests/service/check_linux_service.sh");
+
     private async Task SignInAsync(string script)
+    {
+        await WriteServerAsync(script);
+        await _hub.SignInAsync(Path.Combine(Home, ".korat"), new LocalIdentityStore(),
+            new LocalMcpServer { DisplayName = "practice", LaunchCommand = "practice-mcp" });
+    }
+
+    /// <summary>The server lies in a directory with a space, late in <c>PATH</c>, where only its name leads to it.</summary>
+    private static async Task WriteServerAsync(string script)
     {
         var tools = Directory.CreateDirectory(Path.Combine(Home, "my tools")).FullName;
         var server = Path.Combine(tools, "practice-mcp");
         await File.WriteAllTextAsync(server, $"#!/bin/sh\n{script}\n");
         File.SetUnixFileMode(server, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        await _hub.SignInAsync(Path.Combine(Home, ".korat"), new LocalIdentityStore(),
-            new LocalMcpServer { DisplayName = "practice", LaunchCommand = "practice-mcp" });
     }
 
     /// <summary>Waits until the service has connected, and starts its MCP server.</summary>
