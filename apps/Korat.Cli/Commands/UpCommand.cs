@@ -36,6 +36,26 @@ public static class UpCommand
         return command;
     }
 
+    /// <summary>
+    /// Both publish the servers of this computer, and the hub uses only the one that has connected last.
+    /// <see langword="null"/> without a running service, and also when the system does not tell in time.
+    /// </summary>
+    internal static async Task<string?> ServiceNoticeAsync(IServiceController? service, TimeSpan limit)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(limit);
+            if (service is null || !(await service.GetStatusAsync(timeout.Token).WaitAsync(limit)).IsRunning) return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        return "The korat service is running and publishes the MCP servers of this computer, too. While `korat up` runs, " +
+               "it serves them instead of the service. The service takes over again within a minute after `korat up` has ended. " +
+               "If you do not need the service, `korat service uninstall` removes it.";
+    }
+
     private static async Task RunAsync(string? displayName, string? serveName)
     {
         ProgramFile.LoadAll();
@@ -75,6 +95,8 @@ public static class UpCommand
 
         if (LoadPublisherKey("") is not { } publisherKey) return;
         using var publisherKeyLifetime = publisherKey;
+        if (await ServiceNoticeAsync(ServiceCommand.TryGetController(), TimeSpan.FromSeconds(5)) is { } notice)
+            Console.Error.WriteLine(notice);
 
         var nodeName = string.IsNullOrWhiteSpace(displayName) ? Environment.MachineName : displayName;
         using var cts = new CancellationTokenSource();
