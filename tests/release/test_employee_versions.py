@@ -32,10 +32,12 @@ class EmployeeVersionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 versions.verify_sources(workers.ROOT)
 
-    def drive(self, *, incomplete=None, missing=None, wrong_report=None, failed=None, wrong_role=None):
+    def drive(self, *, incomplete=None, missing=None, wrong_report=None, invalid_report=None, failed=None,
+              wrong_role=None, missing_receipt=None, wrong_receipt=None):
         current = "a" * 40
         methods = []
         pairs = []
+        targets = []
         builds = []
         output = io.StringIO()
 
@@ -68,25 +70,45 @@ class EmployeeVersionTests(unittest.TestCase):
             self.assertEqual(pair, pairs[-1])
             self.assertEqual(str(pair), env["KORAT_TEST_POSTGRES"])
             self.assertFalse(list(pair.iterdir()))
-            method = command[command.index("--filter") + 1].rsplit(".", 1)[1]
+            test_filter = command[command.index("--filter") + 1]
+            method = test_filter.rsplit(".", 1)[1]
+            self.assertEqual(test_filter, f"FullyQualifiedName={workers.PILOT_WEB_CLASS}.{method}")
             methods.append(method)
             target = Path(command[command.index("--results-directory") + 1])
+            targets.append(target)
+            self.assertEqual(target.name, method)
+            self.assertIn("trx;LogFileName=recovery.trx", command)
+            self.assertFalse(list(target.iterdir()))
             report = target / "recovery.trx"
             if method != missing:
-                report.write_text(trx("AnotherMethod" if method == wrong_report else method))
-            recovery_exit_fixture(pair)
-            writer, reader = {
-                "OlderStartNewerRecovery": (versions.PREVIOUS, current),
-                "NewerStartOlderRecovery": (current, versions.PREVIOUS),
-            }[method]
-            for role, revision in (("exit", writer), ("resume", reader)):
-                for case in ("pending", "skipped", "held-pending", "held-skipped"):
-                    receipt = pair / f"revision-recovery-{role}.{case}"
-                    receipt.write_text(revision)
-                    if wrong_role == (method, role, case):
-                        receipt.write_text(reader if role == "exit" else writer)
+                other = "NewerStartOlderRecovery" if method == "OlderStartNewerRecovery" else "OlderStartNewerRecovery"
+                report.write_text(trx(other if method == wrong_report else method,
+                                      outcome="NotExecuted" if method == invalid_report else "Passed"))
+            if method == "OlderAndNewerRecoveryWritesOverlap":
+                for receipt, value in {
+                    "revision-recovery-exit.pending": current,
+                    "revision-recovery-resume.pending": versions.PREVIOUS,
+                    "recovery-overlap.pending": "late-write-rejected",
+                }.items():
+                    (pair / receipt).write_text(value)
+            else:
+                recovery_exit_fixture(pair)
+                writer, reader = {
+                    "OlderStartNewerRecovery": (versions.PREVIOUS, current),
+                    "NewerStartOlderRecovery": (current, versions.PREVIOUS),
+                }[method]
+                for role, revision in (("exit", writer), ("resume", reader)):
+                    for case in ("pending", "skipped", "held-pending", "held-skipped"):
+                        receipt = pair / f"revision-recovery-{role}.{case}"
+                        receipt.write_text(revision)
+                        if wrong_role == (method, role, case):
+                            receipt.write_text(reader if role == "exit" else writer)
             if incomplete and incomplete[0] == method:
                 (pair / f"recovery-exit.{incomplete[1]}").unlink()
+            if missing_receipt and missing_receipt[0] == method:
+                (pair / missing_receipt[1]).unlink()
+            if wrong_receipt and wrong_receipt[0] == method:
+                (pair / wrong_receipt[1]).write_text(wrong_receipt[2])
             if method == failed:
                 result.wait.return_value = 1
             return result
@@ -102,13 +124,15 @@ class EmployeeVersionTests(unittest.TestCase):
             versions.rehearse(previous, Path("/synthetic/pg"))
         verify.assert_called_once_with(previous)
         self.assertEqual(builds, [previous / workers.PROJECT, workers.ROOT / workers.PROJECT])
-        self.assertEqual(methods, ["OlderStartNewerRecovery", "NewerStartOlderRecovery"])
-        self.assertEqual(len(set(pairs)), 2)
+        self.assertEqual(methods, ["OlderStartNewerRecovery", "NewerStartOlderRecovery",
+                                   "OlderAndNewerRecoveryWritesOverlap"])
+        self.assertEqual(len(set(pairs)), 3)
+        self.assertEqual(len(set(targets)), 3)
         self.assertTrue(all(not pair.exists() for pair in pairs))
-        self.assertEqual(stop.call_count, 4)
+        self.assertEqual(stop.call_count, 5)
         self.assertNotIn("external", output.getvalue())
 
-    def test_both_directions_use_separate_databases_and_their_own_reports(self):
+    def test_all_three_scenarios_use_separate_databases_and_their_own_reports(self):
         self.drive()
 
     def test_no_direction_can_reuse_a_result_or_omit_its_own_receipts(self):
@@ -116,7 +140,7 @@ class EmployeeVersionTests(unittest.TestCase):
             for case in ("pending", "skipped", "held-pending", "held-skipped"):
                 with self.subTest(method=method, case=case), self.assertRaisesRegex(RuntimeError, "Missing recovery"):
                     self.drive(incomplete=(method, case))
-            for fault in ("missing", "wrong_report", "failed"):
+            for fault in ("missing", "wrong_report", "invalid_report", "failed"):
                 with self.subTest(method=method, fault=fault), self.assertRaises(RuntimeError):
                     self.drive(**{fault: method})
 
@@ -127,6 +151,27 @@ class EmployeeVersionTests(unittest.TestCase):
                     with self.subTest(method=method, role=role, case=case), self.assertRaisesRegex(
                             RuntimeError, "Unexpected revision"):
                         self.drive(wrong_role=(method, role, case))
+
+    def test_overlap_requires_its_own_successful_report(self):
+        method = "OlderAndNewerRecoveryWritesOverlap"
+        for fault in ("missing", "wrong_report", "invalid_report"):
+            with self.subTest(fault=fault), self.assertRaisesRegex(RuntimeError, "missing or unsuccessful"):
+                self.drive(**{fault: method})
+        with self.assertRaises(RuntimeError):
+            self.drive(failed=method)
+
+    def test_overlap_requires_each_exact_receipt(self):
+        method = "OlderAndNewerRecoveryWritesOverlap"
+        for receipt, correct, wrong in (
+            ("revision-recovery-exit.pending", "a" * 40, versions.PREVIOUS),
+            ("revision-recovery-resume.pending", versions.PREVIOUS, "a" * 40),
+            ("recovery-overlap.pending", "late-write-rejected", "late-write-accepted"),
+        ):
+            with self.subTest(receipt=receipt, fault="missing"), self.assertRaisesRegex(RuntimeError, "^Missing "):
+                self.drive(missing_receipt=(method, receipt))
+            for value in (wrong, correct + "\n"):
+                with self.subTest(receipt=receipt, value=value), self.assertRaisesRegex(RuntimeError, "^Unexpected "):
+                    self.drive(wrong_receipt=(method, receipt, value))
 
     def test_timeout_cleans_up_test_workers_without_forwarding_the_driver_output(self):
         process = Mock()
