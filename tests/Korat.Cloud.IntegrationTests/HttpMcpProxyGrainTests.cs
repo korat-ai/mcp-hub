@@ -967,6 +967,12 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
                 await ctx.Response.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}""");
                 return;
             }
+            if (request.GetProperty("method").GetString() == "notifications/initialized")
+            {
+                ctx.Response.StatusCode = StatusCodes.Status202Accepted;
+                return;
+            }
+            Assert.Equal("tools/call", request.GetProperty("method").GetString());
             called.TrySetResult();
             await answer.Task.WaitAsync(ctx.RequestAborted);
             ctx.Response.ContentType = "text/event-stream";

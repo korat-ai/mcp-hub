@@ -2,7 +2,9 @@ using System.Net;
 using System.Text.Json.Nodes;
 using Korat.Domain;
 using Korat.Domain.Entities;
+using Korat.Persistence;
 using Korat.Relay.V1;
+using Microsoft.EntityFrameworkCore;
 
 namespace Korat.Auth.Tests;
 
@@ -125,6 +127,87 @@ public sealed partial class OrganizationPublicationWebTests
                 await release.Task;
             });
         });
+
+    // The ping hears of the end a moment later and still gets its own answer. Whatever that is, the
+    // work has stopped, and the record of this execution has to say so.
+    [Theory]
+    [InlineData("answer")]
+    [InlineData("error")]
+    [InlineData("broken")]
+    [InlineData("ended")]
+    public Task ServiceHttpEndedRequestConfirmsItsStopAfterALatePing(string outcome) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenCoveredHttpSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var pinged = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var answer = NewStopSignal();
+            var writing = NewStopSignal();
+            var release = NewStopSignal();
+            using var transport = new NotificationsHttpTransport(endedOn: "tools/list",
+                getResponse: (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)),
+                pingResponse: async ct =>
+                {
+                    pinged.TrySetResult(ct);
+                    await answer.Task.WaitAsync(ct);
+                    return outcome switch
+                    {
+                        "error" => new(HttpStatusCode.InternalServerError),
+                        "broken" => new(HttpStatusCode.OK) { Content = new StreamContent(new BrokenStream()) },
+                        "ended" => new(HttpStatusCode.NotFound),
+                        _ => null
+                    };
+                });
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                var ct = probe.Token;
+                await InitializeHttpStopSessionAsync(probe, session, 10);
+                var execution = probe.Proxy.ObserveExecution(session.Id, session.AgentConnectionId);
+                Assert.NotNull(execution);
+                await PassUntilThePingAsync(opening, clock, probe);
+                var ping = await pinged.Task.WaitAsync(ct);
+                var loop = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                var ended = NotificationLifetime(probe, session);
+                using var spread = new ManualResetEventSlim();
+                // The last registration runs first, so this one holds up that of the ping.
+                await using var held = ended.Register(() => spread.Wait(ct));
+                try
+                {
+                    probe.ListTools(session, 11);
+                    await writing.Task.WaitAsync(ct);
+                    Assert.True(ended.IsCancellationRequested);
+                    answer.TrySetResult();
+                    while (!loop.IsCompleted) await Task.Delay(1, ct);
+                    Assert.False(ping.IsCancellationRequested);
+                }
+                finally
+                {
+                    spread.Set();
+                    answer.TrySetResult();
+                    release.TrySetResult();
+                }
+                await ExpectEndAsync(probe, session);
+                await execution.Stopped.WaitAsync(ct);
+                await using var db = await opening.Databases.CreateDbContextAsync();
+                var row = await db.Set<MemberHttpExecution>().SingleAsync(ct);
+                Assert.Equal(execution.ExecutionId, row.ExecutionId);
+                Assert.NotNull(row.ConfirmedAt);
+                Assert.Equal(["initialize:10", "notifications/initialized", "GET", "GET", "GET", "ping", "tools/list"],
+                    transport.Sent.ToArray());
+                probe.AssertEmpty();
+            }, beforePublish: async (_, message, ct) =>
+            {
+                if (message.Frame is null || !transport.Sent.Contains("tools/list")) return;
+                writing.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            });
+        });
+
+    private sealed class BrokenStream : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
+            throw new IOException("The connection was reset.");
+    }
 
     [Fact]
     public Task ServiceHttpEndedRequestDoesNotWaitForThePermissionOfAChange() =>

@@ -739,7 +739,8 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed class NotificationsHttpTransport(Func<string, Stream>? openStream = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null,
         Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null,
-        string? endedOn = null, bool changeInPing = false)
+        string? endedOn = null, bool changeInPing = false,
+        Func<CancellationToken, Task<HttpResponseMessage?>>? pingResponse = null)
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
         public ConcurrentQueue<string> Sent { get; } = new();
@@ -778,6 +779,7 @@ public sealed partial class OrganizationPublicationWebTests
             if ((getResponse is not null || endedOn is not null) && method != "initialize")
                 Assert.Equal("upstream-10", request.Headers.GetValues("Mcp-Session-Id").Single());
             if (beforePostResponse is not null) await beforePostResponse(id, ct);
+            if (method == "ping" && pingResponse is not null && await pingResponse(ct) is { } pong) return pong;
             if (method == endedOn) return new(HttpStatusCode.NotFound);
             if (method == "notifications/initialized") return new(HttpStatusCode.Accepted);
             var result = method switch

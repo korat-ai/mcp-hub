@@ -156,9 +156,11 @@ public sealed partial class HttpMcpProxyGrain
                 PayloadLimitPolicy.DefaultPerMessageBytes, timeout.Token), timeout.Token);
             return answer.Answers(ping);
         }
-        catch (Exception ex) when (ex is not (HttpMcpDispatchDeniedException or HttpMcpSessionEndedException)
-            && !ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is not (HttpMcpDispatchDeniedException or HttpMcpSessionEndedException))
         {
+            // The ping can hear of the end late and still fail for a reason of its own. That says
+            // nothing any more, and as an error of the loop it would keep the stop from being confirmed.
+            ct.ThrowIfCancellationRequested();
             return false;
         }
     }
