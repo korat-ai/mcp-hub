@@ -72,18 +72,22 @@ public sealed partial class OrganizationPublicationWebTests
         }
 
         await using var routes = ReceiverExitRoutes(routesDb);
+        // For the active-route case, only the supervisor can end this subscription.
+        // A setup deadline firing during its database read must not trigger disposal.
+        var live = stage == "neighbors";
+        var lifetime = live ? CancellationToken.None : ct;
         var original = routes.BeginMemberStreamRegistration(SpaceMcpConsumerIdentity.SyntheticConnectionId(target.Handle),
-            new NatsRecipientIntegrationTests.RecordingWriter(), ct, receiver with { ConfirmAsync = PauseAsync });
+            new NatsRecipientIntegrationTests.RecordingWriter(), lifetime,
+            live ? receiver : receiver with { ConfirmAsync = PauseAsync });
         await original.Registered.WaitAsync(ct);
         Assert.True(original.IsActive);
         await withdraw();
         await receiver.CloseIndexAsync(ct);
-        if (stage == "neighbors")
+        if (live)
         {
             // The index is closed. Lose the process with the local subscription still present.
             Assert.True(original.IsActive);
             Assert.False(original.Cleanup.IsCompleted);
-            Assert.False(reached.Task.IsCompleted);
         }
         else
         {
@@ -97,8 +101,9 @@ public sealed partial class OrganizationPublicationWebTests
         var work = await db.Set<MemberInvalidationProgress>().AsNoTracking().SingleAsync(p => p.ActivationId == activation, ct);
         var ready = new ReceiverExitReady(Environment.ProcessId, db.Database.GetDbConnection().Database,
             work.OrganizationId, activation, target.Handle, target.ReceiverId);
+        if (live) Assert.True(original.IsActive && !original.Cleanup.IsCompleted);
         Signal(ReceiverReadyFile(stage), JsonSerializer.Serialize(ready));
-        await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        await Task.Delay(Timeout.InfiniteTimeSpan, lifetime);
     }
 
     private static async Task<int> ResumeReceiverExitAsync(string stage)
