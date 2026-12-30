@@ -119,11 +119,21 @@ change. In particular:
 
 - approve/deny refreshes pending access and permissions;
 - permission revocation refreshes permissions, activity, and overview state;
-- server enable/disable/delete refreshes the Space catalog;
+- server enable/disable/delete refreshes the Space catalog, and disable also
+  refreshes activity;
 - consent revocation refreshes connected apps and affected activity.
 
 Revocation copy must describe actual behavior: an active permission revocation
-blocks new sessions and immediately terminates affected live sessions.
+blocks new sessions and immediately terminates affected live sessions. The copy
+for disabling a server says the same, and that permissions stay. It names
+employees separately: their connection closes completely, and the server needs a
+new review and approval for them.
+
+Both can finish while a session is not confirmed as closed. The backend then
+answers `503` with the code `teardown_incomplete`. Say that the permission or the
+server is already off, and offer to repeat the action. Do not report a failure.
+For a server, the offer outlives a change to another page. It ends when the
+sessions are closed or the server is enabled again. A reload of the page loses it.
 
 ## Error and telemetry policy
 

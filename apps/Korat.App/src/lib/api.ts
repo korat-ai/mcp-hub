@@ -67,6 +67,17 @@ export function apiProblem(error: unknown, status: number): { code?: unknown; de
   }
 }
 
+/**
+ * The change is saved, but the hub could not confirm that all of its sessions are closed. Sending
+ * it again finishes that. Returns the hub's explanation, empty when it gave none, and undefined
+ * for every other error.
+ */
+export function unfinishedTeardown(error: unknown): string | undefined {
+  const problem = apiProblem(error, 503);
+  if (problem?.code !== 'teardown_incomplete') return undefined;
+  return typeof problem.detail === 'string' ? problem.detail : '';
+}
+
 type AccountEmailResponse = { email: string } | { primaryEmail: string };
 type ProfileResponse = Omit<MeDto, 'primaryEmail'> & AccountEmailResponse;
 

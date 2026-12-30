@@ -478,7 +478,7 @@ public static class McpServerEndpoints
             {
                 updated = await serverGrain.MarkNeedsReauthAsync();
             }
-            else if (wasOAuth && !willBeOAuth && updated.Status == McpServerStatus.NeedsReauth)
+            else if (!willBeOAuth && updated.Status == McpServerStatus.NeedsReauth)
             {
                 // Finding 1 (Task 4 review, SHOULD-FIX): a freshly-created oauth server starts
                 // NeedsReauth. If the owner PATCHes authMode away from oauth (none/bearer/header)
@@ -586,7 +586,9 @@ public static class McpServerEndpoints
             HttpContext ctx,
             IClusterClient clusterClient,
             SpaceResolver spaceResolver,
+            Korat.Cloud.Gateways.SessionTerminator terminator,
             IAuditLog auditLog,
+            ILoggerFactory loggers,
             CancellationToken ct) =>
         {
             var userId = (UserId)ctx.Items[KoratHttpContextItems.UserIdKey]!;
@@ -604,22 +606,46 @@ public static class McpServerEndpoints
             {
                 var changed = await clusterClient.GetGrain<IMcpServerGrain>(serverId)
                     .DisableAsync(userId);
-                // Idempotency guard: an already-Disabled server is a no-op — skip the audit
-                // write and UpdatedAt bump (McpServerGrain.DisableAsync already skipped the
-                // repository write). Still 200/204 on the no-op path.
-                if (changed)
+
+                // Also when the server was disabled before: that attempt may have left sessions open.
+                // Without a number nobody knows which sessions are still open.
+                int? found = null, unconfirmed = null;
+                try
                 {
-                    // 032 C1: privileged mutation — audited fail-closed (after grain success;
-                    // an audit-write failure surfaces 500, see plan §1.4).
+                    SessionId[] open = [.. (await grain.ListSessionsAsync(includeClosed: false))
+                        .Where(s => s.McpServerId == server.Id)
+                        .Select(s => s.Id)];
+                    found = open.Length;
+                    unconfirmed = await terminator.TerminateSessionsAsync(open, SessionCloseReason.ServerDisabled);
+                }
+                catch (Exception ex)
+                {
+                    loggers.CreateLogger(typeof(McpServerEndpoints)).LogWarning(
+                        "Unable to close the sessions of a disabled server ({ErrorType})", ex.GetType().Name);
+                }
+
+                // 032 C1: privileged mutation — audited fail-closed (after grain success; an
+                // audit-write failure surfaces 500, see plan §1.4). One record per change: a
+                // repeat that only closes the remaining sessions adds none.
+                if (changed)
                     await auditLog.RecordAsync(new AuditEvent(
                         Action: AuditActions.McpServerDisable,
                         TargetType: "mcp_server",
                         TargetId: serverId,
                         SpaceId: spaceId.Value.Value,
                         ActorType: AuditActorTypes.User,
-                        ActorId: userId.Value.ToString()),
+                        ActorId: userId.Value.ToString(),
+                        DetailsJson: AuditDetails.Json(new
+                        {
+                            terminatedSessions = found - unconfirmed,
+                            unconfirmedSessions = unconfirmed
+                        })),
                         required: true, CancellationToken.None);
-                }
+
+                if (unconfirmed is not 0)
+                    return TeardownResults.Incomplete(unconfirmed is null
+                        ? "The server is disabled, but its open sessions could not be checked. Disable it again to finish."
+                        : $"The server is disabled, but {unconfirmed} open session(s) could not be confirmed as closed. Disable it again to finish.");
                 return Results.NoContent();
             }
             catch (Exception ex)

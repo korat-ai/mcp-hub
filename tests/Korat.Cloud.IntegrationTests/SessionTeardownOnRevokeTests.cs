@@ -11,6 +11,7 @@ using Korat.Domain.Persistence;
 using Korat.Persistence;
 using Korat.Relay.V1;
 using Microsoft.Extensions.DependencyInjection;
+using Orleans.Runtime;
 using EntitySession = Korat.Domain.Entities.RelaySession;
 
 namespace Korat.Cloud.IntegrationTests;
@@ -135,6 +136,50 @@ public sealed class SessionTeardownOnRevokeTests(KoratIntegrationFixture fixture
 
         Assert.DoesNotContain(unrelatedSessionId, affected);
         Assert.DoesNotContain(closedSessionId, affected);
+    }
+
+    /// <summary>A hub can only know the way of a session that was closed after the hub had started.</summary>
+    [Theory]
+    [InlineData("runs since then", true)]
+    [InlineData("is stopping", true)]
+    [InlineData("was given up just now and may not know it", true)]
+    [InlineData("was given up long ago", false)]
+    [InlineData("cannot be found out", true)]
+    [InlineData("does not exist", false)]
+    public async Task A_session_closed_silently_is_found_while_a_hub_may_still_know_it(string olderHub, bool found)
+    {
+        var closed = new EntitySession
+        {
+            Id = SessionId.New(),
+            SpaceId = SpaceId.New(),
+            GrantId = GrantId.New(),
+            ConsumerId = ConsumerId.New(),
+            McpServerId = McpServerId.New(),
+            ClientNodeId = NodeId.New(),
+            PublisherNodeId = NodeId.New(),
+            HomeGatewayId = new GatewayId("gw-1"),
+            Status = SessionStatus.Closed,
+            CloseReason = SessionCloseReason.ServiceRestart,
+            StartedAt = DateTimeOffset.UtcNow.AddHours(-4),
+            EndedAt = DateTimeOffset.UtcNow.AddHours(-3),
+        };
+        await Repo().UpsertSessionAsync(closed);
+        var day = TimeSpan.FromDays(1);
+        OtherHub.Entry = olderHub switch
+        {
+            "runs since then" => () => OtherHub.Running(day),
+            "is stopping" => () => OtherHub.Running(day, SiloStatus.ShuttingDown),
+            "was given up just now and may not know it" => () => OtherHub.Running(day, SiloStatus.Dead),
+            "was given up long ago" => () => OtherHub.Running(day, SiloStatus.Dead, silentFor: TimeSpan.FromHours(1)),
+            "cannot be found out" => () => throw new TimeoutException("synthetic"),
+            _ => null
+        };
+        try
+        {
+            var listed = await fixture.ClusterClient.GetGrain<ISpaceGrain>(closed.SpaceId.Value).ListSessionsAsync(includeClosed: false);
+            Assert.Equal(found ? [closed.Id] : [], listed.Select(s => s.Id));
+        }
+        finally { OtherHub.Entry = null; }
     }
 
     [Fact]

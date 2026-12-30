@@ -1,7 +1,10 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using Google.Protobuf;
 using Grpc.Core;
 using Korat.Cloud.Gateways;
@@ -48,6 +51,7 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
     private WebApplicationFactory<Program> _publisherHub = null!, _appHub = null!;
     private HeldRemoval? _heldRemoval;
     private HeldCall? _heldCall;
+    private (string Hub, string Method)? _failedCall;
     private volatile bool _losesAnnouncements;
 
     public async Task InitializeAsync()
@@ -443,6 +447,170 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         await AssertClosesAsync(people.App, session.Id);
     }
 
+    /// <summary>
+    /// The owner disables the server at either hub. The app hears it, and why. After the server is enabled
+    /// again, the permission from before is enough.
+    /// </summary>
+    [Theory]
+    [InlineData(PublisherHub)]
+    [InlineData(AppHub)]
+    public async Task WhenTheOwnerDisablesTheServer_AConnectedAppHearsWhy_AndItsPermissionStays(string hub)
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        using var session = await OpenAsync(people);
+        await session.CallAsync("before");
+        using var owner = await OwnerAsync(people, hub);
+
+        await SwitchAsync(owner, people, "disable");
+
+        foreach (var peer in new[] { people.App, people.Publisher })
+        {
+            await AssertClosesAsync(peer, session.Id);
+            Assert.Equal(nameof(SessionCloseReason.ServerDisabled), peer.ResponseStream.Current.CloseSession.Reason);
+        }
+        await SendAsync(people.App, session.Id); // nobody gets it: the next message is the answer below
+        await HeartbeatAsync(people.Publisher, people.PublisherNode);
+        Assert.Equal(KoratError.Message(KoratErrorCode.ServerDisabled), await RefusalAsync(people));
+
+        await SwitchAsync(owner, people, "enable");
+
+        using var next = await OpenAsync(people);
+        await next.CallAsync("after");
+    }
+
+    /// <summary>
+    /// The grain of a session has restarted, or the reaper has given the session up. It is closed in the
+    /// database and nobody was told. The check of the hubs is three hours late, so both still carry the
+    /// session. It has to end all the same, and the app's other session has to go on.
+    /// </summary>
+    [Theory]
+    [InlineData(PublisherHub, "disable", SessionCloseReason.ServiceRestart)]
+    [InlineData(AppHub, "disable", SessionCloseReason.ServiceRestart)]
+    [InlineData(PublisherHub, "revoke", SessionCloseReason.ServiceRestart)]
+    [InlineData(AppHub, "revoke", SessionCloseReason.ServiceRestart)]
+    [InlineData(PublisherHub, "disable", SessionCloseReason.Abandoned)]
+    [InlineData(AppHub, "revoke", SessionCloseReason.Abandoned)]
+    public async Task ASessionThatWasClosedSilently_EndsWithTheServerOrThePermission(string hub, string action, SessionCloseReason closed)
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value);
+        var grant = Assert.Single(await space.ListGrantsAsync());
+        var other = (await space.PublishMcpServerAsync(people.PublisherNode, "other", "echo", "x"))!;
+        var request = await space.CreateAccessRequestAsync(people.Consumer, other.Id, NodeId.New());
+        await space.ApproveAccessRequestAsync(request.Id, people.Owner);
+        using var session = await OpenAsync(people);
+        using var neighbour = await OpenAsync(people with { Server = other.Id });
+        var grain = fixture.ClusterClient.GetGrain<ISessionGrain>(session.Id);
+        if (closed is SessionCloseReason.ServiceRestart) await RestartAsync(grain);
+        else await grain.CloseAsync(closed);
+        Assert.Equal(closed, (await grain.GetAsync()).CloseReason);
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            (await db.Sessions.FindAsync(session.Id))!.EndedAt = DateTimeOffset.UtcNow.AddHours(-3);
+            await db.SaveChangesAsync();
+        }
+        await session.CallAsync("still carried");
+        using var owner = await OwnerAsync(people, hub);
+
+        OtherHub.Entry = () => OtherHub.Running(since: TimeSpan.FromDays(1));
+        try
+        {
+            if (action == "disable") await SwitchAsync(owner, people, action);
+            else (await owner.PostAsync($"/api/grants/{grant.Id.Value}/revoke", null)).EnsureSuccessStatusCode();
+        }
+        finally { OtherHub.Entry = null; }
+
+        foreach (var peer in new[] { people.App, people.Publisher })
+            await AssertClosesAsync(peer, session.Id);
+        await SendAsync(people.App, session.Id); // nobody gets it: the next message is the answer below
+        await HeartbeatAsync(people.Publisher, people.PublisherNode);
+        await neighbour.CallAsync("after");
+    }
+
+    /// <summary>
+    /// The app asks for a session just before the owner disables the server, and its hub is slow. The owner's
+    /// hub does not see that session yet. It must not be open afterwards.
+    /// </summary>
+    [Theory]
+    [InlineData(PublisherHub)]
+    [InlineData(AppHub)]
+    public async Task ASessionThatOpensWhileTheServerIsDisabled_DoesNotStayOpen(string hub)
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        using var publisher = people.Publisher;
+        using var app = people.App;
+        using var owner = await OwnerAsync(people, hub);
+        var held = _heldCall = new(AppHub, nameof(ISessionGrain.OpenAsync));
+        var refusal = RefusalAsync(people);
+        await held.Begun.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        await SwitchAsync(owner, people, "disable");
+        held.MayGoOn.SetResult();
+
+        Assert.Equal(KoratError.Message(KoratErrorCode.ServerDisabled), await refusal);
+        var stored = Assert.Single(await fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value).ListSessionsAsync());
+        Assert.Equal((SessionStatus.Closed, SessionCloseReason.ServerDisabled), (stored.Status, stored.CloseReason));
+    }
+
+    /// <summary>The hub disables the server but does not learn which sessions are open. Repeating it finishes.</summary>
+    [Fact]
+    public async Task WhenTheOpenSessionsCannotBeRead_TheOwnerHearsIt_AndRepeatingItFinishes()
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        using var session = await OpenAsync(people);
+        using var owner = await OwnerAsync(people, AppHub);
+        _failedCall = (AppHub, nameof(ISpaceGrain.ListSessionsAsync));
+
+        using var first = await owner.PostAsync($"/api/mcp-servers/{people.Server.Value}/disable", null);
+
+        Assert.Null(_failedCall);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, first.StatusCode);
+        Assert.Equal("teardown_incomplete", (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value);
+        Assert.Equal(McpServerStatus.Disabled, Assert.Single(await space.ListMcpServersAsync()).Status);
+        Assert.Equal(SessionStatus.Active, Assert.Single(await space.ListSessionsAsync()).Status);
+
+        await SwitchAsync(owner, people, "disable");
+
+        Assert.Equal((SessionStatus.Closed, SessionCloseReason.ServerDisabled),
+            Assert.Single((await space.ListSessionsAsync()).Select(s => (s.Status, s.CloseReason!.Value))));
+        await AssertClosesAsync(people.App, session.Id);
+        using var scope = fixture.Factory.Services.CreateScope();
+        var report = scope.ServiceProvider.GetRequiredService<KoratDbContext>().AuditEvents
+            .Single(e => e.TargetId == people.Server.Value && e.Action == "mcp_server.disable");
+        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(report.DetailsJson!).RootElement.GetProperty("unconfirmedSessions").ValueKind);
+    }
+
+    private Task<HttpClient> OwnerAsync(Both people, string hub) =>
+        fixture.CreateAuthenticatedClientAsync(people.Owner, hub == AppHub ? _appHub : _publisherHub);
+
+    private static async Task SwitchAsync(HttpClient owner, Both people, string action)
+    {
+        using var answer = await owner.PostAsync($"/api/mcp-servers/{people.Server.Value}/{action}", null);
+        Assert.Equal(HttpStatusCode.NoContent, answer.StatusCode);
+    }
+
+    private static async Task<string> RefusalAsync(Both people)
+    {
+        await people.App.RequestStream.WriteAsync(new()
+        {
+            RequestSession = new() { RequestId = "refused", AgentClientId = people.Consumer.Value, McpServerId = people.Server.Value },
+        });
+        var answer = await NextAsync(people.App);
+        Assert.Equal(Payload.AccessDenied, answer.PayloadCase);
+        return answer.AccessDenied.Reason;
+    }
+
+    private static Task SendAsync(Call app, string session) => app.RequestStream.WriteAsync(new()
+    {
+        Frame = new()
+        {
+            SessionId = session, SequenceNumber = 100, Direction = "client_to_server", Enc = 1,
+            Ciphertext = ByteString.CopyFromUtf8("too late"),
+        },
+    });
+
     private static async Task RestartAsync(IAddressable grain) =>
         await grain.AsReference<IGrainManagementExtension>().DeactivateOnIdle();
 
@@ -501,14 +669,14 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         public TaskCompletionSource MayEnd { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    /// <summary>The next such call of this hub to a space has begun, but the space does not get it yet.</summary>
+    /// <summary>The next such call of this hub to a space or a session has begun, but it does not arrive yet.</summary>
     private sealed record HeldCall(string Hub, string Method)
     {
         public TaskCompletionSource Begun { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource MayGoOn { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    /// <summary>The cluster as a hub sees it, except that <see cref="_heldCall"/> may hold a call.</summary>
+    /// <summary>The cluster as a hub sees it, except that <see cref="_heldCall"/> may hold a call and <see cref="_failedCall"/> fail it.</summary>
     public class HubsCluster : DispatchProxy
     {
         private object _target = null!;
@@ -524,14 +692,24 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
 
         protected override object? Invoke(MethodInfo? method, object?[]? arguments)
         {
-            if (_target is ISpaceGrain) _calls(method!.Name);
+            if (_target is ISpaceGrain or ISessionGrain) _calls(method!.Name);
             var result = method!.Invoke(_target, BindingFlags.DoNotWrapExceptions, null, arguments, null);
-            return result is ISpaceGrain space ? Of(space, _calls) : result;
+            return result switch
+            {
+                ISpaceGrain space => Of(space, _calls),
+                ISessionGrain session when method.ReturnType == typeof(ISessionGrain) => Of(session, _calls),
+                _ => result,
+            };
         }
     }
 
     private void HoldCall(string hub, string method)
     {
+        if (_failedCall == (hub, method))
+        {
+            _failedCall = null;
+            throw new TimeoutException("synthetic");
+        }
         if (_heldCall is not { } held || (held.Hub, held.Method) != (hub, method)) return;
         _heldCall = null;
         held.Begun.SetResult();
@@ -644,10 +822,11 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
             .RegisterAsync(new SpaceId(user.SpaceId), appNode, "app");
         var request = await space.CreateAccessRequestAsync(consumer, server.Id, appNode);
         await space.ApproveAccessRequestAsync(request.Id, user.UserId);
-        return new(publisher, publisherNode, app, toApp, consumer, server.Id, new SpaceId(user.SpaceId));
+        return new(publisher, publisherNode, app, toApp, consumer, server.Id, new SpaceId(user.SpaceId), user.UserId);
     }
 
-    private sealed record Both(Call Publisher, NodeId PublisherNode, Call App, string ToApp, ConsumerId Consumer, McpServerId Server, SpaceId Space);
+    private sealed record Both(Call Publisher, NodeId PublisherNode, Call App, string ToApp, ConsumerId Consumer, McpServerId Server,
+        SpaceId Space, UserId Owner);
 
     private static async Task<string> RequestSessionAsync(Both both)
     {

@@ -98,6 +98,15 @@ public interface IMetadataRepository
     Task<IReadOnlyList<RelaySession>> ListSessionsAsync(SpaceId spaceId, bool includeClosed = true, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The sessions that may still carry messages: the open ones, and those that were closed without telling
+    /// the hubs. That is what a restarted session grain and the reaper of abandoned sessions do. A hub that
+    /// already knows the way of such a session goes on using it until its next check, however late that is.
+    /// </summary>
+    /// <param name="oldestHubStarted">Hubs keep the ways of sessions only in memory, so none that runs now
+    /// knows a session that was closed before this.</param>
+    Task<IReadOnlyList<RelaySession>> ListRoutableSessionsAsync(SpaceId spaceId, DateTimeOffset oldestHubStarted, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Step-C session reaper: cross-space query of Active/Opening sessions whose client OR publisher
     /// node is missing, never-seen, or hasn't been seen since <paramref name="cutoff"/>. The reaper
     /// persists Closed for these. Node LastSeenAt is DB-persisted (NodeGrain heartbeats upsert it),

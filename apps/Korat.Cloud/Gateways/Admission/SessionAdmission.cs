@@ -452,7 +452,8 @@ public sealed class SessionAdmission(
         // the aggregator's synthetic ConnectionId) so the SessionGrain persists it (DB column).
         // The route resolver will include it in SessionRouteInfo so publisher→agent frames reach
         // the correct bridge stream.
-        var memberAdmissionConfirmed = memberExecution is null;
+        var admissionConfirmed = false;
+        var closeReason = memberExecution is null ? SessionCloseReason.Error : SessionCloseReason.Revoked;
         try
         {
             await sessionGrain.OpenAsync(
@@ -469,13 +470,22 @@ public sealed class SessionAdmission(
                 && await ResolveMemberGrantAsync(principal, serverId, memberExecution, cancellationToken) is null)
                 return MemberDenied;
 
-            memberAdmissionConfirmed = true;
+            // The owner saves the disabled server first and looks for open sessions then. This side
+            // saves the session first and looks at the server then. So one of them sees the other.
+            if (memberExecution is null
+                && await repository.GetMcpServerAsync(serverId, cancellationToken) is { Status: McpServerStatus.Disabled })
+            {
+                closeReason = SessionCloseReason.ServerDisabled;
+                return new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerDisabled));
+            }
+
+            admissionConfirmed = true;
         }
         finally
         {
             // No route or session ID is published until the post-open decision succeeds.
-            if (!memberAdmissionConfirmed)
-                await CloseUnreturnedMemberSessionAsync(sessionGrain);
+            if (!admissionConfirmed)
+                await CloseUnreturnedSessionAsync(sessionGrain, closeReason);
         }
 
         // 005-mvp-relay-minimal: record the session-to-node routing BEFORE responding so the
@@ -512,6 +522,13 @@ public sealed class SessionAdmission(
             catch (OperationCanceledException) { throw; }
             catch { /* best-effort — advisory flag only; failure means false */ }
         }
+
+        // Closed since the checks above. The app was told before it knew the session, so it would
+        // now wait in one that nobody serves.
+        if (await routingTable.GetRouteAsync(sessionId, cancellationToken) is null)
+            return memberExecution is null
+                ? new AdmissionResult.Denied(KoratError.Message(KoratErrorCode.ServerUnavailable))
+                : MemberDenied;
 
         return new AdmissionResult.Opened(sessionId, homeGatewayId, publisherSupportsE2e);
     }
@@ -580,17 +597,17 @@ public sealed class SessionAdmission(
         }
     }
 
-    private async Task CloseUnreturnedMemberSessionAsync(ISessionGrain session)
+    private async Task CloseUnreturnedSessionAsync(ISessionGrain session, SessionCloseReason reason)
     {
         try
         {
             // The exact session ID was reserved before the RPC. Close even if
             // a failed open has no visible route or has yet to reach the receiver.
-            await session.CloseAsync(SessionCloseReason.Revoked);
+            await session.CloseAsync(reason);
         }
         catch (Exception ex)
         {
-            logger.LogWarning("Unable to close unreturned employee session ({ErrorType})", ex.GetType().Name);
+            logger.LogWarning("Unable to close unreturned session ({ErrorType})", ex.GetType().Name);
         }
     }
 

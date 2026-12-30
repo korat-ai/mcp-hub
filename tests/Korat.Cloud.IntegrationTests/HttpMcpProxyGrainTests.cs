@@ -1395,10 +1395,10 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
     /// happy path still works before disable (one real upstream hit, observed auth header), (2) a
     /// frame dispatched on the SAME session after disable gets a clean JSON-RPC error, and (3) the
     /// upstream is NEVER dialed again — no second hit, no second auth-header observation — proving
-    /// the secret was never sent post-disable.
+    /// the secret was never sent post-disable, and (4) enabling the server makes it work again.
     /// </summary>
     [Fact]
-    public async Task DispatchFrameAsync_ServerDisabledAfterActivation_StopsServing_NeverDialsUpstreamAgain()
+    public async Task DispatchFrameAsync_ServerDisabledAfterActivation_StopsServing_NeverDialsUpstreamUntilEnabled()
     {
         // Tracks only the "tools/call" leg — a single dispatched frame via the own-initialize
         // fallback path makes TWO upstream calls (a synthetic "initialize" then the real
@@ -1448,6 +1448,16 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
         Assert.Equal(-32000, error.GetProperty("code").GetInt32());
         Assert.Equal(1, toolsCallHits); // stub's tools/call was NEVER dialed again post-disable.
         Assert.Null(observedAuthHeaderOnToolsCall); // the secret was never sent upstream after disable.
+
+        // Once the server is enabled again, the activation above must not go on with what it loaded.
+        await fixture.ClusterClient.GetGrain<IMcpServerGrain>(server.Id.Value).EnableAsync(Korat.Domain.Auth.UserId.New());
+        var thirdRequest = Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}""");
+        await proxy.DispatchFrameAsync(thirdRequest, connectionId, sessionId, default);
+        var thirdPushed = await writer.ReadNextAsync(PushTimeout);
+        var thirdResponseJson = JsonSerializer.Deserialize<JsonElement>(thirdPushed.Frame.Ciphertext.ToByteArray());
+        Assert.True(thirdResponseJson.TryGetProperty("result", out _));
+        Assert.Equal(2, toolsCallHits);
+        Assert.Equal("Bearer s3cr3t-token", observedAuthHeaderOnToolsCall);
     }
 
     /// <summary>

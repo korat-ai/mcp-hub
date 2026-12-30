@@ -35,6 +35,39 @@ public sealed class SessionRepositoryTests
         Assert.Single(listed);
     }
 
+    /// <summary>A hub that runs since then still knows the way of a session that was closed silently.</summary>
+    [Fact]
+    public async Task ListRoutableSessions_HasThoseThatWereClosedSilentlySinceTheOldestHubStarted()
+    {
+        var repository = _fixture.CreateRepository();
+        var spaceId = SpaceId.New();
+        var started = DateTimeOffset.UtcNow.AddDays(-3);
+        string[] expected =
+        [
+            await SaveAsync(null, -1),
+            await SaveAsync(SessionCloseReason.ServiceRestart, 1),
+            await SaveAsync(SessionCloseReason.Abandoned, 1)
+        ];
+        await SaveAsync(SessionCloseReason.ServiceRestart, -1);
+        await SaveAsync(SessionCloseReason.Abandoned, -1);
+        await SaveAsync(SessionCloseReason.Completed, 1);
+
+        var listed = await repository.ListRoutableSessionsAsync(spaceId, started);
+
+        Assert.Equal(expected.Order(), listed.Select(s => s.Id.Value).Order());
+        Assert.Equal(expected[0], Assert.Single(await repository.ListSessionsAsync(spaceId, includeClosed: false)).Id.Value);
+
+        async Task<string> SaveAsync(SessionCloseReason? reason, int minutesLater)
+        {
+            var session = CreateSession(spaceId);
+            if (reason is not null)
+                (session.Status, session.CloseReason, session.EndedAt) =
+                    (SessionStatus.Closed, reason, started.AddMinutes(minutesLater));
+            await repository.UpsertSessionAsync(session);
+            return session.Id.Value;
+        }
+    }
+
     private static RelaySession CreateSession(SpaceId? spaceId = null) => new()
     {
         Id = SessionId.New(),

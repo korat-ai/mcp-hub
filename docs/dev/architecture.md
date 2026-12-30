@@ -82,9 +82,18 @@ normal read/write boundary for control-plane behavior:
 - `SpaceGrain` scopes collection operations and approvals.
 - `NodeGrain` owns connection presence and capabilities.
 - `McpServerGrain` owns publication, disable/enable, assertion, HTTP config, and
-  OAuth-recovery state.
+  OAuth-recovery state. Disabling also closes the server's open sessions, on
+  every instance. A session that opens meanwhile looks at the server again after
+  it is saved, and is closed before the app learns its ID. Both disabling and
+  enabling restart the proxy of an HTTP server, which reads the server only once.
+  If the restart fails, disabling goes on, and enabling leaves the server disabled.
 - `AgentClientGrain` owns the durable consumer-to-runtime binding.
-- `SessionGrain` owns lifecycle, route participants, and byte counters.
+- `SessionGrain` owns lifecycle, route participants, and byte counters. When it
+  restarts, it closes its session and tells nobody, and so does the reaper of
+  abandoned sessions. The instances go on using that route until their next check,
+  however late it is. So disabling a server and revoking a permission also end the
+  sessions that were closed this way since the oldest running instance started.
+  Routes are kept only in memory, so no instance can know an earlier one.
 
 Do not add a direct repository read in a web/gateway path when the relevant
 grain contract already provides the scoped operation.

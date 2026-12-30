@@ -482,6 +482,17 @@ public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContex
         return records.Select(EntityMapping.ToDomain).ToList();
     }
 
+    public async Task<IReadOnlyList<RelaySession>> ListRoutableSessionsAsync(
+        SpaceId spaceId, DateTimeOffset oldestHubStarted, CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var records = await db.Sessions.Where(s => s.SpaceId == spaceId.Value &&
+            (s.Status == SessionStatus.Active || s.Status == SessionStatus.Opening ||
+             (s.CloseReason == SessionCloseReason.ServiceRestart || s.CloseReason == SessionCloseReason.Abandoned) &&
+             s.EndedAt >= oldestHubStarted)).ToListAsync(cancellationToken);
+        return records.Select(EntityMapping.ToDomain).ToList();
+    }
+
     public async Task<IReadOnlyList<Korat.Domain.Auth.UserId>> ListUserIdsWithOnlineServerAsync(
         DateTimeOffset staleCutoff, CancellationToken cancellationToken = default)
     {
