@@ -54,7 +54,7 @@ public sealed partial class OrganizationPublicationWebTests
         return 5;
     }
 
-    private static async Task<int> RunRecoveryResumeAsync(RecoveryCase sample)
+    private static async Task<int> RunRecoveryResumeAsync(RecoveryCase sample, bool restored = false)
     {
         var ready = JsonSerializer.Deserialize<RecoveryReady>(await AwaitSignalAsync(sample.ReadyFile))!;
         Assert.NotEqual(ready.Pid, Environment.ProcessId);
@@ -103,7 +103,7 @@ public sealed partial class OrganizationPublicationWebTests
             CompletionEnabled = true, CompletionTimeout = TimeSpan.FromSeconds(10), RetryDelay = TimeSpan.FromHours(1)
         };
         if (sample.Held)
-            await CheckAbandonedTurnAsync(db, runner, work, recovery, ct);
+            await CheckAbandonedTurnAsync(db, runner, work, recovery, restored ? sample.Name : null, ct);
         for (var page = 0; page < 5; page++)
         {
             var turn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));
@@ -126,15 +126,19 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static async Task CheckAbandonedTurnAsync(KoratDbContext db, MemberInvalidationRunner runner,
-        MemberInvalidationQueue work, OrganizationPublications recovery, CancellationToken ct)
+        MemberInvalidationQueue work, OrganizationPublications recovery, string? restoredCase, CancellationToken ct)
     {
         var stale = await db.Set<MemberInvalidationProgress>().AsNoTracking().SingleAsync(ct);
         var before = await ReadPendingCompletionAsync(db, ct);
-        Assert.Null(await runner.RunOnceAsync(ct));
-        // An already expired lease could make the pre-expiry check vacuous.
         Task<DateTimeOffset> NowAsync() => db.Database.SqlQueryRaw<DateTimeOffset>(
             """SELECT clock_timestamp() AS "Value" """).SingleAsync(ct);
-        Assert.True(await NowAsync() < stale.DueAt);
+        // Restart and version handover must observe the live claim. A dump and
+        // restore can outlast it. Never run a replacement early in that case.
+        if (restoredCase is null)
+        {
+            Assert.Null(await runner.RunOnceAsync(ct));
+            Assert.True(await NowAsync() < stale.DueAt);
+        }
         await db.Database.ExecuteSqlAsync($"""
             SELECT pg_sleep(GREATEST(0, EXTRACT(epoch FROM ("DueAt" - clock_timestamp()))::double precision))
             FROM "MemberInvalidationProgress" WHERE "ActivationId" = {stale.ActivationId}
@@ -149,5 +153,7 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.False(await recovery.TryCompleteMemberInvalidationAsync(stale, ct));
         Assert.Equivalent(before, await ReadPendingCompletionAsync(db, ct), strict: true);
         Assert.False(await db.Set<MemberInvalidationObservation>().AnyAsync(ct));
+        if (restoredCase is not null)
+            Signal($"restore-expiry.{restoredCase}", "late-writes-rejected");
     }
 }

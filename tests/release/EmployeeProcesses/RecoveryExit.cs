@@ -38,10 +38,14 @@ public sealed partial class OrganizationPublicationWebTests
         }
     }
 
-    private static async Task ResumeRecoveryAsync(RecoveryReady ready, RecoveryCase sample, bool previousVersion = false)
+    private static async Task ResumeRecoveryAsync(RecoveryReady ready, RecoveryCase sample,
+        bool previousVersion = false, bool restored = false)
     {
         // No recovery host exists until the original process has exited.
-        await WithTestChildAsync(["recovery-resume", sample.Name], async (child, exit) =>
+        string[] arguments = restored && sample.Held
+            ? ["recovery-resume", sample.Name, "restored"]
+            : ["recovery-resume", sample.Name];
+        await WithTestChildAsync(arguments, async (child, exit) =>
         {
             Assert.NotEqual(ready.Pid, child.Id);
             await exit.WaitAsync(TimeSpan.FromSeconds(45));

@@ -657,10 +657,15 @@ class EmployeeProcessTests(unittest.TestCase):
                            b"writer-exit.pending.off timeout WriterExitChild.cs:47",
                            b"start-exit.running assertion StartExitChild.cs:92",
                            b"recovery-exit.pending cancelled unknown",
+                           b"recovery-resume.held-pending.restored incomplete unknown",
+                           b"recovery-resume.held-skipped.restored assertion RecoveryExitChild.cs:145",
                            b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
                 path.write_bytes(detail)
                 self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
-            for invalid in (detail + b"\nprivate", b"private " + detail, detail + b"\xff",
+            for invalid in (b"recovery-exit.held-pending.restored incomplete unknown",
+                            b"recovery-resume.skipped.restored timeout unknown",
+                            b"recovery-resume.held-other.restored timeout unknown",
+                            detail + b"\nprivate", b"private " + detail, detail + b"\xff",
                             detail.replace(b"112", b"1" * 100), detail.replace(b"exception", b"private"),
                             detail.replace(b"held-skipped", b"private"), detail.replace(b"Recovery", b"/tmp/Recovery")):
                 path.write_bytes(invalid)

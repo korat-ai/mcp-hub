@@ -19,12 +19,19 @@ public sealed partial class OrganizationPublicationWebTests
     public async Task PrepareWithdrawalRestore()
     {
         RequireProcessFixture();
-        foreach (var sample in RecoveryCases.Where(item => !item.Held))
+        foreach (var sample in RecoveryCases)
         {
-            var (_, before) = await CheckProcessExitAsync<RecoveryReady, WithdrawalRestoreSnapshot>(
+            var (ready, before) = await CheckProcessExitAsync<RecoveryReady, WithdrawalRestoreSnapshot>(
                 sample.ReadyFile, ["recovery-exit", sample.Name],
                 (item, db, factory, ct) => ReadRestoreWithdrawalAsync(item, sample, db, factory, resumed: false, ct));
             // CheckProcessExitAsync has confirmed abrupt worker loss and an unchanged fresh read.
+            if (ready.Lease is { } lease)
+            {
+                // Prove the claim was still live at process loss, before any archive delay.
+                var live = await ReadExitSnapshotAsync(ready, (_, db, _, ct) => db.Database.SqlQuery<bool>(
+                    $"""SELECT clock_timestamp() < {lease.Due} AS "Value" """).SingleAsync(ct));
+                Assert.True(live, "The source worker must exit before its claim expires.");
+            }
             Signal($"restore-snapshot.{sample.Name}", RestoreFingerprint(before));
         }
     }
@@ -33,7 +40,7 @@ public sealed partial class OrganizationPublicationWebTests
     public async Task ResumeRestoredWithdrawal()
     {
         RequireProcessFixture();
-        foreach (var sample in RecoveryCases.Where(item => !item.Held))
+        foreach (var sample in RecoveryCases)
         {
             var ready = JsonSerializer.Deserialize<RecoveryReady>(await AwaitSignalAsync(sample.ReadyFile))!;
             var fingerprint = await AwaitSignalAsync($"restore-snapshot.{sample.Name}");
@@ -42,7 +49,7 @@ public sealed partial class OrganizationPublicationWebTests
                 (item, db, factory, ct) => ReadRestoreWithdrawalAsync(item, sample, db, factory, resumed: false, ct));
             Assert.True(fingerprint == RestoreFingerprint(before), "Restored withdrawal differs from the source snapshot.");
 
-            await ResumeRecoveryAsync(ready, sample);
+            await ResumeRecoveryAsync(ready, sample, restored: true);
             var after = await ReadExitSnapshotAsync(ready,
                 (item, db, factory, ct) => ReadRestoreWithdrawalAsync(item, sample, db, factory, resumed: true, ct,
                     before.Withdrawal.AuditCount));

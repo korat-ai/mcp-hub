@@ -184,7 +184,7 @@ simultaneous mixed-version servers, installed clients or a deployed release.
 
 ### Rehearse a logical restore
 
-The same command also runs two cases on the candidate version, using
+The same command also runs four cases on the candidate version, using
 `pg_dump` and [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html)
 from the PostgreSQL 16 binary directory. The owner approves a request, the
 employee withdraws it, and the original worker exits. The test takes each
@@ -194,12 +194,22 @@ It discards the source cluster before restoring to a fresh private cluster.
 Before recovery the test compares the original request, grant, start,
 withdrawal, queue, schedule, handles, receiver confirmations, HTTP execution
 records and audit history. It checks the audit chain again after recovery.
-The original events and receiver confirmations must stay unchanged in both cases.
+The original events and receiver confirmations must stay unchanged in every case.
 
 - If the original worker did not confirm whether it ran the action, the
   withdrawal must still need confirmation. No completion event may appear.
 - If the worker recorded that it skipped the action, recovery must finish
   the withdrawal and add exactly one completion event.
+
+The test repeats both outcomes with an outstanding claim on the recovery
+queue. After the worker exits, the source database must still show time left
+on the claim. The restored record must retain its ID and original deadline.
+The transfer itself can take longer than the lease. The replacement waits
+for PostgreSQL to reach the stored deadline if needed. Before taking over,
+it checks that the expired claim can no longer save progress, record a
+decision or complete the withdrawal. Each case requires a separate result
+for those checks. No business action is retried. The restart and version
+handover tests separately check that a worker cannot take over early.
 
 This checks a stopped test installation with synthetic data. It cannot
 detect writes missing from an older backup or prove safe recovery during
