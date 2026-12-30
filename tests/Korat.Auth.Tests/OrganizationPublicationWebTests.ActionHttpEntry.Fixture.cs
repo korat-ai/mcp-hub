@@ -276,6 +276,7 @@ public sealed partial class OrganizationPublicationWebTests
         internal const string Header = "X-Test-Action-Http-Output";
         internal ConcurrentQueue<byte[]> Offered { get; } = new();
         internal ConcurrentQueue<byte[]> Returned { get; } = new();
+        internal Task? BeforeWrite { get; set; }
 
         internal void Attach(WebApplication app) => app.Use(async (context, next) =>
         {
@@ -314,6 +315,7 @@ public sealed partial class OrganizationPublicationWebTests
             public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
             {
                 probe.Offered.Enqueue(buffer.ToArray());
+                if (probe.BeforeWrite is { } pause) await pause;
                 await inner.WriteAsync(buffer, ct);
                 probe.Returned.Enqueue(buffer.ToArray());
             }

@@ -10,6 +10,7 @@ public sealed partial class OrganizationPublicationWebTests
     {
         foreach (var (stage, receipt) in new[]
         {
+            ("pending", "invocation-not-recorded"),
             ("invoked", "progress-not-recorded"),
             ("returned", "returned-pending"),
             ("confirmed", "returned-confirmed")
@@ -25,8 +26,23 @@ public sealed partial class OrganizationPublicationWebTests
         }
     }
 
-    private sealed record WriterHistory(DateTimeOffset Initialized, DateTimeOffset Reserved,
-        DateTimeOffset Invoked, DateTimeOffset? Returned, DateTimeOffset? Confirmed);
+    private static string WriterOutputState(string stage) => stage == "confirmed" ? "returned" : stage;
+
+    private sealed record WriteHistory(Guid Attempt, string Handle, Guid Activation, Guid Version,
+        string Grant, string Consumer, string Stamp, DateTimeOffset Reserved, DateTimeOffset? Confirmed)
+    {
+        public override string ToString() => nameof(WriteHistory);
+    }
+
+    private static WriteHistory ReadWriteHistory(MemberResponseWrite w) =>
+        new(w.AttemptId, w.Handle, w.ActivationId, w.ActivationVersion, w.GrantId, w.ConsumerId,
+            w.Stamp, w.ReservedAt, w.ConfirmedAt);
+
+    private sealed record WriterHistory(StartHistory Start, WriteHistory Initializer, WriteHistory Write,
+        string Digest, DateTimeOffset? Invoked, DateTimeOffset? Returned, Guid Assignment, DateTimeOffset Due)
+    {
+        public override string ToString() => nameof(WriterHistory);
+    }
 
     private static async Task<WriterHistory> ReadStoppedWriterAsync(WriterExitReady ready, string stage,
         KoratDbContext db, IDbContextFactory<KoratDbContext> factory, CancellationToken ct)
@@ -40,9 +56,9 @@ public sealed partial class OrganizationPublicationWebTests
         var output = await db.Set<MemberActionOutput>().AsNoTracking()
             .SingleAsync(o => o.AttemptId == ready.Attempt && o.Stage == "http", ct);
         Assert.Equal((id, grant, ready.Write), (output.ActivationId, output.GrantId, output.ReservationId));
-        Assert.NotNull(output.InvokedAt);
-        Assert.Equal(stage == "invoked" ? "invoked" : "returned", output.State);
-        Assert.Equal(stage != "invoked", output.FinishedAt.HasValue);
+        Assert.Equal(WriterOutputState(stage), output.State);
+        Assert.Equal(stage != "pending", output.InvokedAt.HasValue);
+        Assert.Equal(stage is "returned" or "confirmed", output.FinishedAt.HasValue);
         var writes = await db.Set<MemberResponseWrite>().AsNoTracking().Where(w => w.ActivationId == id).ToListAsync(ct);
         Assert.Equal(2, writes.Count);
         var initial = Assert.Single(writes, w => w.AttemptId == ready.Initializer);
@@ -55,8 +71,9 @@ public sealed partial class OrganizationPublicationWebTests
             .Select(c => c.AttemptCount).SingleAsync(ct));
 
         // The action itself may be settled while its HTTP receipt is still missing.
-        Assert.False(await MemberActionStart.HasPendingForChangeAsync(db, id, grant, ct));
-        Assert.Equal(stage == "invoked", await MemberActionStart.HasOutstandingForRemovalAsync(db, id, grant, ct));
+        Assert.Equal(stage == "pending", await MemberActionStart.HasPendingForChangeAsync(db, id, grant, ct));
+        Assert.Equal(stage is "pending" or "invoked",
+            await MemberActionStart.HasOutstandingForRemovalAsync(db, id, grant, ct));
         var page = Assert.IsType<MemberOpeningRecovery.Page>(await new MemberOpeningRecovery(factory)
             .ReadAsync(start.OrganizationId, id, grant, ct: ct));
         Assert.Null(page.Next);
@@ -73,9 +90,16 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.False(item.DisputedResponse);
         Assert.Equal(stage == "confirmed" ? MemberOpeningRecovery.ResponseHistory.AllReturned
             : MemberOpeningRecovery.ResponseHistory.Pending, item.ResponseWrites);
-        Assert.Null(await db.Set<MemberActivation>().Where(a => a.Id == id)
-            .Select(a => a.InvalidationCompletedAt).SingleAsync(ct));
-        return new(initial.ConfirmedAt.Value, write.ReservedAt, output.InvokedAt.Value,
-            output.FinishedAt, write.ConfirmedAt);
+        // The owner closed this assignment. Retiring its activation is separate
+        // maintenance work, which this process never runs.
+        Assert.True(await db.ClosedRecipientActivations().AnyAsync(candidate => candidate == id, ct));
+        var work = await db.Set<MemberInvalidationProgress>().AsNoTracking().SingleAsync(w => w.ActivationId == id, ct);
+        Assert.Equal(start.OrganizationId, work.OrganizationId);
+        Assert.Null(work.ClaimId);
+        AssertFreshAssignmentScan(work);
+        var activation = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == id, ct);
+        Assert.Null(activation.InvalidationCompletedAt);
+        return new(ReadStartHistory(start), ReadWriteHistory(initial), ReadWriteHistory(write),
+            output.Digest, output.InvokedAt, output.FinishedAt, activation.AssignmentId, work.DueAt);
     }
 }

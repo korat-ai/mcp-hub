@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 from tempfile import TemporaryDirectory
 import unittest
@@ -33,6 +34,8 @@ def trx(method, *, outcome="Passed", total=1, extra_result=False):
 
 def writer_exit_fixture(pair):
     for name, expected in {
+        "pending.off": b"invocation-not-recorded",
+        "pending.on": b"invocation-not-recorded",
         "invoked.off": b"progress-not-recorded",
         "invoked.on": b"progress-not-recorded",
         "returned.off": b"returned-pending",
@@ -511,7 +514,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     start_exit.assert_called_once_with(pair)
                     recovery_exit.assert_called_once_with(pair)
                     self.assertIn("Verified three action worker exits and one lost acknowledgement without a repeated call\n", errors.getvalue())
-                    self.assertIn("Verified HTTP writer exit at three checkpoints with telemetry off and on\n", errors.getvalue())
+                    self.assertIn("Verified HTTP writer exit at four checkpoints with telemetry off and on\n", errors.getvalue())
                     self.assertIn("Verified recovery in a new process for pending and skipped actions with released and expired claims\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
@@ -544,8 +547,14 @@ class EmployeeProcessTests(unittest.TestCase):
             pair = Path(directory)
             writer_exit_fixture(pair)
             start_exit_fixture(pair)
-            (pair / "writer-exit.confirmed.on").unlink()
-            self.assert_rehearsal_rejects_receipt(pair, r"^Missing writer exit confirmation for confirmed\.on$")
+            for stage in ("pending.off", "pending.on", "confirmed.on"):
+                with self.subTest(stage=stage):
+                    receipt = pair / f"writer-exit.{stage}"
+                    expected = receipt.read_bytes()
+                    receipt.unlink()
+                    self.assert_rehearsal_rejects_receipt(pair,
+                        rf"^Missing writer exit confirmation for {re.escape(stage)}$")
+                    receipt.write_bytes(expected)
 
     def test_rehearsal_with_invalid_start_exit_receipt_emits_no_success(self):
         with TemporaryDirectory() as directory:
@@ -613,6 +622,7 @@ class EmployeeProcessTests(unittest.TestCase):
             method = "EmployeeProcessOperator"
             path = root / f"failure.{method}"
             for detail in (b"start-exit.invoked timeout StartExitChild.cs:9",
+                           b"writer-exit.pending.off timeout WriterExitChild.cs:47",
                            b"recovery-exit.pending cancelled unknown",
                            b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
                 path.write_bytes(detail)
