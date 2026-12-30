@@ -100,17 +100,30 @@ hold an earlier send or the receiving check. The
 exercise the registered callback. The
 [application cases](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverFrame.cs)
 distinguish member withdrawal from owner removal. In the latter case,
-two local NATS connections carry synthetic markers. A close follows the
-withheld frame on the same subscription. The test checks the colleague's
-reply before releasing the first writer, then observes the close. It
-reinvites the employee, approves a new connection and verifies that only
-the fresh reply reaches the new writer.
+two local NATS connections carry synthetic markers. A payload-limit notice
+and a close follow the withheld frame on the same subscription. The test
+checks the colleague's reply before releasing the first writer and observes
+both controls on the original binding. After reapproval it sends the old
+messages to the new address. Only the fresh reply and its two matching
+controls reach the new writer. The receiver relies on the registration
+contract without a separate broker round trip from the test.
+
+The [registration cases](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverRegistration.cs)
+pause subscription setup while the owner removes an assignment or the
+employee withdraws. Setup returns just before or after the worker asks
+the original receiver to stop. A separate pause holds unsubscribe while
+the employee receives a fresh approval. The colleague and the new receiver
+can each receive a reply. Recovery still waits for the original subscription.
+With the other obligations settled, successful disposal permits one
+completion and audit record. Failed disposal leaves recovery waiting for
+confirmation. These cases use the application and PostgreSQL with controlled
+transport callbacks, independently of the NATS delivery case above.
 
 Run with the [isolated PostgreSQL and NATS fixtures](member-receiver-stop.md#reproduce-on-synthetic-data).
 
 ```sh
 dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
-  --filter 'FullyQualifiedName~.OrganizationPublicationWebTests.ReceiverFrame|FullyQualifiedName~.OrganizationPublicationWebTests.ConsumerDispatch|FullyQualifiedName~.OrganizationPublicationWebTests.ReceiverBroker|FullyQualifiedName~MemberFrame_|FullyQualifiedName~InitializedMemberAggregatorAdmitsBackendFramesBeforeOnDelivery'
+  --filter 'FullyQualifiedName~.OrganizationPublicationWebTests.ReceiverFrame|FullyQualifiedName~.OrganizationPublicationWebTests.ReceiverRegistration|FullyQualifiedName~.OrganizationPublicationWebTests.ConsumerDispatch|FullyQualifiedName~.OrganizationPublicationWebTests.ReceiverBroker|FullyQualifiedName~MemberFrame_|FullyQualifiedName~InitializedMemberAggregatorAdmitsBackendFramesBeforeOnDelivery'
 ```
 
 These tests stop at the application writer. [Transfer history](member-transfer-history.md)

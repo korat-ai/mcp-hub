@@ -1495,6 +1495,9 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback"),
             (web, "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders"),
             (web, "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed"),
+            (web, "ReceiverFrameOwnerRemovalWithholdsQueuedDataWhilePeerContinuesOverNats"),
+            *((web, f'ReceiverRegistrationKeepsRemovalPendingUntilTheOriginalInboxReturns(self: {self_removal}, setup: "{setup}")')
+              for self_removal in (False, True) for setup in ("before stop", "after stop", "failed unsubscribe")),
             (web, "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet"),
             (web, "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards"),
             (web, "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope"),

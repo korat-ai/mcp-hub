@@ -114,6 +114,9 @@ PRODUCT_CASES = {
         "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders",
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
         "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
+        "ReceiverFrameOwnerRemovalWithholdsQueuedDataWhilePeerContinuesOverNats",
+        *(("ReceiverRegistrationKeepsRemovalPendingUntilTheOriginalInboxReturns", f'self: {self_removal}, setup: "{setup}"')
+          for self_removal in (False, True) for setup in ("before stop", "after stop", "failed unsubscribe")),
         "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet",
         "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards",
         "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope",
