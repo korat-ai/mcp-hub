@@ -121,6 +121,8 @@ PRODUCT_CASES = {
         "ServiceHttpFinalReplyCancelsPendingNotificationOutput",
         "ServiceHttpFinalReplyRefusesAnEndedActionOnceAfterTheGetWindowExpires",
         *(("ServiceHttpFinalReplyLeavesTheAdmittedLocalWriteAlone", f'owner: {value}') for value in (True, False)),
+        *(("ServiceHttpReplyKeepsItsTurnBehindAnotherSession", f"owner: {owner}, ended: {ended}")
+          for owner in (False, True) for ended in (False, True)),
         "ServiceHttpOwnerReceivesFinalReplyDuringNotificationDrain",
         "ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream",
         "ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications",
@@ -605,6 +607,8 @@ PRODUCT_CASES = {
         "TransferInboxSkipsIneligibleEnvelopesAndKeepsReading",
     ),
     f"{AUTH_PROJECT}.SessionRoutingTableTests": (
+        *(("HttpReplyWaitingForASiblingStaysWithItsOriginalReceiver", f'outcome: "{outcome}"')
+          for outcome in ("withdraw", "replace", "stop")),
         *(("NatsEmployeeRegistrationWaitsForConfirmationAndCancelsOnlyItsOwnInboxes", f'stage: "{stage}"')
           for stage in ("connection", "transfer", "reply", "readiness")),
         *(("NatsEmployeeRegistrationRejectsAnInboxClosedDuringFinalConfirmation", f'closed: "{closed}"')

@@ -297,6 +297,15 @@ kind of session on its first authorized request.
 3. Check each employee response or notification again after acquiring the
    local writer or just before backplane publication. Propagate cancellation
    into routing and verify the original worker, connection and destination.
+   For an employee, an ordinary HTTP reply and the last reply after a 404
+   wait for their turn on the original connection while the session is alive.
+   A sibling's write does not consume the five seconds for the fresh permission
+   check. After the wait, check the original registration before authorization
+   and again before admission. A replacement cannot receive the queued reply.
+   Stopping the waiting employee session does not cancel the sibling's admitted
+   write. The existing limit for employee notifications (GET or POST) and
+   publisher output applies to acquiring the local connection's writer. It
+   does not bound earlier waits in the session's own output queue.
    A temporary delivery failure alone leaves the subscription in place.
 4. On loss of authority, stop admission and signal both lifetimes before
    waiting for persistence or the terminal notice. Keep the closed inbox
