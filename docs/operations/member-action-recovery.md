@@ -184,9 +184,9 @@ simultaneous mixed-version servers, installed clients or a deployed release.
 
 ### Rehearse a logical restore
 
-The same command also runs four cases on the candidate version, using
+The same command also runs six cases on the candidate version, using
 `pg_dump` and [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html)
-from the PostgreSQL 16 binary directory. In two cases the employee withdraws
+from the PostgreSQL 16 binary directory. In four cases the employee withdraws
 an approved request. In the other two the owner revokes that approval.
 Both paths leave the request in the same state, `withdrawn`. Check the actor
 and action in the request history, who revoked the grant, and the reason
@@ -203,12 +203,22 @@ These labels locate the failed check. They give no evidence that recovery comple
 Before recovery the test compares the original request, grant, start,
 withdrawal, queue, schedule, handles, receiver confirmations, HTTP execution
 records and audit history. It checks the audit chain again after recovery.
-The original events and receiver confirmations must stay unchanged for both actors.
+The original events and receiver confirmations must stay unchanged in every case.
 
 - If the original worker did not confirm whether it ran the action, the
   removal must still need confirmation. No completion event may appear.
 - If the worker recorded that it skipped the action, recovery must finish
   the removal and add exactly one completion event.
+
+The employee withdrawal runs both ways with an outstanding claim on the recovery
+queue. After the worker exits, the source database must still show time left
+on the claim. The restored record must retain its ID and original deadline.
+The transfer itself can take longer than the lease. The replacement waits
+for PostgreSQL to reach the stored deadline if needed. Before taking over,
+it checks that the expired claim can no longer save progress, record a
+decision or complete the withdrawal. Each case requires a separate result
+for those checks. No business action is retried. The restart and version
+handover tests separately check that a worker cannot take over early.
 
 This checks a stopped test installation with synthetic data. It cannot
 detect writes missing from an older backup or prove safe recovery during

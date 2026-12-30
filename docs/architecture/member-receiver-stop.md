@@ -203,6 +203,18 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   share PostgreSQL and exercise a held HTTP write through TestServer with
   synthetic backend adapters. These are separate tests in one process per
   case. Neither exercises an actual Orleans cluster or a desktop client.
+- [Owner continuity](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.OwnerDelivery.cs)
+  uses one owner grant and a single bound writer for the same service.
+  Each reply checks the session both in memory and in PostgreSQL, looks up
+  the original active grant and reads a distinct marker from that writer.
+  In [queued delivery](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.QueuedRemoval.cs)
+  the marker crosses a separate NATS connection before removal, while the
+  employee's first write is held and the next is queued, and after cleanup
+  runs. In the process rehearsal the owner stays in the supervisor. Four
+  markers travel locally before removal, while the original receiver is
+  still alive after removal, after it exits and after a new worker checks
+  the missing receipt. These tests observe delivery to a synthetic writer.
+  Reading a document in an installed application remains a separate check.
 - [Hosted recovery](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.PilotWorker.cs)
   uses a two-silo Orleans test cluster, a live NATS subscription and a replacement
   HTTPS host running the normal background service. It covers an opening whose

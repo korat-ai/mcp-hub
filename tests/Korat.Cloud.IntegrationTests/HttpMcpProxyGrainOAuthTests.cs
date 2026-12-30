@@ -186,6 +186,29 @@ public sealed class HttpMcpProxyGrainOAuthTests(KoratIntegrationFixture fixture)
         Assert.Equal(2, toolsCallHits); // the 401 attempt + the retry — not more
     }
 
+    /// <summary>A renewal only replaces the sign-in that it renewed, and that can itself be a renewed one.</summary>
+    [Fact]
+    public async Task TwoRenewalsInARow_LoseNoCall()
+    {
+        var calls = 0;
+        using var stub = await StartStubAsync((_, method, id) =>
+            method == "tools/call" && Interlocked.Increment(ref calls) is 1 or 3
+                ? (401, null)
+                : (200, $$$$"""{"jsonrpc":"2.0","id":{{{{id}}}},"result":{}}"""));
+        var (server, sessionId, connectionId, writer) = await SetUpOAuthConsumerSessionAsync(
+            stub.Url, "at-first", "rt-first", DateTimeOffset.UtcNow.AddHours(1), $"{stub.Url}/token", "client-1", null);
+        var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+
+        for (var renewals = 1; renewals <= 2; renewals++)
+        {
+            await proxy.DispatchFrameAsync(
+                Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}"""), connectionId, sessionId, default);
+            var answer = await writer.ReadNextAsync(PushTimeout);
+            Assert.True(JsonSerializer.Deserialize<JsonElement>(answer.Frame.Ciphertext.ToByteArray()).TryGetProperty("result", out _));
+            Assert.Equal(renewals, stub.TokenCallCount);
+        }
+    }
+
     [Fact]
     public async Task RefreshFailure_InvalidGrant_FlipsToNeedsReauth()
     {
