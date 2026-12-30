@@ -15,6 +15,59 @@ from test_employee_processes import recovery_exit_fixture, trx
 
 
 class EmployeeVersionTests(unittest.TestCase):
+    def test_restore_supervisor_names_only_the_current_case_and_preserves_child_diagnostics(self):
+        with TemporaryDirectory() as folder:
+            pair = Path(folder)
+            marker = pair / "checking.restore"
+            process = Mock()
+            process.wait.return_value = 1
+            env = {"LOCAL_PAIR_DIR": folder}
+            with patch.object(workers, "start", return_value=process), patch.object(workers, "stop"):
+                for method, role in (("PrepareWithdrawalRestore", "exit"), ("ResumeRestoredWithdrawal", "resume")):
+                    for case in versions.RESTORE_OUTCOMES:
+                        with self.subTest(method=method, case=case):
+                            marker.write_text(case)
+                            with self.assertRaises(RuntimeError) as error:
+                                versions.run(["dotnet"], env, method, 300)
+                            self.assertEqual(str(error.exception), f"{method} failed (case {case})")
+                            for prefix, detail in (("failure", "assertion RecoveryExitChild.cs:42"),
+                                                   ("checking", "incomplete unknown")):
+                                child = pair / f"{prefix}.EmployeeProcessOperator"
+                                line = f"recovery-{role}.{case} {detail}"
+                                child.write_text(line)
+                                with self.assertRaises(RuntimeError) as error:
+                                    versions.run(["dotnet"], env, method, 300)
+                                self.assertEqual(str(error.exception), f"{method} failed ({line})")
+                                child.unlink()
+
+    def test_restore_case_is_never_guessed_from_invalid_or_unrelated_metadata(self):
+        with TemporaryDirectory() as folder:
+            pair = Path(folder)
+            marker = pair / "checking.restore"
+            process = Mock()
+            process.wait.return_value = 1
+            env = {"LOCAL_PAIR_DIR": folder}
+            method = "ResumeRestoredWithdrawal"
+            with patch.object(workers, "start", return_value=process), patch.object(workers, "stop"):
+                for data in (None, b"", b"pending\n", b"pending private", b"\xff", b"held-unknown", b"A" * 1025):
+                    if data is not None:
+                        marker.write_bytes(data)
+                    with self.subTest(data=data), self.assertRaisesRegex(RuntimeError, "^ResumeRestoredWithdrawal failed$"):
+                        versions.run(["dotnet"], env, method, 300)
+                marker.write_text("pending")
+                (pair / "failure.EmployeeProcessOperator").write_text("unrecognized private details")
+                with self.assertRaisesRegex(RuntimeError, "^NewerStartOlderRecovery failed$"):
+                    versions.run(["dotnet"], env, "NewerStartOlderRecovery", 300)
+                process.wait.side_effect = subprocess.TimeoutExpired("private command", 300, output=b"private")
+                with self.assertRaises(TimeoutError) as error:
+                    versions.run(["dotnet"], env, method, 300)
+                self.assertEqual(str(error.exception), "ResumeRestoredWithdrawal exceeded 300s (case pending)")
+                marker.unlink()
+                (pair / "unrelated").write_text("pending")
+                marker.symlink_to(pair / "unrelated")
+                with self.assertRaisesRegex(TimeoutError, "^ResumeRestoredWithdrawal exceeded 300s$"):
+                    versions.run(["dotnet"], env, method, 300)
+
     def test_build_timeout_keeps_the_deadline_and_stops_the_process_group(self):
         process = Mock()
         process.wait.side_effect = subprocess.TimeoutExpired("private command", 420, output=b"private output")

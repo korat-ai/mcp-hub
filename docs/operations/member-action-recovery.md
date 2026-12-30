@@ -191,6 +191,12 @@ employee withdraws it, and the original worker exits. The test takes each
 snapshot **after the last start and withdrawal**, with no writers running.
 It discards the source cluster before restoring to a fresh private cluster.
 
+If the supervisor stops during a case, look for the case name beside
+`PrepareWithdrawalRestore` or `ResumeRestoredWithdrawal`. For example,
+`pending` identifies an employee withdrawal awaiting confirmation.
+A child failure can instead identify the worker step and source line.
+These labels locate the failed check. They give no evidence that recovery completed.
+
 Before recovery the test compares the original request, grant, start,
 withdrawal, queue, schedule, handles, receiver confirmations, HTTP execution
 records and audit history. It checks the audit chain again after recovery.
