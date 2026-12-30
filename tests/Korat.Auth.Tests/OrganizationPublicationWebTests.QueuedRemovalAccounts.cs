@@ -8,7 +8,8 @@ public sealed partial class OrganizationPublicationWebTests
 {
     private sealed record QueuedRemovalAccounts(Guid Organization, SharingSpace Space, Guid Assignment,
         RegisteredRunbookApproval Member, RegisteredRunbookApproval Peer, Func<Task> Revoke,
-        Func<Task<RegisteredRunbookApproval>> Reapprove, Func<Task> CheckReapproved);
+        Func<Task<RegisteredRunbookApproval>> Reapprove, Func<Task> CheckReapproved,
+        Func<HttpClient, Task<RegisteredRunbookApproval>>? ApproveSibling);
 
     private static async Task<QueuedRemovalAccounts> OpenQueuedRemovalAccountsAsync(WebApplication writer,
         WebApplication reader, HttpClient client, Account owner, Account reviewer, Account employee,
@@ -47,7 +48,8 @@ public sealed partial class OrganizationPublicationWebTests
             var approval = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, employee,
                 published, clock, RevokeApprovalAsync);
             request = Assert.Single((await ReadRequestsAsync(employee)).Sent,
-                row => row.PublicationId == published && row.Status == "approved");
+                row => row.PublicationId == published && row.Status == "approved" && row.ClientId == ConsentClientId);
+            Assert.Equal(approval.RequestId, request.Id);
             return (approval, request);
         }
 
@@ -67,6 +69,20 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.NotEqual(member.Opening.Pin.GrantId, peer.Opening.Pin.GrantId);
         var reapprovedAssignment = assignment;
         RequestRow? replacement = null;
+        RegisteredRunbookApproval? sibling = null;
+        const string siblingClient = "synthetic-other-receiver";
+
+        async Task<RegisteredRunbookApproval> ApproveSiblingAsync(HttpClient otherClient)
+        {
+            Assert.Null(sibling);
+            await RegisterConsentClientAsync(writer, siblingClient);
+            clock.Now += TimeSpan.FromMilliseconds(10);
+            sibling = await ApproveRegisteredRunbookAsync(writer, reader, otherClient, owner, employee,
+                publication, clock, () => throw new InvalidOperationException("The other app stays open."),
+                clientId: siblingClient);
+            Assert.NotEqual(originalRequest.Id, sibling.RequestId);
+            return sibling;
+        }
 
         async Task AssertMembershipAsync(Guid? currentAssignment)
         {
@@ -93,18 +109,20 @@ public sealed partial class OrganizationPublicationWebTests
         async Task AssertWithdrawalHistoryAsync()
         {
             if (removal == RemovalScope.Assignment) return;
-            var expected = new List<(Guid Id, string Status, Guid PublicationId)>
+            var expected = new List<(Guid Id, string Status, Guid PublicationId, string ClientId)>
             {
-                (originalRequest.Id, "withdrawn", publication)
+                (originalRequest.Id, "withdrawn", publication, ConsentClientId)
             };
             if (replacement is not null)
-                expected.Add((replacement.Id, "approved", publication));
+                expected.Add((replacement.Id, "approved", publication, ConsentClientId));
+            if (sibling is not null)
+                expected.Add((sibling.RequestId, "approved", publication, siblingClient));
             var sent = (await ReadRequestsAsync(employee)).Sent;
             var received = (await ReadRequestsAsync(owner)).Received.Where(row => row.EmployeeId == employee.Id);
             Assert.Equal(expected.OrderBy(row => row.Id),
-                sent.Select(row => (row.Id, row.Status, row.PublicationId)).OrderBy(row => row.Id));
+                sent.Select(row => (row.Id, row.Status, row.PublicationId, row.ClientId)).OrderBy(row => row.Id));
             Assert.Equal(expected.OrderBy(row => row.Id),
-                received.Select(row => (row.Id, row.Status, row.PublicationId)).OrderBy(row => row.Id));
+                received.Select(row => (row.Id, row.Status, row.PublicationId, row.ClientId)).OrderBy(row => row.Id));
         }
 
         async Task CheckReapprovedAsync()
@@ -169,6 +187,6 @@ public sealed partial class OrganizationPublicationWebTests
         }
 
         return new(space.OrganizationId!.Value, space, assignment, member, peer, RevokeAsync, ReapproveAsync,
-            CheckReapprovedAsync);
+            CheckReapprovedAsync, removal == RemovalScope.OwnerRevocation ? ApproveSiblingAsync : null);
     }
 }
