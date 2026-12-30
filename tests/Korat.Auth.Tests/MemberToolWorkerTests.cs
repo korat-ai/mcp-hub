@@ -190,8 +190,9 @@ public sealed class MemberToolWorkerTests
         var change = HttpMcpMessage.Parse("""{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}""");
         // Exercise only the local callback boundary. No request or stream is opened.
         using var client = new HttpMcpClient(new HttpClient(), "https://example.invalid/",
-            (notification, source, ct) =>
+            (notification, source, ofLoop, ct) =>
             {
+                Assert.False(ofLoop);
                 Assert.Equal(change.Method, notification.Method);
                 Assert.Equal(HttpMethod.Post, source);
                 sibling.ReceiveChange(source);

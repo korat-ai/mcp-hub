@@ -75,6 +75,68 @@ public sealed partial class OrganizationPublicationWebTests
         return 5;
     }
 
+    // The start returned normally. The worker is still inside the synthetic
+    // HTTP handler when its supervisor observes it and stops the process.
+    private sealed record RunningReady(int Pid, string Database, Guid Running, Guid Waiting, Guid Peer) : IExitCheckpoint;
+    private const int RunningRequest = 393, WaitingRequest = 394;
+
+    private static async Task<int> RunInFlightExitChildAsync()
+    {
+        await WithQueuedEmployeesAsync((anna, boris, _, _) =>
+            WithQueuedConnectionAsync(anna, async (source, queue) =>
+            {
+                var ct = source.Token;
+                var ticket = await QueuedTicketAsync(source);
+                var first = QueuedOffer(ticket, RunningRequest);
+                var next = QueuedOffer(ticket, WaitingRequest);
+                var entered = NewStopSignal();
+                var hold = NewStopSignal();
+                queue.HoldResponse = (id, _) =>
+                {
+                    Assert.Equal(RunningRequest, id);
+                    entered.SetResult();
+                    // Cancellation of the request must not release the handler before process exit.
+                    return hold.Task;
+                };
+                try
+                {
+                    await queue.SendAsync(first);
+                    await entered.Task.WaitAsync(ct);
+                    await AssertStartedAsync(source, first);
+                    var waiting = queue.ForwardAsync(next);
+                    await queue.WaitForEnqueueAsync(next);
+                    Assert.False(waiting.IsCompleted);
+
+                    // The same request number on another grant must still complete.
+                    await WithQueuedConnectionAsync(boris, async (peer, reads) =>
+                    {
+                        var selection = await QueuedTicketAsync(peer);
+                        Assert.Equal(ticket.Name, selection.Name);
+                        Assert.NotEqual(ticket.Admission.Pin.GrantId, selection.Admission.Pin.GrantId);
+                        var independent = QueuedOffer(selection, WaitingRequest);
+                        await reads.SendAsync(independent);
+                        await reads.ReplyAsync(WaitingRequest, allowed: true);
+                        Assert.Equal(independent, Assert.Single(reads.ReturnedReplies).Dispatch);
+                        await AssertStartedAsync(peer, independent);
+                        reads.AssertReceived(peer, WaitingRequest);
+
+                        Assert.False(waiting.IsCompleted);
+                        queue.AssertReceived(source, RunningRequest);
+                        Assert.Empty(queue.OfferedReplies);
+                        queue.AssertNoReply();
+                        queue.AssertNoOrdinaryReply();
+                        var ready = new RunningReady(Environment.ProcessId,
+                            source.Card.Db.Database.GetDbConnection().Database,
+                            first.AttemptId, next.AttemptId, independent.AttemptId);
+                        Signal(StartReadyFile("running"), JsonSerializer.Serialize(ready));
+                        await hold.Task.WaitAsync(ct);
+                    });
+                }
+                finally { hold.TrySetResult(); }
+            }));
+        return 5;
+    }
+
     // Keep the original worker alive for this control. Losing only the first
     // acknowledgement must repeat the conditional update, never the invocation.
     private static Task CheckReconfirmedStartAsync()

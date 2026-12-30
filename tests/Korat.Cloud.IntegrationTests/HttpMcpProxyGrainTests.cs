@@ -951,6 +951,59 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
         Assert.Equal("sse-ok", responseJson.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
     }
 
+    // Eviction lets a running request finish. The change inside its POST belongs to
+    // the request, so both the change and the reply still reach the app.
+    [Fact]
+    public async Task EvictAsync_KeepsAChangeAndTheReplyOfTheRunningRequest()
+    {
+        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stub = await StartStubMcpServerAsync(async ctx =>
+        {
+            var request = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+            if (request.GetProperty("method").GetString() == "initialize")
+            {
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}""");
+                return;
+            }
+            if (request.GetProperty("method").GetString() == "notifications/initialized")
+            {
+                ctx.Response.StatusCode = StatusCodes.Status202Accepted;
+                return;
+            }
+            Assert.Equal("tools/call", request.GetProperty("method").GetString());
+            Assert.Equal("read_runbook", request.GetProperty("params").GetProperty("name").GetString());
+            called.TrySetResult();
+            await answer.Task.WaitAsync(ctx.RequestAborted);
+            ctx.Response.ContentType = "text/event-stream";
+            await ctx.Response.WriteAsync("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n" +
+                "data: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Synthetic rollback runbook\"}]}}\n\n");
+        });
+        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, null);
+        var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+        try
+        {
+            await proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes(
+                """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_runbook","arguments":{}}}"""),
+                connection, session, default);
+            await called.Task.WaitAsync(PushTimeout);
+            await proxy.EvictAsync();
+            answer.TrySetResult();
+
+            var change = JsonSerializer.Deserialize<JsonElement>((await writer.ReadNextAsync(PushTimeout)).Frame.Ciphertext.ToByteArray());
+            Assert.Equal("notifications/tools/list_changed", change.GetProperty("method").GetString());
+            var reply = JsonSerializer.Deserialize<JsonElement>((await writer.ReadNextAsync(PushTimeout)).Frame.Ciphertext.ToByteArray());
+            Assert.Equal(3, reply.GetProperty("id").GetInt32());
+            Assert.Equal("Synthetic rollback runbook", reply.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
+        }
+        finally
+        {
+            answer.TrySetResult();
+            await proxy.CloseConsumerSessionAsync(session);
+        }
+    }
+
     /// <summary>
     /// Fable-gate FIX 1 (T4 unhappy-path hardening, [BLOCKER]): the SSE reader must bound the
     /// per-message size at the STREAM level, not just after a completed "line" returns from

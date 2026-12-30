@@ -51,6 +51,7 @@ def start_exit_fixture(pair):
         "reserved": b"pending-before-invocation",
         "invoked": b"pending-after-invocation",
         "committed": b"started-without-ack",
+        "running": b"started-queued-peer-returned",
         "reconfirmed": b"started-one-call",
     }.items():
         (pair / f"start-exit.{name}").write_bytes(expected)
@@ -513,7 +514,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     writer_exit.assert_not_called()
                     start_exit.assert_not_called()
                     recovery_exit.assert_not_called()
-                    self.assertNotIn("Verified three action worker exits", errors.getvalue())
+                    self.assertNotIn("Verified four action worker exits", errors.getvalue())
                     self.assertNotIn("Verified HTTP writer exit", errors.getvalue())
                     self.assertNotIn("Verified recovery in a new process", errors.getvalue())
                     self.assertNotIn("Verified receiver recovery", errors.getvalue())
@@ -522,7 +523,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     writer_exit.assert_called_once_with(pair)
                     start_exit.assert_called_once_with(pair)
                     recovery_exit.assert_called_once_with(pair)
-                    self.assertIn("Verified three action worker exits and one lost acknowledgement without a repeated call\n", errors.getvalue())
+                    self.assertIn("Verified four action worker exits and one lost acknowledgement without a repeated call\n", errors.getvalue())
                     self.assertIn("Verified HTTP writer exit at four checkpoints with telemetry off and on\n", errors.getvalue())
                     self.assertIn("Verified recovery in a new process for pending and skipped actions with released and expired claims\n", errors.getvalue())
                     self.assertIn("Verified receiver recovery before and after the original drain confirmation\n", errors.getvalue())
@@ -573,11 +574,14 @@ class EmployeeProcessTests(unittest.TestCase):
             pair = Path(directory)
             writer_exit_fixture(pair)
             start_exit_fixture(pair)
-            receipt = pair / "start-exit.committed"
-            receipt.unlink()
-            self.assert_rehearsal_rejects_receipt(pair, "^Missing start exit confirmation for committed$")
-            receipt.write_bytes(b"started-one-call")
-            self.assert_rehearsal_rejects_receipt(pair, "^Unexpected start exit confirmation for committed$")
+            for stage in ("committed", "running"):
+                receipt = pair / f"start-exit.{stage}"
+                original = receipt.read_bytes()
+                receipt.unlink()
+                self.assert_rehearsal_rejects_receipt(pair, f"^Missing start exit confirmation for {stage}$")
+                receipt.write_bytes(b"started-one-call")
+                self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected start exit confirmation for {stage}$")
+                receipt.write_bytes(original)
 
     def test_rehearsal_without_all_four_valid_recovery_exit_receipts_emits_no_success(self):
         with TemporaryDirectory() as directory:
@@ -660,6 +664,7 @@ class EmployeeProcessTests(unittest.TestCase):
                            b"receiver-exit.neighbors assertion ReceiverExitChild.cs:26",
                            b"receiver-resume.neighbors timeout unknown",
                            b"writer-exit.pending.off timeout WriterExitChild.cs:47",
+                           b"start-exit.running assertion StartExitChild.cs:92",
                            b"recovery-exit.pending cancelled unknown",
                            b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
                 path.write_bytes(detail)
