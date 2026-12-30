@@ -276,6 +276,19 @@ session, because its requests may still work. This applies to owners too.
   list change invalidates earlier selections for the grant before the write,
   including when the application cannot receive the update.
 
+The [withdrawn action test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EndedAction.cs)
+holds the response to one accepted tool call until the caller cancels it.
+The simulated server then returns 404. The worker closes that session
+without another request, without sending the action again and without
+delivering a reply for the cancelled call.
+
+The [linked cancellation test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EndedNotification.cs)
+adds an observer to the active notification lifetime. It asks the original
+worker to retire after the server ended the session but before cancellation
+reaches the observer. The notification side must leave closure to the
+worker that still owes the caller a reply. This exercises the retirement
+decision directly. It does not drive a real renewal timer through that gap.
+
 ### Quiet HTTP sessions and pending responses
 
 An employee can have a service subscription even when the agent sends no

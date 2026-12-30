@@ -1521,6 +1521,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns'),
             (web, 'ServiceHttpReconnectInvalidatesThePreviousToolList'),
             (web, 'ServiceHttpEndedActionRefusesOnceAndClosesItsOriginalSession'),
+            (web, 'ServiceHttpEndedRequestKeepsTheLastReplyWhileLinkedCancellationPropagates'),
+            (web, 'ServiceHttpWithdrawnActionStillClosesItsEndedOriginalSession'),
             (web, "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback"),
             (web, "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders"),
             (web, "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed"),
