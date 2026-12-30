@@ -97,7 +97,8 @@ public interface ISpaceGrain : IGrainWithStringKey
 
     /// <summary>
     /// Lists sessions (MCP relay sessions) for this Space.
-    /// Wraps IMetadataRepository.ListSessionsAsync scoped to this Space's id.
+    /// Wraps IMetadataRepository.ListSessionsAsync scoped to this Space's id. It says which sessions
+    /// come without <paramref name="includeClosed"/>.
     /// All session reads funnel through the grain so the grain key IS the isolation boundary.
     /// </summary>
     Task<IReadOnlyList<RelaySession>> ListSessionsAsync(bool includeClosed = true);

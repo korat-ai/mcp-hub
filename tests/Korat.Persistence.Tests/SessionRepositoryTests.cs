@@ -35,6 +35,32 @@ public sealed class SessionRepositoryTests
         Assert.Single(listed);
     }
 
+    /// <summary>A restarted grain closes its session silently, so the hubs still carry it for a while.</summary>
+    [Fact]
+    public async Task ListSessions_WithoutClosedOnes_KeepsThoseThatWereJustClosedSilently()
+    {
+        var repository = _fixture.CreateRepository();
+        var spaceId = SpaceId.New();
+        var open = await SaveAsync(null, 0);
+        var silent = await SaveAsync(SessionCloseReason.ServiceRestart, 1);
+        await SaveAsync(SessionCloseReason.ServiceRestart, 60);
+        await SaveAsync(SessionCloseReason.Completed, 1);
+
+        var listed = await repository.ListSessionsAsync(spaceId, includeClosed: false);
+
+        Assert.Equal(new[] { open, silent }.Order(), listed.Select(s => s.Id.Value).Order());
+
+        async Task<string> SaveAsync(SessionCloseReason? reason, int minutesAgo)
+        {
+            var session = CreateSession(spaceId);
+            if (reason is not null)
+                (session.Status, session.CloseReason, session.EndedAt) =
+                    (SessionStatus.Closed, reason, DateTimeOffset.UtcNow.AddMinutes(-minutesAgo));
+            await repository.UpsertSessionAsync(session);
+            return session.Id.Value;
+        }
+    }
+
     private static RelaySession CreateSession(SpaceId? spaceId = null) => new()
     {
         Id = SessionId.New(),

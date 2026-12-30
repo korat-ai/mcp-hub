@@ -86,8 +86,12 @@ normal read/write boundary for control-plane behavior:
   every instance. A session that opens meanwhile looks at the server again after
   it is saved, and is closed before the app learns its ID. Both disabling and
   enabling restart the proxy of an HTTP server, which reads the server only once.
+  If the restart fails, disabling goes on, and enabling leaves the server disabled.
 - `AgentClientGrain` owns the durable consumer-to-runtime binding.
-- `SessionGrain` owns lifecycle, route participants, and byte counters.
+- `SessionGrain` owns lifecycle, route participants, and byte counters. When it
+  restarts, it closes its session and tells nobody. The instances can go on using
+  that route until their next check, so disabling a server and revoking a
+  permission also end the sessions that were closed this way a short while ago.
 
 Do not add a direct repository read in a web/gateway path when the relevant
 grain contract already provides the scoped operation.

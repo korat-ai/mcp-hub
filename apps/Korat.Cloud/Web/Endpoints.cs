@@ -613,7 +613,7 @@ public static class McpServerEndpoints
                 try
                 {
                     SessionId[] open = [.. (await grain.ListSessionsAsync(includeClosed: false))
-                        .Where(s => s.McpServerId == server.Id && s.Status is SessionStatus.Active or SessionStatus.Opening)
+                        .Where(s => s.McpServerId == server.Id)
                         .Select(s => s.Id)];
                     found = open.Length;
                     unconfirmed = await terminator.TerminateSessionsAsync(open, SessionCloseReason.ServerDisabled);

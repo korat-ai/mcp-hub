@@ -821,9 +821,9 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
     }
 
     /// <summary>
-    /// 022/Step-A: returns the Active/Opening session ids opened under the matching grants, by the
-    /// persisted RelaySession.GrantId. The caller terminates them so that no session remains live
-    /// against a revoked grant.
+    /// 022/Step-A: returns the ids of the sessions opened under the matching grants, by the persisted
+    /// RelaySession.GrantId, if they may still carry messages. The caller terminates them so that no
+    /// session remains live against a revoked grant.
     /// </summary>
     private async Task<IReadOnlyList<SessionId>> FindLiveSessionsAsync(Func<Grant, bool> match)
     {
@@ -834,8 +834,7 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         var spaceId = new SpaceId(this.GetPrimaryKeyString());
         var sessions = await repository.ListSessionsAsync(spaceId, includeClosed: false, CancellationToken.None);
         return sessions
-            .Where(s => grantIds.Contains(s.GrantId)
-                && s.Status is SessionStatus.Active or SessionStatus.Opening)
+            .Where(s => grantIds.Contains(s.GrantId))
             .Select(s => s.Id)
             .ToList();
     }

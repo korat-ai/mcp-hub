@@ -469,6 +469,9 @@ public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContex
         return record is null ? null : EntityMapping.ToDomain(record);
     }
 
+    // The hubs look for closed sessions every minute, but one that is slow to answer can delay that.
+    private static readonly TimeSpan SilentCloseLasts = TimeSpan.FromMinutes(10);
+
     public async Task<IReadOnlyList<RelaySession>> ListSessionsAsync(
         SpaceId spaceId,
         bool includeClosed = true,
@@ -477,7 +480,11 @@ public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContex
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var query = db.Sessions.Where(s => s.SpaceId == spaceId.Value);
         if (!includeClosed)
-            query = query.Where(s => s.Status != SessionStatus.Closed && s.Status != SessionStatus.Failed);
+        {
+            var recently = DateTimeOffset.UtcNow - SilentCloseLasts;
+            query = query.Where(s => s.Status != SessionStatus.Closed && s.Status != SessionStatus.Failed ||
+                s.CloseReason == SessionCloseReason.ServiceRestart && s.EndedAt > recently);
+        }
         var records = await query.ToListAsync(cancellationToken);
         return records.Select(EntityMapping.ToDomain).ToList();
     }

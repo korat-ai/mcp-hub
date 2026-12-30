@@ -479,6 +479,41 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
     }
 
     /// <summary>
+    /// The grain of a session has restarted. It has closed the session in the database and told nobody, so
+    /// both hubs still carry it. It has to end all the same, and the app's other session has to go on.
+    /// </summary>
+    [Theory]
+    [InlineData(PublisherHub, "disable")]
+    [InlineData(AppHub, "disable")]
+    [InlineData(PublisherHub, "revoke")]
+    [InlineData(AppHub, "revoke")]
+    public async Task ASessionWhoseGrainHasRestarted_EndsWithTheServerOrThePermission(string hub, string action)
+    {
+        var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
+        var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value);
+        var grant = Assert.Single(await space.ListGrantsAsync());
+        var other = (await space.PublishMcpServerAsync(people.PublisherNode, "other", "echo", "x"))!;
+        var request = await space.CreateAccessRequestAsync(people.Consumer, other.Id, NodeId.New());
+        await space.ApproveAccessRequestAsync(request.Id, people.Owner);
+        using var session = await OpenAsync(people);
+        using var neighbour = await OpenAsync(people with { Server = other.Id });
+        var grain = fixture.ClusterClient.GetGrain<ISessionGrain>(session.Id);
+        await RestartAsync(grain);
+        Assert.Equal(SessionCloseReason.ServiceRestart, (await grain.GetAsync()).CloseReason);
+        await session.CallAsync("still carried");
+        using var owner = await OwnerAsync(people, hub);
+
+        if (action == "disable") await SwitchAsync(owner, people, action);
+        else (await owner.PostAsync($"/api/grants/{grant.Id.Value}/revoke", null)).EnsureSuccessStatusCode();
+
+        foreach (var peer in new[] { people.App, people.Publisher })
+            await AssertClosesAsync(peer, session.Id);
+        await SendAsync(people.App, session.Id); // nobody gets it: the next message is the answer below
+        await HeartbeatAsync(people.Publisher, people.PublisherNode);
+        await neighbour.CallAsync("after");
+    }
+
+    /// <summary>
     /// The app asks for a session just before the owner disables the server, and its hub is slow. The owner's
     /// hub does not see that session yet. It must not be open afterwards.
     /// </summary>

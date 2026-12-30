@@ -95,6 +95,11 @@ public interface IMetadataRepository
 
     Task UpsertSessionAsync(RelaySession session, CancellationToken cancellationToken = default);
     Task<RelaySession?> GetSessionAsync(SessionId id, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Without <paramref name="includeClosed"/>: the sessions that may still carry messages. Those are the
+    /// open ones and the ones that their restarted grain has closed a short while ago. It tells nobody, so a
+    /// hub that already knows the way of such a session goes on using it until its next check.
+    /// </summary>
     Task<IReadOnlyList<RelaySession>> ListSessionsAsync(SpaceId spaceId, bool includeClosed = true, CancellationToken cancellationToken = default);
 
     /// <summary>
