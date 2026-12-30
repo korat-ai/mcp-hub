@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -81,6 +82,10 @@ OWNER_REVOCATION_CASES = (
 # workflow selects only a subset of the web class and retains its narrower
 # pilot gate.
 PRODUCT_CASES = {
+    "Korat.Cli.Tests.UnixConnectorOutputTests": (
+        ("Nonblocking_output_handles_backpressure_and_reader_disconnect", "closeReader: False"),
+        ("Nonblocking_output_handles_backpressure_and_reader_disconnect", "closeReader: True"),
+    ),
     "Korat.Cli.Tests.ConnectorOutputTests": (
         ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: False"),
         ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: True"),
@@ -898,6 +903,7 @@ SUITES = {
     "Korat.Cli.Tests": (
         "MemberPublisherDispatchTests", "SessionBridgeRoutingTests", "ResolvedSpaceIdTests",
         "PublisherProcessExitTests", "ConnectorOutputTests", "ToolMetadataTests",
+        *(("UnixConnectorOutputTests",) if sys.platform in ("linux", "darwin") else ()),
     ),
     "Korat.Protocol.Tests": ("RelayFrameLegacyCompatTests",),
     "Korat.Cloud.ContractTests": (

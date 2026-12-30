@@ -28,6 +28,35 @@ if (args is ["connector-output"])
     return 0;
 }
 
+if (args is ["connector-output-nonblocking"] && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+{
+    // Process.Start created a private stdout pipe for this child. Only its write end needs the flag.
+    if (!Console.IsOutputRedirected || !NonblockingOutput.Enable())
+    {
+        Console.Error.WriteLine("could not set O_NONBLOCK on redirected stdout");
+        return 2;
+    }
+
+    using var output = Korat.Cli.Connector.ConnectorOutput.Open();
+    if (!NonblockingOutput.Enabled()) return 2;
+    Console.Error.WriteLine("ready");
+    if (await Console.In.ReadLineAsync() != "write") return 2;
+
+    try
+    {
+        var line = new byte[1024 * 1024];
+        foreach (var character in "abc")
+        {
+            Array.Fill(line, (byte)character);
+            line[^1] = (byte)'\n';
+            await output.WriteAsync(line);
+            await output.FlushAsync();
+        }
+    }
+    catch (IOException) { return NonblockingOutput.Enabled() ? 23 : 2; }
+    return NonblockingOutput.Enabled() ? 0 : 2;
+}
+
 if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
     return Keyboard.Press(key == "Ctrl+C" ? 0u : 1u, uint.Parse(target, CultureInfo.InvariantCulture));
 
@@ -100,6 +129,19 @@ if (!markerDirectory.StartsWith("publisher-child-", StringComparison.Ordinal) ||
 // The test owns this temporary directory. CreateNew never overwrites an existing file.
 using var marker = File.Open(Path.Combine(Path.GetTempPath(), markerDirectory, "eof"), FileMode.CreateNew);
 return 23;
+
+internal static class NonblockingOutput
+{
+    public static bool Enable() => FcntlSetIsNonBlocking(1, 1) == 0 && Enabled();
+    public static bool Enabled() => FcntlGetIsNonBlocking(1, out var nonblocking) == 0 && nonblocking != 0;
+
+    // The .NET Unix shim handles platform-specific O_NONBLOCK and the variadic fcntl ABI on ARM64.
+    [DllImport("System.Native", EntryPoint = "SystemNative_FcntlSetIsNonBlocking")]
+    private static extern int FcntlSetIsNonBlocking(nint fd, int isNonBlocking);
+
+    [DllImport("System.Native", EntryPoint = "SystemNative_FcntlGetIsNonBlocking")]
+    private static extern int FcntlGetIsNonBlocking(nint fd, out int isNonBlocking);
+}
 
 /// <summary>Runs a built .NET program inside this process.</summary>
 internal sealed class HostedProgram(string path) : AssemblyLoadContext

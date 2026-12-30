@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -240,6 +241,10 @@ class ProductSuiteTests(unittest.TestCase):
             ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: True"),
             ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: False"),
         ))
+        self.assertCountEqual(PRODUCT_CASES[f"{project}.UnixConnectorOutputTests"], (
+            ("Nonblocking_output_handles_backpressure_and_reader_disconnect", "closeReader: True"),
+            ("Nonblocking_output_handles_backpressure_and_reader_disconnect", "closeReader: False"),
+        ))
         required = {
             f"{project}.MemberPublisherDispatchTests",
             f"{project}.SessionBridgeRoutingTests",
@@ -248,6 +253,8 @@ class ProductSuiteTests(unittest.TestCase):
             f"{project}.ConnectorOutputTests",
             f"{project}.ToolMetadataTests",
         }
+        if sys.platform in ("linux", "darwin"):
+            required.add(f"{project}.UnixConnectorOutputTests")
         with patch("check_product_tests.subprocess.run") as run:
             main(self.results, project=project, persistence_postgres_bin=self.pg_bin)
         self.spawn.assert_not_called()
