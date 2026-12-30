@@ -1,0 +1,196 @@
+import { useState } from 'react';
+import { formatMessage, useMessages } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Field, HttpMcpServerFields, TextInput } from '@/components/domain/HttpMcpServerFields';
+import { SecretInput } from '@/components/domain/SecretInput';
+import { editFailure, useEditHttpMcpServer } from '@/hooks/useEditHttpMcpServer';
+import { getIdValue } from '@/lib/api';
+import {
+  httpMcpServerPatch, missingInEdits, movesToAnotherHost, needsSecret, savedSettings,
+  type HttpMcpServerEdits, type ServerMessageKey,
+} from '@/lib/httpMcpServer';
+import type { McpServerDto } from '@/types/api';
+import type { ConnectActionDto, PatchHttpMcpServerRequest } from '@/types/mcpServers';
+
+interface Outcome {
+  saved: ServerMessageKey[];
+  notSaved: ServerMessageKey[];
+  connect?: ConnectActionDto | null;
+}
+
+const LABELS = {
+  displayName: 'name',
+  remoteUrl: 'remoteUrl',
+  authMode: 'auth',
+  authHeaderName: 'headerName',
+  secret: 'secret',
+  clientId: 'clientId',
+} as const satisfies Partial<Record<keyof PatchHttpMcpServerRequest, ServerMessageKey>>;
+
+const sentLabels = (changes: PatchHttpMcpServerRequest) =>
+  (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter((key) => changes[key] !== undefined).map((key) => LABELS[key]);
+
+/** What the owner has to know before saving. It depends on what was changed. */
+function effects(changes: PatchHttpMcpServerRequest, oauth: boolean): ServerMessageKey[] {
+  const connection = changes.remoteUrl ?? changes.authMode ?? changes.authHeaderName;
+  const signsIn = oauth && (changes.remoteUrl ?? changes.authMode ?? changes.clientId);
+  return [
+    connection === undefined ? 'effectKeep' : 'effectSuspend',
+    ...(changes.displayName === undefined ? [] : ['effectToolNames' as const]),
+    ...(signsIn ? ['effectSignIn' as const] : []),
+    'effectEmployees',
+  ];
+}
+
+interface Props {
+  server: McpServerDto;
+  onSaved: () => void;
+}
+
+/**
+ * Edits an HTTP server. Only what the owner has touched is kept here, the rest comes from the hub, also
+ * while the form is open. A secret stays in this form until it is saved, and is never shown again.
+ */
+export function McpServerEditForm({ server, onSaved }: Props) {
+  const t = useMessages(serversMessages);
+  const [edits, setEdits] = useState<HttpMcpServerEdits>({});
+  const [refused, setRefused] = useState<ServerMessageKey | null>(null);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const save = useEditHttpMcpServer();
+
+  const settings = { ...savedSettings(server), ...edits };
+  const changes = httpMcpServerPatch(server, edits);
+  const changed = Object.keys(changes).length > 0;
+  const missing = missingInEdits(server, edits);
+  const secretChoice = edits.secretChoice ?? 'keep';
+  const otherHost = movesToAnotherHost(server, edits);
+
+  function edit(patch: HttpMcpServerEdits) {
+    setRefused(null);
+    setOutcome(null);
+    setEdits((before) => ({ ...before, ...patch }));
+  }
+
+  function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (save.isPending || missing || !changed) return;
+    setRefused(null);
+    setOutcome(null);
+    save.mutate({ serverId: getIdValue(server.id), displayName: server.displayName, changes }, {
+      onSuccess: ({ connect, notSaved }) => {
+        if (notSaved.length === 0 && connect?.authorizeUrl) {
+          window.location.href = connect.authorizeUrl;
+          return;
+        }
+        if (notSaved.length === 0 && !connect) {
+          onSaved();
+          return;
+        }
+        setOutcome({ saved: sentLabels(changes).filter((label) => !notSaved.includes(label)), notSaved, connect });
+        if (!notSaved.includes('secret')) setEdits((before) => ({ ...before, secret: undefined, secretChoice: undefined }));
+      },
+      onError: (error) => setRefused(editFailure(error)),
+    });
+  }
+
+  const list = (labels: ServerMessageKey[]) => labels.map((label) => t[label]).join(', ');
+
+  return (
+    <Card className="max-w-2xl p-3 sm:p-5">
+      {/* The fields stay as they are while saving: the hub answers for what was sent. */}
+      <form onSubmit={handleSubmit}>
+        <fieldset disabled={save.isPending} className="flex min-w-0 flex-col gap-4">
+          <HttpMcpServerFields settings={settings} onChange={edit} onUrlInvalid={() => setRefused('invalidUrl')} />
+
+          {needsSecret(settings.authMode) && server.hasSecret && (
+            <fieldset className="flex min-w-0 flex-col gap-1.5">
+              <legend className="mb-1.5 text-sm font-medium">{t.secret}</legend>
+              <p className="text-xs text-muted-foreground wrap-anywhere">
+                {formatMessage(t.secretStored, { hint: server.secretHint ?? '…' })}
+              </p>
+              {([['keep', t.secretKeep], ['replace', t.secretReplace], ['remove', t.secretRemove]] as const).map(([choice, label]) => (
+                <label key={choice} className="flex w-fit items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="mcp-http-secret-choice"
+                    checked={secretChoice === choice}
+                    onChange={() => edit({ secretChoice: choice })}
+                  />
+                  {label}
+                </label>
+              ))}
+              {secretChoice === 'remove' && <p className="text-xs text-muted-foreground">{t.secretRemoveHint}</p>}
+              {secretChoice === 'keep' && otherHost && <p className="text-xs text-destructive">{t.secretNewHost}</p>}
+            </fieldset>
+          )}
+
+          {needsSecret(settings.authMode) && (!server.hasSecret || secretChoice === 'replace') && (
+            <Field label={settings.authMode === 'bearer' ? t.bearerValue : t.headerValue} htmlFor="mcp-http-secret">
+              <SecretInput id="mcp-http-secret" value={edits.secret ?? ''} onChange={(secret) => edit({ secret })} />
+            </Field>
+          )}
+
+          {settings.authMode === 'oauth' && (
+            <>
+              <Field label={t.clientId} htmlFor="mcp-http-client-id" hint={t.clientHint}>
+                <TextInput
+                  id="mcp-http-client-id"
+                  value={edits.clientId ?? ''}
+                  onChange={(event) => edit({ clientId: event.target.value })}
+                />
+              </Field>
+              <Field label={t.clientSecret} htmlFor="mcp-http-client-secret">
+                <SecretInput
+                  id="mcp-http-client-secret"
+                  value={edits.clientSecret ?? ''}
+                  onChange={(clientSecret) => edit({ clientSecret })}
+                />
+              </Field>
+            </>
+          )}
+
+          <div role="status">
+            {changed && !outcome && (
+              <div className="space-y-1.5 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm wrap-anywhere">
+                <p className="font-semibold">{t.effects}</p>
+                <ul className="list-disc space-y-1 pl-4">
+                  {effects(changes, settings.authMode === 'oauth').map((key) => <li key={key}>{t[key]}</li>)}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {refused && <p role="alert" className="text-sm text-destructive wrap-anywhere">{t[refused]}</p>}
+          {outcome && (
+            <div role="alert" className="space-y-1.5 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm wrap-anywhere">
+              {outcome.notSaved.length > 0 && (
+                <>
+                  {outcome.saved.length > 0 && <p>{formatMessage(t.savedList, { fields: list(outcome.saved) })}</p>}
+                  <p className="font-semibold text-destructive">{formatMessage(t.notSavedList, { fields: list(outcome.notSaved) })}</p>
+                  <p>{t.notSavedHint}</p>
+                </>
+              )}
+              {outcome.connect && !outcome.connect.authorizeUrl && <p>{t.signInNotStarted}</p>}
+              {outcome.connect?.authorizeUrl && (
+                <a className="font-medium underline" href={outcome.connect.authorizeUrl}>{t.signInContinue}</a>
+              )}
+            </div>
+          )}
+          {!refused && missing && missing !== 'secretNewHost' && <p className="text-xs text-muted-foreground">{t[missing]}</p>}
+
+          <div className="flex justify-end">
+            <Button
+              type="submit"
+              className="h-auto min-h-10 w-full whitespace-normal py-1.5 text-center sm:min-h-8 sm:w-auto"
+              disabled={!changed || !!missing || save.isPending}
+            >
+              {save.isPending ? t.saving : t.save}
+            </Button>
+          </div>
+        </fieldset>
+      </form>
+    </Card>
+  );
+}

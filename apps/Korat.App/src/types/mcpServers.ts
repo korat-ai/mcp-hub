@@ -21,6 +21,7 @@ export interface CreateHttpMcpServerRequest {
 }
 
 export interface PatchHttpMcpServerRequest {
+  displayName?: string; // an older hub ignores it: compare the answer
   remoteUrl?: string;
   authMode?: McpServerAuthMode;
   authHeaderName?: string;
@@ -45,7 +46,7 @@ export interface CreatedHttpMcpServerDto {
   displayName: string;
   transport: string;
   remoteUrl: string | null;
-  authMode: string | null;
+  authMode: McpServerAuthMode | null;
   authHeaderName: string | null;
   hasSecret: boolean;
   secretHint: string | null;
