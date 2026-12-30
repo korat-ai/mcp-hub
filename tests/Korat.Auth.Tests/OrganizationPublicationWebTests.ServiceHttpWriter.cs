@@ -28,8 +28,9 @@ public sealed partial class OrganizationPublicationWebTests
                     return Task.CompletedTask;
                 }, endedOn: ended ? "tools/list" : null);
 
+            var clock = new IdleNotificationClock(opening.Clock.Now);
             await WithNotificationProxyAsync(opening, opening.Authority, transport,
-                new IdleNotificationClock(opening.Clock.Now), async probe =>
+                clock, async probe =>
                 {
                     var ct = probe.Token;
                     await InitializeHttpStopSessionAsync(probe, session, 10);
@@ -42,8 +43,21 @@ public sealed partial class OrganizationPublicationWebTests
                         probe.ListTools(session, 11);
                         await answered.Task.WaitAsync(ct);
                         if (ended) await stream.Cancelled.Task.WaitAsync(ct);
+                        // The HTTP transport answers before the worker starts sending the reply.
+                        var turn = PushTurn(probe, session);
+                        while (turn.CurrentCount > 0) await Task.Delay(1, ct);
                         // Keep the sibling's actual write longer than one output permission check.
-                        await Task.Delay(MemberDispatchProtocol.Lifetime + TimeSpan.FromSeconds(1), ct);
+                        var hold = MemberDispatchProtocol.Lifetime + TimeSpan.FromSeconds(1);
+                        await Task.Delay(hold, ct);
+                        // Age any reply window started before the writer was free. Each half-step
+                        // lets a live employee GET renew before its separate permission expires.
+                        for (var step = 0; step < 2; step++)
+                        {
+                            clock.Advance(hold / 2);
+                            if (!owner && !ended)
+                                await clock.WaitForTimerAsync(MemberDispatchProtocol.RenewAfter, ct);
+                        }
+                        Assert.Equal(0, turn.CurrentCount);
                         if (!ended) probe.ListTools(session, 12);
                         Assert.False(writing.IsCancellationRequested);
                         probe.AssertEmpty();
