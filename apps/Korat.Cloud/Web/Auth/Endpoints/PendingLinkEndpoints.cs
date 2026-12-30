@@ -15,7 +15,14 @@ public static class PendingLinkEndpoints
                 return Results.NotFound();
             var link = pending.TryRead(raw);
             if (link is null) return Results.NotFound();
-            return Results.Ok(new { provider = link.Provider.ToString(), email = link.Email, displayName = link.DisplayName });
+            return Results.Ok(new
+            {
+                provider = link.Provider.ToString(),
+                email = link.Email,
+                displayName = link.DisplayName,
+                // Where the console goes once the accounts are linked.
+                returnUrl = IsSafeReturnUrl.Check(link.ReturnUrl) ? link.ReturnUrl : "/app/",
+            });
         }).RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy);
 
         app.MapPost("/api/auth/pending-link/confirm",

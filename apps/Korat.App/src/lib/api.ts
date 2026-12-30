@@ -233,10 +233,11 @@ export const api = {
       },
     },
     signout: () => request<void>('/api/auth/signout', { method: 'POST' }),
-    requestMagicLink: (email: string) =>
-      request<void>('/signin/magic-link', { method: 'POST', json: { email } }),
+    requestMagicLink: (email: string, returnUrl?: string) =>
+      request<void>('/signin/magic-link', { method: 'POST', json: { email, returnUrl } }),
     pendingLink: {
-      read: () => request<{ provider: string; email: string; displayName: string | null }>('/api/auth/pending-link'),
+      read: () => request<{ provider: string; email: string; displayName: string | null; returnUrl?: string }>(
+        '/api/auth/pending-link'),
       confirm: () => request<void>('/api/auth/pending-link/confirm', { method: 'POST' }),
       cancel: () => request<void>('/api/auth/pending-link/cancel', { method: 'POST' }),
     },

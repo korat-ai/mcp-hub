@@ -163,7 +163,7 @@ describe('Sign-in in English, Russian and Spanish', () => {
       expect(await screen.findByRole('button', { name: sending })).toBeDisabled();
       await user.clear(field);
       await user.type(field, enteredLater);
-      await waitFor(() => expect(emails).toEqual([{ email }, { email }]));
+      await waitFor(() => expect(emails).toEqual([{ email, returnUrl: '/app/catalog' }, { email, returnUrl: '/app/catalog' }]));
     } finally {
       finish();
     }

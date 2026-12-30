@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Korat.Cloud.Web.Auth.Security;
 using Korat.Domain.Auth;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -19,7 +20,8 @@ public sealed class MagicLinkService(
     public static readonly TimeSpan TokenTtl = TimeSpan.FromHours(1);
     public static readonly TimeSpan GlobalPerEmailCooldown = TimeSpan.FromHours(1);
 
-    public async Task IssueAsync(string email, string? ip, string? uaHash, Uri appBaseUri, CancellationToken ct)
+    public async Task IssueAsync(string email, string? ip, string? uaHash, Uri appBaseUri, CancellationToken ct,
+        string? returnUrl = null)
     {
         var normalised = NormaliseEmail(email);
         var now = time.GetUtcNow();
@@ -34,6 +36,8 @@ public sealed class MagicLinkService(
         if (recentForEmail)
         {
             logger.LogInformation("MagicLink suppressed (rate limit) for email-hash {Hash}", HashEmailForLog(normalised));
+            // The letter already sent keeps its page too. Anybody can ask for a link to this address,
+            // so a later request must not change where that letter leads.
             return;  // silently succeed — anti-enumeration: caller always sees 204
         }
 
@@ -55,6 +59,7 @@ public sealed class MagicLinkService(
             IssuedUaHash = uaHash,
             ConsumedFromIp = null,
             ConsumedUaHash = null,
+            ReturnPath = IsSafeReturnUrl.ConsolePath(returnUrl),
         };
         db.MagicLinkTokens.Add(token);
         await db.SaveChangesAsync(ct);
@@ -99,6 +104,7 @@ public sealed class MagicLinkService(
         string email;
         string? issuedFromIp;
         string? issuedUaHash;
+        string? returnPath;
 
         if (db.Database.IsInMemory())
         {
@@ -121,6 +127,7 @@ public sealed class MagicLinkService(
             email = record.Email;
             issuedFromIp = record.IssuedFromIp;
             issuedUaHash = record.IssuedUaHash;
+            returnPath = record.ReturnPath;
         }
         else
         {
@@ -132,7 +139,7 @@ public sealed class MagicLinkService(
                  WHERE ""TokenHash""    = {tokenHash}
                    AND ""ConsumedAt""   IS NULL
                    AND ""ExpiresAt""    > {now}
-                RETURNING ""Email"", ""IssuedFromIp"", ""IssuedUaHash""
+                RETURNING ""Email"", ""IssuedFromIp"", ""IssuedUaHash"", ""ReturnPath""
             ").ToListAsync(ct);
 
             if (rows.Count == 0) return null;
@@ -140,6 +147,7 @@ public sealed class MagicLinkService(
             email = row.Email;
             issuedFromIp = row.IssuedFromIp;
             issuedUaHash = row.IssuedUaHash;
+            returnPath = row.ReturnPath;
         }
 
         var divergence = (issuedFromIp is not null && issuedFromIp != ip)
@@ -150,7 +158,7 @@ public sealed class MagicLinkService(
                 "MagicLink consume IP/UA divergence: issued IP={IssuedIp} UA={IssuedUa}, consumed IP={ConsumedIp} UA={ConsumedUa}",
                 issuedFromIp, issuedUaHash, ip, uaHash);
         }
-        return new MagicLinkConsumeResult(email, divergence);
+        return new MagicLinkConsumeResult(email, divergence, returnPath);
     }
 
     public static string NormaliseEmail(string email) =>
@@ -166,5 +174,5 @@ public sealed class MagicLinkService(
         return Convert.ToHexString(bytes.AsSpan(0, 8));  // log only first 64 bits — privacy-light
     }
 
-    private sealed record ConsumeRow(string Email, string? IssuedFromIp, string? IssuedUaHash);
+    private sealed record ConsumeRow(string Email, string? IssuedFromIp, string? IssuedUaHash, string? ReturnPath);
 }

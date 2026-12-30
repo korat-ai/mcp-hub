@@ -31,6 +31,7 @@ public sealed class CanonicalSigninHandler(
 {
     public const string SessionCookieName = "__Host-korat_session";
     public const string PendingLinkCookieName = "__Host-korat_link_pending";
+    private const int MaxPendingLinkCookieLength = 3900;
     /// <summary>The ephemeral cookie bridging the OAuth callback to sign-in completion — its name
     /// is the single source of truth, referenced by the AddCookie scheme in Program.cs and deleted
     /// in <see cref="CompleteAsync"/>/<see cref="LinkAsync"/> once the callback's claims are consumed.</summary>
@@ -63,6 +64,8 @@ public sealed class CanonicalSigninHandler(
         var ip = ctx.Connection.RemoteIpAddress?.ToString();
         var ua = ctx.Request.Headers.UserAgent.ToString();
         var uaHash = string.IsNullOrEmpty(ua) ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ua)).AsSpan(0, 16));
+
+        var safeReturn = IsSafeReturnUrl.Check(req.ReturnUrl) ? req.ReturnUrl : "/app/";
 
         var configuredAdminEmail = bootstrapOptions.Value.AdminEmail?.Trim().ToLowerInvariant();
         // A returning provider subject proves account identity, not ownership of a newly
@@ -146,8 +149,11 @@ public sealed class CanonicalSigninHandler(
                 // Route through interstitial — NEVER silently merge.
                 var pending = new PendingLink(byEmail.Id, req.Provider, req.ProviderUserId,
                                               normalisedEmail, req.DisplayName,
-                                              time.GetUtcNow().AddMinutes(10));
+                                              time.GetUtcNow().AddMinutes(10), safeReturn);
                 var token = pendingLinks.Issue(pending);
+                // A browser refuses a cookie over 4096 bytes. Losing the page is better than losing the sign-in.
+                if (token.Length > MaxPendingLinkCookieLength)
+                    token = pendingLinks.Issue(pending with { ReturnUrl = null });
                 ctx.Response.Cookies.Append(PendingLinkCookieName, token, new CookieOptions
                 {
                     HttpOnly = true,
@@ -193,7 +199,6 @@ public sealed class CanonicalSigninHandler(
         if (proof is not null && req.Provider == LoginProvider.KoratSso)
             await proof.IssueAsync(ctx, session, loginId, req.ProviderUserId);
 
-        var safeReturn = IsSafeReturnUrl.Check(req.ReturnUrl) ? req.ReturnUrl : "/app/";
         return Results.Redirect(safeReturn);
     }
 

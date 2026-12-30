@@ -99,14 +99,32 @@ describe('SignIn page', () => {
     expect(githubLink).toHaveAttribute('href', expect.stringContaining('%2Fgrants'))
   })
 
+  it('sends the opened page with the request for a link', async () => {
+    let body: unknown
+    server.use(http.post('/signin/magic-link', async ({ request }) => {
+      body = await request.json()
+      return new HttpResponse(null, { status: 204 })
+    }))
+    const user = userEvent.setup()
+    renderSignIn('/signin?returnUrl=%2Fapp%2Fapprove%2Fr1')
+
+    await user.type(await screen.findByLabelText(/email address/i), 'test@example.com')
+    // The link opens this page too, so there is nothing to warn about, before or after.
+    expect(screen.queryByText(/opens the Overview/)).toBeNull()
+    await user.click(screen.getByRole('button', { name: /send sign-in link/i }))
+    expect(await screen.findByText(/a sign-in link is on its way/i)).toBeInTheDocument()
+    expect(screen.queryByText(/opens the Overview/)).toBeNull()
+    expect(body).toEqual({ email: 'test@example.com', returnUrl: '/app/approve/r1' })
+  })
+
   it.each([
     ['en', /GitHub and Google bring you back.*The email link opens the Overview/, 'Email address', 'Send sign-in link', /The link opens the Overview/],
     ['ru', /GitHub или Google вы вернётесь.*Ссылка из письма откроет обзор/, 'Адрес электронной почты', 'Отправить ссылку для входа', /Ссылка откроет обзор/],
     ['es', /GitHub o Google volverás.*El enlace del correo abre el resumen/, 'Dirección de correo electrónico', 'Enviar enlace de acceso', /El enlace abre el resumen/],
-  ] as const)('promises a return only for the providers that make it (%s)', async (locale, before, email, submit, after) => {
+  ] as const)('says that the email link does not return to the request of an application (%s)', async (locale, before, email, submit, after) => {
     setLanguage(locale)
     const user = userEvent.setup()
-    renderSignIn('/signin?returnUrl=%2Fapp%2Fapprove%2Fr1')
+    renderSignIn('/signin?returnUrl=%2Fconnect%2Fauthorize%3Fclient_id%3Dapp')
 
     expect(await screen.findByText(before)).toBeInTheDocument()
     await user.type(screen.getByLabelText(email), 'test@example.com')
