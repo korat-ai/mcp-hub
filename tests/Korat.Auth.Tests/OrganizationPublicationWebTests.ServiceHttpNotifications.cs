@@ -8,6 +8,7 @@ using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
 using Korat.Domain;
 using Korat.Domain.Entities;
+using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Korat.Relay.V1;
@@ -175,6 +176,43 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(12, refusal["id"]!.GetValue<int>());
                 Assert.Equal("MCP server is not available.", refusal["error"]!["message"]!.GetValue<string>());
                 Assert.Equal(sent, transport.Sent);
+                probe.AssertEmpty();
+            });
+        });
+
+    [Fact]
+    public Task ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var stream = new IdleNotificationStream();
+            var authority = new HeldOutputAuthority(opening.Authority);
+            using var transport = new NotificationsHttpTransport(_ => stream, endedOn: "tools/list");
+            await WithNotificationProxyAsync(opening, authority, transport, clock, async probe =>
+            {
+                var ct = probe.Token;
+                probe.Initialize(session, 10);
+                Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                probe.Initialized(session);
+                await stream.WaitForReadAsync(ct);
+                var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                var elapsed = MemberDispatchProtocol.RenewAfter / 2;
+                clock.Advance(elapsed);
+                authority.Hold = () => transport.Sent.Contains("tools/list");
+                try
+                {
+                    probe.ListTools(session, 11);
+                    await authority.Held.Task.WaitAsync(ct);
+                    await stopped.WaitAsync(ct);
+                    // Past the former stream's deadline, still inside the reply's own window.
+                    clock.Advance(MemberDispatchProtocol.Lifetime - elapsed / 2);
+                }
+                finally { authority.Resume.TrySetResult(); }
+                var last = await probe.ReadFrame(session);
+                Assert.Equal(11, last["id"]!.GetValue<int>());
+                Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+                await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
                 probe.AssertEmpty();
             });
         });

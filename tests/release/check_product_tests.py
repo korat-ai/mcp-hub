@@ -116,6 +116,7 @@ PRODUCT_CASES = {
           for value in ("during the pause", "before the ping")),
         *(("ServiceHttpSessionEndedByTheServerSendsNothingMore", f'endedOn: "{value}"')
           for value in ("notifications/initialized", "tools/list", "ping")),
+        "ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream",
         "ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications",
         "ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns",
         "ServiceHttpReconnectInvalidatesThePreviousToolList",

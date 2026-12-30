@@ -1500,6 +1500,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'ServiceHttpSessionEndedByTheServerSendsNothingMore(endedOn: "notifications/initialized")'),
             (web, 'ServiceHttpSessionEndedByTheServerSendsNothingMore(endedOn: "tools/list")'),
             (web, 'ServiceHttpSessionEndedByTheServerSendsNothingMore(endedOn: "ping")'),
+            (web, 'ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream'),
             (web, 'ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications'),
             (web, 'ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns'),
             (web, 'ServiceHttpReconnectInvalidatesThePreviousToolList'),

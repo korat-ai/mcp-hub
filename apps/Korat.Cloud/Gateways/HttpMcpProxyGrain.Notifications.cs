@@ -136,7 +136,9 @@ public sealed partial class HttpMcpProxyGrain
             // timer. Never turn an expired worker back into a live POST session.
             if (consumer.Window is { } window && window.Remaining <= TimeSpan.Zero)
                 await RetireTransportAsync(consumer, notification: ct);
-            else if (!ct.IsCancellationRequested)
+            // A stream stopped while still authorized no longer needs renewal.
+            // A queued final reply has a separate, fresh permission check.
+            else
                 consumer.Window = null;
         }
     }
