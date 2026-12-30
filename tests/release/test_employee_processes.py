@@ -66,6 +66,11 @@ def recovery_exit_fixture(pair):
         (pair / f"recovery-exit.{name}").write_bytes(expected)
 
 
+def receiver_exit_fixture(pair):
+    (pair / "receiver-exit.before").write_bytes(b"confirmation-required")
+    (pair / "receiver-exit.after").write_bytes(b"completed-once")
+
+
 def discovery_fixture(rounds):
     result = {"rounds": rounds}
     for mode in ("off", "on"):
@@ -481,6 +486,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     writer_exit_fixture(pair)
                     start_exit_fixture(pair)
                     recovery_exit_fixture(pair)
+                    receiver_exit_fixture(pair)
                 build = Mock()
                 build.wait.return_value = 0
                 output = io.StringIO()
@@ -509,6 +515,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     self.assertNotIn("Verified three action worker exits", errors.getvalue())
                     self.assertNotIn("Verified HTTP writer exit", errors.getvalue())
                     self.assertNotIn("Verified recovery in a new process", errors.getvalue())
+                    self.assertNotIn("Verified receiver recovery", errors.getvalue())
                 else:
                     writer_exit.assert_called_once_with(pair)
                     start_exit.assert_called_once_with(pair)
@@ -516,6 +523,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     self.assertIn("Verified three action worker exits and one lost acknowledgement without a repeated call\n", errors.getvalue())
                     self.assertIn("Verified HTTP writer exit at four checkpoints with telemetry off and on\n", errors.getvalue())
                     self.assertIn("Verified recovery in a new process for pending and skipped actions with released and expired claims\n", errors.getvalue())
+                    self.assertIn("Verified receiver recovery before and after the original drain confirmation\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
                 self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
@@ -585,6 +593,24 @@ class EmployeeProcessTests(unittest.TestCase):
                         self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected recovery exit confirmation for {state}$")
                     item.write_bytes(expected)
 
+    def test_receiver_confirmation_is_required_on_both_sides_of_process_exit(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            start_exit_fixture(pair)
+            recovery_exit_fixture(pair)
+            receiver_exit_fixture(pair)
+            for stage, other in (("before", "after"), ("after", "before")):
+                with self.subTest(stage=stage):
+                    receipt = pair / f"receiver-exit.{stage}"
+                    expected = receipt.read_bytes()
+                    receipt.unlink()
+                    (pair / f"receiver-exit.{stage}.ready").write_bytes(expected)
+                    self.assert_rehearsal_rejects_receipt(pair, f"^Missing receiver exit confirmation for {stage}$")
+                    receipt.write_bytes((pair / f"receiver-exit.{other}").read_bytes())
+                    self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected receiver exit confirmation for {stage}$")
+                    receipt.write_bytes(expected)
+
     def test_failure_cleans_both_processes_without_waiting(self):
         failed = Mock()
         failed.poll.return_value = 1
@@ -622,6 +648,8 @@ class EmployeeProcessTests(unittest.TestCase):
             method = "EmployeeProcessOperator"
             path = root / f"failure.{method}"
             for detail in (b"start-exit.invoked timeout StartExitChild.cs:9",
+                           b"receiver-exit.before timeout ReceiverExitChild.cs:43",
+                           b"receiver-resume.after exception ReceiverExitChild.cs:89",
                            b"writer-exit.pending.off timeout WriterExitChild.cs:47",
                            b"recovery-exit.pending cancelled unknown",
                            b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
