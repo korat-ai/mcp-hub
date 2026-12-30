@@ -10,7 +10,7 @@ namespace Korat.Cloud.Mcp.Http;
 /// POST accepts JSON or bounded SSE; supported notifications are delivered with backpressure
 /// through the same callback as standalone GET SSE. No transport headers or diagnostic bodies
 /// are forwarded. The owner starts GET after notifications/initialized and cancels on close.
-/// There is at most one active GET reader; its owner controls bounded reconnects.
+/// There is at most one active GET reader; its owner decides when to open the next one.
 /// </summary>
 public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     Func<HttpMcpMessage, CancellationToken, Task>? onNotification = null) : IDisposable
@@ -25,6 +25,8 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     private int _getStarted;
     private readonly Func<CancellationToken, Task<Func<bool>?>>? _checkDispatch;
     public bool SupportsNotifications { get; private set; }
+    /// <summary>The lists whose changes the server promised to announce.</summary>
+    internal IReadOnlyList<string> AnnouncedLists { get; private set; } = [];
 
     internal HttpMcpClient(HttpClient httpClient, string remoteUrl,
         Func<HttpMcpMessage, CancellationToken, Task>? onNotification,
@@ -40,9 +42,10 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         {
             _negotiated = true;
             if (response.Root["result"] is JsonObject initResult && initResult["capabilities"] is JsonObject capabilities)
-                SupportsNotifications = Flag(capabilities, "resources", "subscribe")
-                    || Flag(capabilities, "resources", "listChanged")
-                    || Flag(capabilities, "prompts", "listChanged") || Flag(capabilities, "tools", "listChanged");
+            {
+                AnnouncedLists = [.. new[] { "tools", "resources", "prompts" }.Where(list => Flag(capabilities, list, "listChanged"))];
+                SupportsNotifications = Flag(capabilities, "resources", "subscribe") || AnnouncedLists.Count > 0;
+            }
             if (response.Root["result"] is JsonObject result
                 && result["protocolVersion"] is JsonValue version
                 && version.TryGetValue<string>(out var value) && !string.IsNullOrEmpty(value))
@@ -74,16 +77,20 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         using var linked = LinkLifetime(ct);
         using var request = CreateRequest(HttpMethod.Post, notification, injectAuth);
         using var response = await SendHttpAsync(request, linked.Token);
-        EnsureSuccess(response);
+        EnsurePostSuccess(request, response);
     }
 
     /// <summary>
     /// Reads one standalone stream, with per-event AND cumulative wire-byte limits.
-    /// Returns false for normal POST-only 405 fallback, true at SSE EOF. The owner controls
-    /// bounded retries and supplies a session lifetime/deadline. Concurrent readers are refused.
+    /// Returns false for normal POST-only 405 fallback, true at SSE EOF. The owner decides when
+    /// to try again and supplies a session lifetime/deadline. Concurrent readers are refused.
     /// </summary>
-    public async Task<bool> ListenForNotificationsAsync(Action<HttpRequestMessage>? injectAuth,
-        long maxMessageBytes, long maxStreamBytes, CancellationToken ct)
+    public Task<bool> ListenForNotificationsAsync(Action<HttpRequestMessage>? injectAuth,
+        long maxMessageBytes, long maxStreamBytes, CancellationToken ct) =>
+        ListenForNotificationsAsync(injectAuth, maxMessageBytes, maxStreamBytes, ct, null);
+
+    internal async Task<bool> ListenForNotificationsAsync(Action<HttpRequestMessage>? injectAuth,
+        long maxMessageBytes, long maxStreamBytes, CancellationToken ct, Func<CancellationToken, Task>? onConnected)
     {
         if (Interlocked.CompareExchange(ref _getStarted, 1, 0) != 0)
             throw new InvalidOperationException("A notification reader is already active.");
@@ -96,8 +103,9 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
             EnsureSuccess(response);
             if (response.Content.Headers.ContentType?.MediaType != "text/event-stream")
                 throw new HttpMcpUpstreamException("Remote MCP server did not return an SSE stream.");
-            await ReadSseAsync(await response.Content.ReadAsStreamAsync(linked.Token), null,
-                maxMessageBytes, maxStreamBytes, linked.Token);
+            var stream = await response.Content.ReadAsStreamAsync(linked.Token);
+            if (onConnected is not null) await onConnected(linked.Token);
+            await ReadSseAsync(stream, null, maxMessageBytes, maxStreamBytes, linked.Token);
             return true;
         }
         finally { Volatile.Write(ref _getStarted, 0); }
@@ -110,7 +118,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         ct = linked.Token;
         using var request = CreateRequest(HttpMethod.Post, message, injectAuth);
         using var response = await SendHttpAsync(request, ct);
-        EnsureSuccess(response);
+        EnsurePostSuccess(request, response);
         // Only initialize establishes session identity, never concurrent GET/POST responses.
         if (message.Method == "initialize" && response.Headers.TryGetValues("Mcp-Session-Id", out var ids))
             _mcpSessionId = ids.FirstOrDefault();
@@ -183,6 +191,15 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         }
         ct.ThrowIfCancellationRequested();
         if (!allowed) throw new HttpMcpDispatchDeniedException();
+    }
+
+    private static void EnsurePostSuccess(HttpRequestMessage request, HttpResponseMessage response)
+    {
+        // MCP: a server that has ended a session answers 404 to everything sent in its name. A GET
+        // is not proof, because servers without a stream answer it with 404 as well.
+        if (response.StatusCode == HttpStatusCode.NotFound && request.Headers.Contains("Mcp-Session-Id"))
+            throw new HttpMcpSessionEndedException();
+        EnsureSuccess(response);
     }
 
     private static void EnsureSuccess(HttpResponseMessage response)
@@ -363,5 +380,8 @@ public class HttpMcpUpstreamException(string message) : Exception(message);
 
 /// <summary>Allows the proxy's OAuth path to refresh and retry once.</summary>
 public sealed class HttpMcpUnauthorizedException(string message) : HttpMcpUpstreamException(message);
+
+/// <summary>The server no longer knows the session. Only a new handshake helps.</summary>
+internal sealed class HttpMcpSessionEndedException() : HttpMcpUpstreamException("Remote MCP server ended the session.");
 
 internal sealed class HttpMcpDispatchDeniedException() : Exception("MCP dispatch is not authorized.");

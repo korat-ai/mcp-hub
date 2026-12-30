@@ -188,8 +188,7 @@ public sealed class ConnectorTests
     [InlineData(true)] // the hub has been away for so long that nobody waits any more
     public async Task A_request_ends_the_pause(bool late)
     {
-        await using var run = new Run(patience: late ? TimeSpan.FromMilliseconds(500) : null,
-            earlierFailures: 5, pauseWhenAsked: TimeSpan.FromMilliseconds(100));
+        await using var run = new Run(earlierFailures: 5, pauseWhenAsked: TimeSpan.FromMilliseconds(100));
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         run.Refuse(new ConnectorException("the owner has to allow it"));
@@ -197,7 +196,7 @@ public sealed class ConnectorTests
         await run.LoggedAsync("offline");
         if (late)
         {
-            await Task.Delay(TimeSpan.FromSeconds(1));
+            run.PatienceEnds();
             await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
             Assert.Contains("the owner has to allow it", await run.HearAsync());
         }
@@ -221,8 +220,7 @@ public sealed class ConnectorTests
     [InlineData(false)] // then the next attempt is for it
     public async Task A_request_that_comes_during_a_long_attempt_has_its_own_time(bool attemptSucceeds)
     {
-        var patience = TimeSpan.FromSeconds(3);
-        await using var run = new Run(patience, pauseWhenAsked: TimeSpan.FromSeconds(1));
+        await using var run = new Run(pauseWhenAsked: TimeSpan.FromSeconds(1));
         var first = await run.NextServerAsync();
         await run.StartMcpAsync(first);
         if (!attemptSucceeds) run.Refuse(new ConnectorException("the owner has to allow it"));
@@ -230,8 +228,7 @@ public sealed class ConnectorTests
         run.Hold(hub.Task);
         first.End("offline");
         await run.AttemptedAsync(2);
-        await Task.Delay(patience + TimeSpan.FromMilliseconds(200));
-
+        run.PatienceEnds();
         await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
         await Task.Delay(TimeSpan.FromMilliseconds(200)); // until the connector has it
         hub.SetResult();
@@ -661,6 +658,36 @@ public sealed class ConnectorTests
     }
 
     [Fact]
+    public async Task An_app_that_closes_during_a_later_attempt_still_learns_that_none_succeeded()
+    {
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), refusal: new("Not allowed"),
+            pauseWhenAsked: TimeSpan.FromMilliseconds(100));
+        await run.LoggedAsync("Not allowed");
+        run.Hold(new TaskCompletionSource().Task); // the next attempt does not end
+        await run.SayAsync(Initialize);
+        await run.AttemptedAsync(2);
+        await run.CloseAppAsync();
+
+        Assert.Contains("Not allowed", await run.HearAsync());
+        Assert.Equal(1, await run.ExitAsync());
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task An_app_that_no_longer_reads_gets_the_same_exit_code_as_one_that_has_closed(bool hadSession, int code)
+    {
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(200), refusal: hadSession ? null : new("Not allowed"));
+        if (hadSession) await run.StartMcpAsync(await run.NextServerAsync(), end: "offline");
+        else await run.LoggedAsync("Not allowed");
+        run.Hold(new TaskCompletionSource().Task);
+        await run.StopReadingAsync();
+        await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+
+        Assert.Equal(code, await run.ExitAsync());
+    }
+
+    [Fact]
     public async Task Text_that_is_not_json_is_left_to_the_two_ends()
     {
         await using var run = new Run();
@@ -675,6 +702,8 @@ public sealed class ConnectorTests
 
     private sealed class Run : IAsyncDisposable
     {
+        private static readonly TimeSpan DefaultPatience = TimeSpan.FromSeconds(20);
+        private readonly AdvancedClock _time = new();
         private readonly Pipe _toConnector = new();
         private readonly Pipe _toApp;
         private readonly StreamReader _heard;
@@ -713,7 +742,8 @@ public sealed class ConnectorTests
                     return server;
                 }, _toConnector.Reader.AsStream(), _toApp.Writer.AsStream(), TextWriter.Synchronized(_log))
             {
-                Patience = patience ?? TimeSpan.FromSeconds(20),
+                Patience = patience ?? DefaultPatience,
+                Clock = _time,
                 Pauses = pauses,
                 PauseWhenAsked = pauseWhenAsked ?? TimeSpan.FromSeconds(3),
             }.RunAsync(_stop.Token));
@@ -739,7 +769,13 @@ public sealed class ConnectorTests
         }
 
         public async Task CloseAppAsync() => await _toConnector.Writer.CompleteAsync();
+        /// <summary>The next line for the app cannot be written.</summary>
+        public async Task StopReadingAsync() => await _toApp.Reader.CompleteAsync(new IOException("The app no longer reads."));
         public void Stop() => _stop.Cancel();
+        /// <summary>
+        /// The default patience passes at once. A request that comes afterwards has all of it, so a slow computer does not use it up.
+        /// </summary>
+        public void PatienceEnds() => _time.Advance(DefaultPatience);
         public Task<int> ExitAsync() => _running.WaitAsync(Deadline);
 
         public async Task LoggedAsync(string text)
@@ -782,6 +818,14 @@ public sealed class ConnectorTests
             await ((Task)_running).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             _stop.Dispose();
         }
+    }
+
+    /// <summary>The real time, and what a test has added to it.</summary>
+    private sealed class AdvancedClock : TimeProvider
+    {
+        private long _added;
+        public override long GetTimestamp() => base.GetTimestamp() + Interlocked.Read(ref _added);
+        public void Advance(TimeSpan time) => Interlocked.Add(ref _added, (long)(time.TotalSeconds * TimestampFrequency));
     }
 
     private sealed class HeldWriter : StringWriter
