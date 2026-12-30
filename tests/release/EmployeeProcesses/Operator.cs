@@ -31,11 +31,15 @@ public sealed partial class OrganizationPublicationWebTests
         File.Move(path + ".tmp", path);
     }
 
-    private static async Task<string> AwaitSignalAsync(string name, int seconds = 15)
+    private static async Task<string> AwaitSignalAsync(string name, int seconds = 15, Task? childExit = null)
     {
         var path = Handshake(name);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
-        while (!File.Exists(path)) await Task.Delay(10, deadline.Token);
+        while (!File.Exists(path))
+        {
+            if (childExit?.IsCompleted == true) throw new InvalidOperationException($"Child exited before {name}.");
+            await Task.Delay(10, deadline.Token);
+        }
         return await File.ReadAllTextAsync(path, deadline.Token);
     }
 
@@ -166,7 +170,7 @@ public sealed partial class OrganizationPublicationWebTests
     {
         // This entry point is compiled only in the alternate test artifact.
         RequireProcessFixture();
-        if (args is ["receiver-exit" or "receiver-resume", "before" or "after"])
+        if (args is ["receiver-exit" or "receiver-resume", "before" or "after" or "neighbors"])
             return await ObserveChildAsync(args, () => args[0] == "receiver-exit"
                 ? PrepareReceiverExitAsync(args[1])
                 : ResumeReceiverExitAsync(args[1]));

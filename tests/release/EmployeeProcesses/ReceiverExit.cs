@@ -20,34 +20,43 @@ public sealed partial class OrganizationPublicationWebTests
                 ReceiverReadyFile(stage), ["receiver-exit", stage],
                 (item, db, _, ct) => ReadReceiverExitAsync(item, db, confirmed, resumed: false, ct));
 
-            // Only a new process with an empty registry gets to try completing the withdrawal.
-            await WithTestChildAsync(["receiver-resume", stage], async (child, exit) =>
-            {
-                Assert.NotEqual(ready.Pid, child.Id);
-                await exit.WaitAsync(TimeSpan.FromSeconds(45));
-                Assert.Equal(0, child.ExitCode);
-                return child.ExitCode;
-            });
+            await CheckReceiverResumeAsync(ready, stage);
             var after = await ReadExitSnapshotAsync(ready,
                 (item, db, _, ct) => ReadReceiverExitAsync(item, db, confirmed, resumed: true, ct));
             Assert.Equal(original, after);
             Signal($"receiver-exit.{stage}", confirmed ? "completed-once" : "confirmation-required");
         }
+        await CheckReceiverNeighborsAsync();
+        Signal("receiver-exit.neighbors", "fresh-replies-original-pending");
     }
 
+    // Only a new process with an empty registry gets to try completing the withdrawal.
+    private static Task CheckReceiverResumeAsync(ReceiverExitReady ready, string stage) =>
+        WithTestChildAsync(["receiver-resume", stage], async (child, exit) =>
+        {
+            Assert.NotEqual(ready.Pid, child.Id);
+            await exit.WaitAsync(TimeSpan.FromSeconds(45));
+            Assert.Equal(0, child.ExitCode);
+            return child.ExitCode;
+        });
+
     private static async Task<(DateTimeOffset, DateTimeOffset?)> ReadReceiverExitAsync(
-        ReceiverExitReady ready, KoratDbContext db, bool confirmed, bool resumed, CancellationToken ct)
+        ReceiverExitReady ready, KoratDbContext db, bool confirmed, bool resumed, CancellationToken ct,
+        bool neighbors = false)
     {
-        var opening = await db.Set<MemberHandleIntent>().AsNoTracking().SingleAsync(ct);
-        var index = await db.Set<MemberConsumerRegistration>().AsNoTracking().SingleAsync(ct);
-        var receiver = await db.Set<MemberReceiverStop>().AsNoTracking().SingleAsync(ct);
+        var opening = await db.Set<MemberHandleIntent>().AsNoTracking()
+            .SingleAsync(h => !neighbors || h.ActivationId == ready.Activation, ct);
+        var index = await db.Set<MemberConsumerRegistration>().AsNoTracking()
+            .SingleAsync(i => !neighbors || i.Handle == ready.Handle, ct);
+        var receiver = await db.Set<MemberReceiverStop>().AsNoTracking()
+            .SingleAsync(s => !neighbors || s.Handle == ready.Handle, ct);
         Assert.Equal((ready.Handle, ready.Activation), (opening.Handle, opening.ActivationId));
         Assert.Equal((ready.Handle, ready.Receiver, true), (index.Handle, index.ReceiverId, index.Closed));
         Assert.Equal((ready.Handle, ready.Receiver), (receiver.Handle, receiver.ReceiverId));
         Assert.NotNull(receiver.StartedAt);
         Assert.Null(receiver.BlockedAt);
         Assert.Equal(confirmed, receiver.DrainedAt.HasValue);
-        Assert.False(await db.Set<MemberBackendIntent>().AnyAsync(ct));
+        Assert.False(await db.Set<MemberBackendIntent>().AnyAsync(b => !neighbors || b.Handle == ready.Handle, ct));
         Assert.False(await db.Set<MemberResponseWrite>().AnyAsync(ct));
         Assert.False(await db.Set<MemberTransferAttempt>().AnyAsync(ct));
 
