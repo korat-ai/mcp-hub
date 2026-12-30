@@ -445,12 +445,13 @@ describe('a save that does not go through', () => {
   });
 
   it.each([
-    ['same workspace', 'test-owner', 'demo-space', false],
-    ['replacement viewer', 'replacement-owner', 'demo-space', false],
-    ['replacement Space', 'test-owner', 'replacement-space', false],
-    ['same workspace with OAuth', 'test-owner', 'demo-space', true],
-    ['replacement viewer with OAuth', 'replacement-owner', 'demo-space', true],
-  ] as const)('waits for both workspace reads before delivering a PATCH result (%s)', async (_, viewerId, spaceId, oauth) => {
+    ['same workspace', 'test-owner', 'demo-space', false, false],
+    ['same workspace after leaving the form', 'test-owner', 'demo-space', false, true],
+    ['replacement viewer', 'replacement-owner', 'demo-space', false, false],
+    ['replacement Space', 'test-owner', 'replacement-space', false, false],
+    ['same workspace with OAuth', 'test-owner', 'demo-space', true, false],
+    ['replacement viewer with OAuth', 'replacement-owner', 'demo-space', true, false],
+  ] as const)('waits for both workspace reads before delivering a PATCH result (%s)', async (_, viewerId, spaceId, oauth, leavesForm) => {
     const sameWorkspace = viewerId === 'test-owner' && spaceId === 'demo-space';
     const initial = httpServer({ displayName: 'notes', remoteUrl: url, authMode: 'none' });
     let current = initial;
@@ -503,13 +504,27 @@ describe('a save that does not go through', () => {
       expect(client.getQueryData<SpaceDto>(queryKeys.space.all)?.mcpServers[0].displayName).toBe('notes');
       expect(screen.queryByLabelText(t.name)).toBeNull();
 
+      if (leavesForm) {
+        await user.click(screen.getByRole('link', { name: 'Servers' }));
+        expect(await screen.findByRole('heading', { name: 'Servers' })).toBeInTheDocument();
+        expect(history.location.pathname).toBe('/app/servers');
+        expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('fetching');
+        expect(client.getQueryState(queryKeys.space.all)?.fetchStatus).toBe('fetching');
+      }
       releaseProfile();
       await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.fetchStatus).toBe('idle'));
-      expect(history.location.pathname).toBe('/app/servers/notes/edit');
+      expect(history.location.pathname).toBe(leavesForm ? '/app/servers' : '/app/servers/notes/edit');
       expect(toastReceipt).not.toHaveBeenCalled();
       expect(left).not.toHaveBeenCalled();
       releaseSpace();
-      if (sameWorkspace && oauth) {
+      if (leavesForm) {
+        // The save receipt proves the deferred result has been processed after the paired read.
+        await waitFor(() => expect(toastReceipt).toHaveBeenCalledExactlyOnceWith('good', t.saved, 'saved draft'));
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(history.location.pathname).toBe('/app/servers');
+        expect(screen.getByRole('heading', { name: 'Servers' })).toBeInTheDocument();
+        expect(left).not.toHaveBeenCalled();
+      } else if (sameWorkspace && oauth) {
         await waitFor(() => expect(left).toHaveBeenCalledExactlyOnceWith(started.authorizeUrl));
         expect(toastReceipt).not.toHaveBeenCalled();
       } else if (sameWorkspace) {
