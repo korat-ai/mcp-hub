@@ -160,23 +160,30 @@ decision.
 
 ## Connect a client to your Space
 
-1. As the Space owner, open **Space connection instructions** from an eligible
-   result in **Your services**. You can also use **MCP servers → Connect an MCP
-   client to this Space**. Copy the Space URL and add it to Codex or another
-   MCP client as a remote **Streamable HTTP** server with OAuth. A client
-   limited to stdio cannot connect directly.
+1. On **MCP servers**, copy the URL from **Connect an MCP client to this Space**.
+   For a personal connection, use your Hub address ending in `/mcp`, for
+   example `https://hub.korat.ai/mcp`.
 
    ```text
-   https://<cloud-host>/mcp/<space>
+   https://<cloud-host>/mcp
    ```
 
-2. Start OAuth in the client. On **Authorize access**, check the application
-   and Space before choosing **Allow** or **Deny**. Consent connects the
-   application to the Space. The application can call tools only on servers
-   for which it has a separate permission.
-3. In the client, use `request-access__<server>` when offered. After the
-   owner approves, invoke a known read-only tool in the client and check its
-   result to confirm that it works.
+   Add it to Codex or another client as a remote **Streamable HTTP** server
+   with OAuth. For a TOML example, open **Setup details for Codex and other
+   clients**. A client limited to stdio cannot connect directly.
+2. Start OAuth in the client. In the browser, choose one Space. On **Authorize
+   access**, check the application and Space before choosing **Allow** or
+   **Deny**. For another Space, add a new entry with a different name in
+   your MCP settings and authorize it separately.
+3. Each server needs separate permission. If the Space is empty, add a server
+   first. In the client, use `request-access__<server>` when offered. After the
+   owner approves, invoke a known read-only tool and check its result.
+
+To connect to a specific Space, select **Use a URL specific to this Space**
+in the setup details and copy the generated `https://<cloud-host>/mcp/<space>`
+URL. As the owner, you can also find this URL under **Space connection
+instructions** for an eligible entry in **Your services**. Existing connections
+can keep their URLs.
 
 ## Review and revoke access
 
@@ -206,7 +213,8 @@ update your display name and check linked sign-in providers.
 ## Set up a local publisher
 
 Use these commands on the machine that will publish the local MCP server.
-Remote MCP clients connect using the Space URL.
+For a personal connection, add the Hub URL ending in `/mcp` to the remote
+MCP client and choose a Space at sign-in.
 
 Replace `<cloud-url>` with the Hub HTTPS address. Replace
 `<server launch command>` with the command that starts your MCP server,

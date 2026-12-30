@@ -16,7 +16,12 @@ import check_employee_processes as workers
 PREVIOUS = "45ceec5e29b020c868af1285edc4b509d73baad7"
 DIRECTIONS = ("OlderStartNewerRecovery", "NewerStartOlderRecovery")
 OVERLAP = "OlderAndNewerRecoveryWritesOverlap"
-RESTORE_OUTCOMES = {"pending": b"confirmation-required", "skipped": b"completed-once"}
+RESTORE_OUTCOMES = {
+    "pending": b"confirmation-required",
+    "skipped": b"completed-once",
+    "owner-pending": b"confirmation-required",
+    "owner-skipped": b"completed-once",
+}
 BUILD_OUTPUT = Path("bin", "Korat.Auth.Tests", "debug")
 BUILD_OPTIONS = ["-p:EmployeeProcessRehearsal=true", "--disable-build-servers"]
 
@@ -59,6 +64,18 @@ def build_failure(output: int, code: int) -> str:
     return f" (exit {code})"
 
 
+def worker_failure(env: dict[str, str], label: str) -> str:
+    child = workers.child_failure(env, "EmployeeProcessOperator")
+    if child or label not in ("PrepareWithdrawalRestore", "ResumeRestoredWithdrawal") or not env.get("LOCAL_PAIR_DIR"):
+        return child
+    try:
+        marker = restore_input(Path(env["LOCAL_PAIR_DIR"]) / "checking.restore")
+    except RuntimeError:
+        return ""
+    # Emit a known label only. Never use a checkpoint or test report as output.
+    return next((f" (case {case})" for case in RESTORE_OUTCOMES if marker == case.encode("ascii")), "")
+
+
 def run(command: list[str], env: dict[str, str], label: str, seconds: int, *,
         build_output: int = subprocess.DEVNULL) -> None:
     # A testhost can outlive a failed dotnet driver.
@@ -67,12 +84,13 @@ def run(command: list[str], env: dict[str, str], label: str, seconds: int, *,
         code = process.wait(timeout=seconds)
         if code != 0:
             if build_output == subprocess.DEVNULL:
-                detail = workers.child_failure(env, "EmployeeProcessOperator")
+                detail = worker_failure(env, label)
             else:
                 detail = build_failure(build_output, code)
             raise RuntimeError(f"{label} failed{detail}")
     except subprocess.TimeoutExpired:
-        raise TimeoutError(f"{label} exceeded {seconds}s") from None
+        detail = worker_failure(env, label) if build_output == subprocess.DEVNULL else ""
+        raise TimeoutError(f"{label} exceeded {seconds}s{detail}") from None
     finally:
         workers.stop([process])
 
@@ -178,7 +196,8 @@ def verify_restore(artifacts: Path, postgres_bin: Path, current: str) -> None:
         run_fact("ResumeRestoredWithdrawal", artifacts, database, target)
         workers.verify_exit_receipts(target, "revision-recovery-resume", revisions)
         workers.verify_exit_receipts(target, "recovery-exit", RESTORE_OUTCOMES)
-    print("Verified pending and skipped withdrawals after logical restore to a fresh cluster", flush=True)
+    print("Verified pending and skipped employee withdrawals and owner revocations after logical restore "
+          "to a fresh cluster", flush=True)
 
 
 def rehearse(previous: Path, postgres_bin: Path) -> None:

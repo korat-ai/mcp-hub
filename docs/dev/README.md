@@ -150,7 +150,14 @@ dotnet run --project apps/Korat.Cli -- up                   # foreground debug n
 dotnet run --project apps/Korat.Cli -- service install      # install always-on background service
 ```
 
-Subcommands (registered in `apps/Korat.Cli/Program.cs`): `login`, `logout`, `up`, `connect`, `mcp add`, `mcp remove`, `mcp list`, `mcp add-http`, `service install`, `service uninstall`, `service reinstall`, `service status`, `service run`, `status`, `runtimes`, `runtimes prune`, `runtime note`, `doctor`, `version`, `upgrade`. An MCP client connects to `/mcp/<space>` over HTTPS with OAuth; `connect` can no longer act as one.
+Subcommands (registered in `apps/Korat.Cli/Program.cs`): `login`, `logout`, `up`, `connect`, `mcp add`, `mcp remove`, `mcp list`, `mcp add-http`, `service install`, `service uninstall`, `service reinstall`, `service status`, `service run`, `status`, `runtimes`, `runtimes prune`, `runtime note`, `doctor`, `version`, `upgrade`.
+
+For personal access, point an MCP client that supports Streamable HTTP and
+OAuth at the Hub's HTTPS address ending in `/mcp`. Select one Space at sign-in.
+For each additional Space, authorize a new MCP entry with a different name.
+Access to individual servers requires separate grants. The Space-specific
+`/mcp/<space>` URL still works. The CLI's `connect` subcommand does not act
+as an MCP client.
 
 ### 6. Wire the CLI to your local Cloud
 
