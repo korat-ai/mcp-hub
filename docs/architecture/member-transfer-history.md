@@ -69,6 +69,30 @@ reader or failed write prevents the original receiver's drain confirmation.
 Drain and transfer history are separate requirements for completion. A
 software update can require a fresh connection while retaining this history.
 
+## An error waiting behind a reply
+
+If the HTTP worker cannot accept a `tools/list` request, the sender produces
+a JSON-RPC error. Its body goes through the same transfer and permission
+checks as a successful reply. A close for the original session may still
+reach that registration after withdrawal.
+
+The [queued error tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.TransferDelivery.Error.cs)
+pause the first writer after admission. The sender attempts the request,
+then publishes a close behind its error on the same connection. At this
+point only the first transfer has been claimed. Marina removes Anna's
+assignment in one case. In the other, Anna withdraws her own request.
+While the first writer is paused, Boris receives his own copy of the
+synthetic release guide. Anna gets a new approval and her new session
+receives its own JSON-RPC error for the same catalog request.
+
+After the writer resumes, the old queue delivers only the close. The
+original receiver finishes the first transfer normally and records the
+second as claimed, finished and withheld. Seeing the close distinguishes
+this outcome from a stalled queue. The tests use separate NATS connections
+and synthetic accounts. The guide is a prepared response. These tests
+observe application callbacks. Tool invocation, failures on calls with a
+separate permission stamp and display on a device are outside their scope.
+
 ## Reading the result
 
 | Observation in PostgreSQL | What the worker knows |
