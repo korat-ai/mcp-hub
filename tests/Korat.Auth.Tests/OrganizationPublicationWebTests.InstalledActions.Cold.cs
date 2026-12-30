@@ -358,7 +358,8 @@ public sealed partial class OrganizationPublicationWebTests
 
         internal async Task NotifyAsync() => await (await HoldNotificationAsync())();
 
-        internal Task ExpectWorkerClosedAsync() => probe.ExpectClosedAsync(Card.Opening, session);
+        internal Task ExpectWorkerClosedAsync(string reason = "upstream_notifications_unavailable") =>
+            probe.ExpectClosedAsync(Card.Opening, session, reason);
 
         internal async Task CloseForIdleAsync()
         {

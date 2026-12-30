@@ -110,6 +110,17 @@ PRODUCT_CASES = {
         *QUEUED_REMOVAL_CASES,
         *WITHDRAWAL_CASES,
         *OWNER_REVOCATION_CASES,
+        *(("ServiceHttpNotificationsClosesOnlyTheSessionDeniedAtDispatch", f'stage: "{value}"')
+          for value in ("notifications/initialized", "GET", "reconnect")),
+        *(("ServiceHttpWithoutAStreamKeepsWorkingUntilAccessIsWithdrawn", f'withdrawn: "{value}"')
+          for value in ("during the pause", "before the ping")),
+        *(("ServiceHttpSessionEndedByTheServerSendsNothingMore", f'endedOn: "{value}"')
+          for value in ("notifications/initialized", "tools/list", "ping")),
+        "ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream",
+        "ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications",
+        "ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns",
+        "ServiceHttpReconnectInvalidatesThePreviousToolList",
+        "ServiceHttpEndedActionRefusesOnceAndClosesItsOriginalSession",
         "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
         "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders",
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
