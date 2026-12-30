@@ -40,6 +40,53 @@ class EmployeeVersionTests(unittest.TestCase):
                                 self.assertEqual(str(error.exception), f"{method} failed ({line})")
                                 child.unlink()
 
+    def test_restore_supervisor_preserves_recovery_exit_stage(self):
+        with TemporaryDirectory() as folder:
+            pair = Path(folder)
+            env = {"LOCAL_PAIR_DIR": folder}
+            (pair / "checking.restore").write_text("skipped")
+            marker = "recovery-exit.skipped incomplete unknown stage=finish"
+            (pair / "checking.EmployeeProcessOperator").write_text(marker)
+            process = Mock()
+            process.wait.return_value = 1
+            with patch.object(workers, "start", return_value=process), patch.object(workers, "stop"):
+                with self.assertRaises(RuntimeError) as error:
+                    versions.run(["dotnet"], env, "PrepareWithdrawalRestore", 300)
+                self.assertEqual(str(error.exception), f"PrepareWithdrawalRestore failed ({marker})")
+                (pair / "failure.EmployeeProcessOperator").write_text(
+                    "recovery-exit.skipped exception RecoveryExitChild.cs:41")
+                with self.assertRaises(RuntimeError) as error:
+                    versions.run(["dotnet"], env, "PrepareWithdrawalRestore", 300)
+                self.assertEqual(str(error.exception),
+                                 "PrepareWithdrawalRestore failed (recovery-exit.skipped exception RecoveryExitChild.cs:41 stage=finish)")
+
+    def test_stage_must_belong_to_the_supervised_case_and_direction(self):
+        with TemporaryDirectory() as folder:
+            pair = Path(folder)
+            env = {"LOCAL_PAIR_DIR": folder}
+            checking = pair / "checking.EmployeeProcessOperator"
+            marker = pair / "checking.restore"
+            detail = "recovery-exit.skipped incomplete unknown stage=finish"
+            checking.write_text(detail)
+            marker.write_text("pending")
+            self.assertEqual(versions.worker_failure(env, "PrepareWithdrawalRestore"), " (case pending)")
+            marker.write_text("skipped")
+            self.assertEqual(versions.worker_failure(env, "ResumeRestoredWithdrawal"), " (case skipped)")
+            marker.unlink()
+            self.assertEqual(versions.worker_failure(env, "PrepareWithdrawalRestore"), "")
+            self.assertEqual(versions.worker_failure(env, "OlderStartNewerRecovery"), "")
+            self.assertEqual(versions.worker_failure(env, "NewerStartOlderRecovery"), f" ({detail})")
+            self.assertEqual(versions.worker_failure(env, versions.OVERLAP), "")
+            checking.write_text("recovery-exit.pending incomplete unknown stage=drain")
+            self.assertEqual(versions.worker_failure(env, versions.OVERLAP),
+                             " (recovery-exit.pending incomplete unknown stage=drain)")
+            checking.write_text("recovery-exit.owner-skipped incomplete unknown stage=finish")
+            self.assertEqual(versions.worker_failure(env, "NewerStartOlderRecovery"), "")
+            # A rejected stage must not hide the original child's bounded failure.
+            failure = "recovery-exit.owner-skipped exception RecoveryExitChild.cs:41"
+            (pair / "failure.EmployeeProcessOperator").write_text(failure)
+            self.assertEqual(versions.worker_failure(env, "NewerStartOlderRecovery"), f" ({failure})")
+
     def test_restore_case_is_never_guessed_from_invalid_or_unrelated_metadata(self):
         with TemporaryDirectory() as folder:
             pair = Path(folder)

@@ -30,24 +30,48 @@ public sealed partial class OrganizationPublicationWebTests
     // sender can record that it did not invoke the tool.
     private static async Task<int> PrepareRecoveryExitAsync(RecoveryCase sample)
     {
-        await WithEmployeeListStatusAsync(seed => WithQueuedConnectionAsync(seed, async (source, queue) =>
+        void MarkStage(string stage)
+        {
+            var path = Handshake("checking.EmployeeProcessOperator");
+            File.WriteAllText(path + ".tmp", $"recovery-exit.{sample.Name} incomplete unknown stage={stage}",
+                System.Text.Encoding.ASCII);
+            File.Move(path + ".tmp", path, overwrite: true);
+        }
+
+        MarkStage("fixture");
+        await WithEmployeeListStatusAsync(PrepareQueueAsync, reviewSeconds: 3600, restrictedEnrollment: true);
+        return 5;
+
+        Task PrepareQueueAsync(EmployeeListCard seed)
+        {
+            MarkStage("queue");
+            return WithQueuedConnectionAsync(seed, (source, queue) => PrepareAsync(seed, source, queue));
+        }
+
+        async Task PrepareAsync(EmployeeListCard seed, InstalledConnection source, QueuedReads queue)
         {
             var ct = source.Token;
             var dispatch = QueuedOffer(await QueuedTicketAsync(source), 393);
+            MarkStage("reserve");
             await using var senderScope = seed.ReaderServices.CreateAsyncScope();
             var sender = senderScope.ServiceProvider.GetRequiredService<OrganizationPublications>();
             var reservation = Guid.NewGuid();
             var permit = Assert.IsType<MemberStartPermit>(await sender.ReserveActionStartAsync(dispatch, reservation, ct));
             Assert.True(await sender.ActionStartCurrentAsync(permit, false, ct));
 
+            MarkStage("drain");
             await using var scope = seed.WriterServices.CreateAsyncScope();
             var recovery = scope.ServiceProvider.GetRequiredService<OrganizationPublications>();
             var removal = sample.ByOwner ? seed with { Withdraw = () => RevokeRecoveryApprovalAsync(seed, ct) } : seed;
             var claim = await DrainActionOpeningAsync(removal, source, dispatch, recovery);
             Assert.False(await sender.ActionStartCurrentAsync(permit, false, ct));
             if (sample.State == "skipped")
+            {
+                MarkStage("finish");
                 Assert.True(await sender.FinishActionStartAsync(dispatch, reservation, "skipped", ct));
+            }
 
+            MarkStage("save");
             var work = new MemberInvalidationQueue(seed.Opening.Databases);
             Assert.True(await work.SaveAsync(claim, TimeSpan.Zero, ct));
             RecoveryLease? lease = null;
@@ -55,6 +79,7 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 // Take the next turn through the real queue and disappear
                 // before saving its first page. Never move the database clock.
+                MarkStage("claim");
                 var held = Assert.IsType<MemberInvalidationProgress>(
                     await work.ClaimAsync(TimeSpan.FromSeconds(15), ct));
                 Assert.Equal((claim.OrganizationId, claim.ActivationId), (held.OrganizationId, held.ActivationId));
@@ -62,13 +87,13 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.NotEqual(claim.ClaimId, held.ClaimId);
                 lease = new(held.ClaimId.Value, held.DueAt);
             }
+            MarkStage("ready");
             queue.AssertReceived(source);
             var ready = new RecoveryReady(Environment.ProcessId, seed.Db.Database.GetDbConnection().Database,
                 dispatch.AttemptId, lease);
             Signal(sample.ReadyFile, JsonSerializer.Serialize(ready));
             await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-        }), reviewSeconds: 3600, restrictedEnrollment: true);
-        return 5;
+        }
     }
 
     private static async Task<int> RunRecoveryResumeAsync(RecoveryCase sample)
