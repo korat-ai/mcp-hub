@@ -79,8 +79,10 @@ reach that registration after withdrawal.
 The [queued error tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.TransferDelivery.Error.cs)
 pause the first writer after admission. The sender attempts the request,
 then publishes a close behind its error on the same connection. At this
-point only the first transfer has been claimed. Marina removes Anna's
-assignment in one case. In the other, Anna withdraws her own request.
+point only the first transfer has been claimed. In separate runs Marina
+removes Anna's assignment, Anna withdraws her request, or Marina revokes
+only that approval. In the last case Anna stays in the team and can
+request the same publication again.
 While the first writer is paused, Boris receives his own copy of the
 synthetic release guide. Anna gets a new approval and her new session
 receives its own JSON-RPC error for the same catalog request.
@@ -88,7 +90,10 @@ receives its own JSON-RPC error for the same catalog request.
 After the writer resumes, the old queue delivers only the close. The
 original receiver finishes the first transfer normally and records the
 second as claimed, finished and withheld. Seeing the close distinguishes
-this outcome from a stalled queue. The tests use separate NATS connections
+this outcome from a stalled queue. After delivery finishes, all three
+cases check membership and Boris's unchanged approval. When only one
+approval ends, the tests also compare the request histories that Anna
+and Marina see. The tests use separate NATS connections
 and synthetic accounts. The guide is a prepared response. These tests
 observe application callbacks. Tool invocation, failures on calls with a
 separate permission stamp and display on a device are outside their scope.
