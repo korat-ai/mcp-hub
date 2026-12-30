@@ -39,6 +39,8 @@ public sealed partial class OrganizationPublicationWebTests
                     AssertSeparateApproval(original, other);
                     Assert.True(await original.Member.Principal.CanDeliverAsync(ct));
                     Assert.True(await other.Member.Principal.CanDeliverAsync(ct));
+                    var peerInitialization = Assert.Single(await other.WritesAsync());
+                    Assert.NotNull(peerInitialization.ConfirmedAt);
 
                     // Both applications have finished the same numeric request before the owner acts.
                     other.Source.Transport.OverrideCallResult = firstRead;
@@ -84,6 +86,7 @@ public sealed partial class OrganizationPublicationWebTests
                             AssertSeparateSource(held, renewed);
                             AssertSeparateSource(selected, renewed);
                             await AssertSelectedHttpTotalsAsync(fresh, freshIds, otherWrites: ids.Count);
+                            await CheckPeerInitializationAsync();
                         }, afterRevoke: async () =>
                         {
                             // Make the peer's first write while the original app has no grant.
@@ -93,6 +96,7 @@ public sealed partial class OrganizationPublicationWebTests
                             Assert.Empty(original.Output.Offered);
                             resume.TrySetResult();
                             Assert.Same(selected, await reply.WaitAsync(ct));
+                            await CheckPeerInitializationAsync();
                             Assert.False(pending.IsCompleted);
                         });
                     }
@@ -103,10 +107,14 @@ public sealed partial class OrganizationPublicationWebTests
                         resume.TrySetResult();
                         await reply.WaitAsync(ct);
                     }
+
+                    async Task CheckPeerInitializationAsync() =>
+                        Assert.Equivalent(peerInitialization, Assert.Single(await other.WritesAsync(),
+                            w => w.AttemptId == peerInitialization.AttemptId), strict: true);
                 });
 
                 Assert.Null(await ReadHttpOutputAsync(original, held));
-                Assert.Equal(initialization.AttemptId, Assert.Single(await original.WritesAsync()).AttemptId);
+                Assert.Equivalent(initialization, Assert.Single(await original.WritesAsync()), strict: true);
                 Assert.Single(original.Dispatches);
                 original.Queue.AssertReceived(original.Source, checked((int)held.Source.Dispatch.RequestId));
                 await original.Source.ExpectWorkerClosedAsync();
