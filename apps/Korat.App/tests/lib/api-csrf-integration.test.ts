@@ -88,6 +88,48 @@ describe('CSRF header — GET requests', () => {
   });
 });
 
+describe('Pending account link headers', () => {
+  const promptId = 'fixture-prompt-id';
+  const attempt = '16cb1b82c870420594c0a15bd4b93216';
+  const pendingPath = '/api/auth/pending-link';
+
+  it('does not attach the prompt header to a read', async () => {
+    setCsrfCookie(TEST_TOKEN);
+    server.use(http.get(pendingPath, ({ request }) => {
+      expect(request.headers.get('X-Korat-Link-Prompt')).toBeNull();
+      expect(request.headers.get('X-Korat-Link-Attempt')).toBeNull();
+      expect(request.headers.get('X-XSRF-TOKEN')).toBeNull();
+      return HttpResponse.json({ provider: 'MagicLink', email: 'fixture@example.test', displayName: null, promptId });
+    }));
+    const pending = await api.auth.pendingLink.read(null, new AbortController().signal);
+    expect(pending.promptId).toBe(promptId);
+  });
+
+  it.each(['confirm', 'cancel'] as const)('sends only the applicable prompt or attempt header for %s', async action => {
+    setCsrfCookie(TEST_TOKEN);
+    const headers: Array<[string | null, string | null, string | null]> = [];
+    server.use(http.post(`${pendingPath}/${action}`, ({ request }) => {
+      headers.push([
+        request.headers.get('X-Korat-Link-Prompt'),
+        request.headers.get('X-Korat-Link-Attempt'),
+        request.headers.get('X-XSRF-TOKEN'),
+      ]);
+      return new HttpResponse(null, { status: 204 });
+    }));
+
+    await api.auth.pendingLink[action](null, promptId);
+    await api.auth.pendingLink[action](null);
+    await api.auth.pendingLink[action](null, null);
+    await api.auth.pendingLink[action](attempt, promptId);
+    expect(headers).toEqual([
+      [promptId, null, TEST_TOKEN],
+      [null, null, TEST_TOKEN],
+      [null, null, TEST_TOKEN],
+      [null, attempt, TEST_TOKEN],
+    ]);
+  });
+});
+
 // ── Content-Type header ────────────────────────────────────────────────────────
 
 describe('Content-Type header', () => {

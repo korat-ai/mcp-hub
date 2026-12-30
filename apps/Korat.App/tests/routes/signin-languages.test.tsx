@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
+import { catchPageLoads } from '../test-utils';
 import { setLanguage } from '@/i18n';
 import { routeTree } from '@/routeTree.gen';
 import { server } from '../setup';
@@ -88,6 +89,7 @@ const labels = [
     duration: '1 hour',
     sendError: 'Something went wrong sending your link. Please try again.',
     linkTitle: 'Link your accounts',
+    emailProvider: 'Email',
     confirm: 'Yes, link my accounts',
     cancel: 'Cancel',
     expired: 'This account link request is no longer valid. Please sign in again.',
@@ -109,6 +111,7 @@ const labels = [
     duration: '1 час',
     sendError: 'Не удалось отправить ссылку. Попробуйте ещё раз.',
     linkTitle: 'Свяжите свои аккаунты',
+    emailProvider: 'Электронная почта',
     confirm: 'Да, связать аккаунты',
     cancel: 'Отмена',
     expired: 'Запрос на привязку аккаунтов больше не действует. Войдите снова.',
@@ -130,6 +133,7 @@ const labels = [
     duration: '1 hora',
     sendError: 'No se pudo enviar el enlace. Inténtalo de nuevo.',
     linkTitle: 'Vincula tus cuentas',
+    emailProvider: 'Correo electrónico',
     confirm: 'Sí, vincular mis cuentas',
     cancel: 'Cancelar',
     expired: 'Esta solicitud para vincular cuentas ya no es válida. Vuelve a iniciar sesión.',
@@ -208,7 +212,7 @@ describe('Sign-in in English, Russian and Spanish', () => {
       expect(await screen.findByRole('button', { name: sending })).toBeDisabled();
       await user.clear(field);
       await user.type(field, enteredLater);
-      await waitFor(() => expect(emails).toEqual([{ email }, { email }]));
+      await waitFor(() => expect(emails).toEqual([{ email, returnUrl: '/app/catalog' }, { email, returnUrl: '/app/catalog' }]));
     } finally {
       finish();
     }
@@ -243,6 +247,110 @@ describe('Sign-in in English, Russian and Spanish', () => {
     expect(screen.queryByRole('button', { name: confirm })).toBeNull();
     expect(history.location.href).toBe(linkPath);
     expect(defaultMutationError).not.toHaveBeenCalled();
+  });
+
+  it.each(labels)('$locale displays MagicLink as email and localizes a stale cancellation', async ({
+    locale, emailProvider, cancel, expired, confirm,
+  }) => {
+    setLanguage(locale);
+    const promptId = 'fixture-prompt-a';
+    server.use(
+      http.get(pendingPath, () => HttpResponse.json({ provider: 'MagicLink', email, displayName, promptId })),
+      http.post(`${pendingPath}/cancel`, ({ request }) => {
+        expect(request.headers.get('X-Korat-Link-Prompt')).toBe(promptId);
+        return HttpResponse.json({ error: 'expired' }, { status: 400 });
+      }),
+    );
+    const { user, history } = renderSignIn(linkPath);
+    expect(await screen.findByText(emailProvider, { selector: 'dd' })).toBeVisible();
+    expect(screen.queryByText('MagicLink')).toBeNull();
+    await user.click(screen.getByRole('button', { name: cancel }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(expired);
+    expect(screen.queryByRole('button', { name: confirm })).toBeNull();
+    expect(history.location.href).toBe(linkPath);
+  });
+
+  it.each([
+    ['confirm', 'expired'],
+    ['cancel', 'expired'],
+    ['confirm', 'replaced'],
+    ['cancel', 'replaced'],
+  ] as const)('keeps the submitted ordinary %s bound to its prompt during a recheck (%s)', async (action, error) => {
+    setLanguage('en');
+    const loaded = catchPageLoads();
+    const initial = { provider: 'google', email, displayName, promptId: 'fixture-prompt-a', returnUrl: '/app/catalog' };
+    const replacement = { ...initial, email: enteredLater, promptId: 'fixture-prompt-b', returnUrl: '/app/grants' };
+    let current = initial;
+    let finish!: () => void;
+    const response = new Promise<void>(resolve => { finish = resolve; });
+    const submitted: (string | null)[] = [];
+    server.use(
+      http.get(pendingPath, () => HttpResponse.json(current)),
+      http.post(`${pendingPath}/${action}`, async ({ request }) => {
+        submitted.push(request.headers.get('X-Korat-Link-Prompt'));
+        await response;
+        return HttpResponse.json({ error }, { status: 400 });
+      }),
+    );
+    const { user, history, query } = renderSignIn(linkPath);
+    try {
+      expect(await screen.findByText(initial.email)).toBeVisible();
+      await user.click(screen.getByRole('button', { name: action === 'confirm' ? labels[0].confirm : labels[0].cancel }));
+      await waitFor(() => expect(submitted).toEqual([initial.promptId]));
+      current = replacement;
+      await act(async () => { await query.refetchQueries({ queryKey: ['pendingLink'] }); });
+      await waitFor(() => expect(screen.queryByText(initial.email)).toBeNull());
+      expect(screen.queryByText(replacement.email)).toBeNull();
+      expect(screen.queryByRole('button', { name: labels[0].confirm })).toBeNull();
+    } finally {
+      await act(async () => { finish(); });
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent(labels[0].expired);
+    expect(screen.queryByText(initial.email)).toBeNull();
+    expect(screen.queryByText(replacement.email)).toBeNull();
+    expect(loaded).toEqual([]);
+    await user.click(screen.getByRole('button', { name: labels[0].back }));
+    await waitFor(() => expect(history.location.pathname.replace(/\/$/, '')).toBe('/app/signin'));
+    expect(history.location.search).toBe('');
+    expect(submitted).toEqual([initial.promptId]);
+  });
+
+  it('shows expiry immediately even while another pending-link read is unfinished', async () => {
+    setLanguage('en');
+    let releaseRead!: () => void;
+    const deferredRead = new Promise<void>(resolve => { releaseRead = resolve; });
+    let releaseConfirm!: () => void;
+    const deferredConfirm = new Promise<void>(resolve => { releaseConfirm = resolve; });
+    let reads = 0;
+    let confirmStarted = false;
+    server.use(
+      http.get(pendingPath, async () => {
+        if (++reads > 1) await deferredRead;
+        return HttpResponse.json({ provider: 'google', email, displayName, promptId: 'fixture-prompt-a', returnUrl: '/app/catalog' });
+      }),
+      http.post(`${pendingPath}/confirm`, async () => {
+        confirmStarted = true;
+        await deferredConfirm;
+        return HttpResponse.json({ error: 'expired' }, { status: 400 });
+      }),
+    );
+    const { user, query, history } = renderSignIn(linkPath);
+    let recheck: Promise<void> | undefined;
+    try {
+      await user.click(await screen.findByRole('button', { name: labels[0].confirm }));
+      await waitFor(() => expect(confirmStarted).toBe(true));
+      act(() => { recheck = query.refetchQueries({ queryKey: ['pendingLink'] }); });
+      await waitFor(() => expect(reads).toBe(2));
+      await act(async () => { releaseConfirm(); });
+      expect(await screen.findByRole('alert')).toHaveTextContent(labels[0].expired);
+      expect(screen.queryByRole('button', { name: labels[0].confirm })).toBeNull();
+    } finally {
+      await act(async () => { releaseConfirm(); releaseRead(); await recheck; });
+    }
+    expect(screen.getByRole('alert')).toHaveTextContent(labels[0].expired);
+    await user.click(screen.getByRole('button', { name: labels[0].back }));
+    await waitFor(() => expect(history.location.pathname.replace(/\/$/, '')).toBe('/app/signin'));
+    expect(new URLSearchParams(history.location.search).get('returnUrl')).toBe('/app/catalog');
   });
 
   it('updates an actionable provider error without remounting the email form', async () => {

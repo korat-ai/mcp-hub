@@ -141,8 +141,9 @@ function normalizeConsumerId<T extends { consumerId: string }>(row: ConsumerWire
   return { ...dto, consumerId } as T;
 }
 
-function pendingLinkHeaders(attempt: string | null): HeadersInit | undefined {
-  return attempt ? { 'X-Korat-Link-Attempt': attempt } : undefined;
+function pendingLinkHeaders(attempt: string | null, promptId?: string | null): HeadersInit | undefined {
+  if (attempt) return { 'X-Korat-Link-Attempt': attempt };
+  return promptId != null ? { 'X-Korat-Link-Prompt': promptId } : undefined;
 }
 
 export const api = {
@@ -254,17 +255,17 @@ export const api = {
       },
     },
     signout: () => request<void>('/api/auth/signout', { method: 'POST' }),
-    requestMagicLink: (email: string) =>
-      request<void>('/signin/magic-link', { method: 'POST', json: { email } }),
+    requestMagicLink: (email: string, returnUrl?: string) =>
+      request<void>('/signin/magic-link', { method: 'POST', json: { email, returnUrl } }),
     pendingLink: {
       read: (attempt: string | null, signal: AbortSignal) =>
-        request<{ provider: string; email: string; displayName: string | null }>('/api/auth/pending-link', {
+        request<{ provider: string; email: string; displayName: string | null; returnUrl?: string | null; promptId?: string | null }>('/api/auth/pending-link', {
           headers: pendingLinkHeaders(attempt), cache: 'no-store', redirect: 'error', signal,
         }),
-      confirm: async (attempt: string | null) => {
+      confirm: async (attempt: string | null, promptId?: string | null) => {
         try {
           return await request<{ workReturnUrl?: unknown } | undefined>('/api/auth/pending-link/confirm', {
-            method: 'POST', headers: pendingLinkHeaders(attempt), cache: 'no-store', redirect: 'error',
+            method: 'POST', headers: pendingLinkHeaders(attempt, promptId), cache: 'no-store', redirect: 'error',
           });
         } catch (error) {
           // An unreadable JSON success response may follow a completed link.
@@ -273,8 +274,8 @@ export const api = {
           throw error;
         }
       },
-      cancel: (attempt: string | null) => request<void>('/api/auth/pending-link/cancel', {
-        method: 'POST', headers: pendingLinkHeaders(attempt), cache: 'no-store', redirect: 'error',
+      cancel: (attempt: string | null, promptId?: string | null) => request<void>('/api/auth/pending-link/cancel', {
+        method: 'POST', headers: pendingLinkHeaders(attempt, promptId), cache: 'no-store', redirect: 'error',
       }),
     },
   },

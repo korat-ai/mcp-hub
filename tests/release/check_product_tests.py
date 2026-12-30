@@ -546,6 +546,33 @@ PRODUCT_CASES = {
         "ToolObservationReservationInterruptedChange",
         "ToolObservationReportsApprovedLocalProfileAsUnsupportedWithoutAccessChanges",
     ),
+    f"{AUTH_PROJECT}.MagicLinkReturnPathMigrationTests": (
+        "ALinkSentBeforeAnUpdateOrARollbackStillWorks",
+    ),
+    f"{AUTH_PROJECT}.PendingLinkBrowserTests": (
+        ("OpeningAnotherPageBeforeOrAfterADecisionKeepsItsOwnPrompt", "provider: GitHub"),
+        ("OpeningAnotherPageBeforeOrAfterADecisionKeepsItsOwnPrompt", "provider: KoratSso"),
+        "AnExistingOrdinaryPromptStillOpensAndCanBeDismissed",
+    ),
+    f"{AUTH_PROJECT}.MagicLinkConcurrentIssueTests": (
+        "ConcurrentRequestsForOneMailboxKeepFirstPageAndReleaseLockBeforeDelivery",
+    ),
+    f"{INTEGRATION_PROJECT}.Auth.EmailSignInPageTests": (
+        "TheLinkOpensThePageInAnotherBrowser",
+        ("AnyOtherAddressLeadsToTheOverview", 'page: null'),
+        ("AnyOtherAddressLeadsToTheOverview", 'page: "https://evil.example/app/"'),
+        ("AnyOtherAddressLeadsToTheOverview", 'page: "/connect/authorize?client_id=somebody-elses-app"'),
+        *(("AProviderSignInKeepsThePageThroughThatStepToo", f'provider: {provider}, page: "{page}", expected: "{page}"')
+          for provider in ("GitHub", "Google") for page in ("/app/approve/r1", "/connect/authorize?client_id=app")),
+        ("AProviderSignInKeepsThePageThroughThatStepToo", 'provider: GitHub, page: "https://evil.example/app/", expected: "/app/"'),
+        ("ALateDecisionResponseKeepsTheNewerPage", 'decision: "cancel"'),
+        ("ALateDecisionResponseKeepsTheNewerPage", 'decision: "confirm"'),
+        "ThePageSurvivesTheStepThatLinksTwoAccounts",
+        "RefusingThatStepLinksNothing_AndTheNextLetterOpensItsOwnPage",
+        "APageTooLongForTheCookieIsDroppedAndTheStepStillWorks",
+        ("ADecisionInAnOlderTabLeavesTheNewerPageAlone", 'decision: "cancel"'),
+        ("ADecisionInAnOlderTabLeavesTheNewerPageAlone", 'decision: "confirm"'),
+    ),
     f"{AUTH_PROJECT}.MemberToolWorkerTests": (
         "Get_invalidates_siblings_before_delivery",
         "Post_invalidates_siblings_before_delivery",
@@ -743,6 +770,7 @@ PRODUCT_CASES = {
     ),
     f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests": (
         "MemberCombinedLatestMigrationTargetMatchesSnapshot",
+        "MagicLinkReturnPathPreservesEmployeeActionAndTransferHistory",
         "MemberCombinedUpgradePreservesActionHistoryAndSupportsBothFlags",
         "MemberCombinedUpgradeAcceptsOldAndNewPublisherRows",
         "MemberCombinedUpgradePreservesExistingOwnerFlagsWhenAddingEarlierEmployeeMigrations",
@@ -877,7 +905,7 @@ SUITES = {
     AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
         "OrganizationWorkProfileTests", "UserProvisioningTests",
-        "WorkAppReturnGrainTests",
+        "WorkAppReturnGrainTests", "PendingLinkBrowserTests", "MagicLinkReturnPathMigrationTests", "MagicLinkConcurrentIssueTests",
         "MemberConsentPageTests", "SentryScrubTests", "AuditChainTests", "AuditDetailsTests",
         "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",
         "PublicationSourceRevisionTests", "SpaceMcp.SharedServiceAccessTests", "SpaceMcp.PublicationReviewTests",
@@ -901,7 +929,7 @@ SUITES = {
     ),
     INTEGRATION_PROJECT: (
         "SpaceMcpOAuth.KoratAuthorizeConsentPageTests", "Auth.GitHubSigninFlowTests", "Auth.PendingLinkConfirmTests",
-        "SpaceOverviewTests",
+        "SpaceOverviewTests", "Auth.EmailSignInPageTests",
     ),
     PERSISTENCE_PROJECT: (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",

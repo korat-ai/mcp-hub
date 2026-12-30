@@ -8,6 +8,7 @@ import { ThemeProvider } from '@/components/layout/ThemeProvider'
 import { setLanguage } from '@/i18n'
 import { routeTree } from '@/routeTree.gen'
 import { server } from '../setup'
+import { catchPageLoads } from '../test-utils'
 
 const path = '/app/signin/link-confirm'
 const pendingPath = '/api/auth/pending-link'
@@ -97,6 +98,7 @@ describe('First work account link', () => {
     expect(screen.queryByRole('link', { name: language.continue })).toBeNull()
     expect(read).toHaveBeenCalledTimes(1)
     expect(read.mock.calls[0][0].headers.get(attemptHeader)).toBe(attemptA)
+    expect(read.mock.calls[0][0].headers.get('X-Korat-Link-Prompt')).toBeNull()
     expect(read.mock.calls[0][0].headers.get('X-XSRF-TOKEN')).toBeNull()
     expect(confirm).not.toHaveBeenCalled()
     expect(cancel).not.toHaveBeenCalled()
@@ -112,6 +114,7 @@ describe('First work account link', () => {
     expect(screen.queryByText(identity.email)).toBeNull()
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(confirm.mock.calls[0][0].headers.get(attemptHeader)).toBe(attemptA)
+    expect(confirm.mock.calls[0][0].headers.get('X-Korat-Link-Prompt')).toBeNull()
     expect(confirm.mock.calls[0][0].headers.get('X-XSRF-TOKEN')).toBe(csrf)
     expect(history.location.href).toBe(workPath())
     expect(cancel).not.toHaveBeenCalled()
@@ -146,6 +149,7 @@ describe('First work account link', () => {
     expect(history.location.hash).toBe('')
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(cancel.mock.calls[0][0].headers.get(attemptHeader)).toBe(attemptA)
+    expect(cancel.mock.calls[0][0].headers.get('X-Korat-Link-Prompt')).toBeNull()
     expect(cancel.mock.calls[0][0].headers.get('X-XSRF-TOKEN')).toBe(csrf)
     expect(confirm).not.toHaveBeenCalled()
     await waitFor(() => expect(options).toHaveBeenCalledTimes(1))
@@ -254,6 +258,35 @@ describe('First work account link', () => {
     expect(calls).toEqual([attemptA])
   })
 
+  it.each(['confirm', 'cancel'] as const)('ignores a late ordinary %s after opening a work attempt', async action => {
+    const loaded = catchPageLoads()
+    const response = deferred()
+    let ordinaryActionStarted = false
+    server.use(
+      http.get(pendingPath, ({ request }) => request.headers.has(attemptHeader)
+        ? HttpResponse.json(identity)
+        : HttpResponse.json({ provider: 'google', email: 'personal@example.test', displayName: null, returnUrl: '/app/grants' })),
+      http.post(`${pendingPath}/${action}`, async () => {
+        ordinaryActionStarted = true
+        await response.promise
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    const { user, query, history } = renderPage(path)
+    try {
+      await user.click(await screen.findByRole('button', { name: action === 'confirm' ? 'Yes, link my accounts' : 'Cancel' }))
+      await waitFor(() => expect(ordinaryActionStarted).toBe(true))
+      act(() => history.push(workPath()))
+      expect(await screen.findByText(identity.email)).toBeVisible()
+    } finally {
+      await act(async () => { response.finish() })
+    }
+    await waitFor(() => expect(query.isMutating()).toBe(0))
+    expect(loaded).toEqual([])
+    expect(history.location.href).toBe(workPath())
+    expect(screen.getByRole('button', { name: 'Yes, link my accounts' })).toBeEnabled()
+  })
+
   it('drops the completed continuation after switching and returning to the original attempt', async () => {
     let originalAvailable = true
     server.use(http.get(pendingPath, ({ request }) => request.headers.get(attemptHeader) === attemptA && !originalAvailable
@@ -352,7 +385,8 @@ describe('First work account link', () => {
     expect(screen.getByText('later@example.test')).toBeVisible()
   })
 
-  it.each(['confirm', 'cancel'] as const)('retains the ordinary %s behavior and excludes the attempt header', async action => {
+  it.each(['confirm', 'cancel'] as const)('uses the ordinary %s return and excludes the attempt header', async action => {
+    const loaded = catchPageLoads()
     const read = vi.fn<(request: Request) => void>()
     const post = vi.fn<(request: Request) => void>()
     server.use(
@@ -361,7 +395,13 @@ describe('First work account link', () => {
     )
     const { user, history } = renderPage(path)
     await user.click(await screen.findByRole('button', { name: action === 'confirm' ? 'Yes, link my accounts' : 'Cancel' }))
-    await waitFor(() => expect(history.location.pathname.replace(/\/$/, '')).toBe(action === 'confirm' ? '/app' : '/app/signin'))
+    if (action === 'confirm') {
+      await waitFor(() => expect(loaded).toEqual([['/app/']]))
+      expect(history.location.pathname).toBe(path)
+    } else {
+      await waitFor(() => expect(history.location.pathname.replace(/\/$/, '')).toBe('/app/signin'))
+      expect(loaded).toEqual([])
+    }
     expect(read.mock.calls[0][0].headers.get(attemptHeader)).toBeNull()
     expect(post.mock.calls[0][0].headers.get(attemptHeader)).toBeNull()
     expect(post.mock.calls[0][0].headers.get('X-XSRF-TOKEN')).toBe(csrf)

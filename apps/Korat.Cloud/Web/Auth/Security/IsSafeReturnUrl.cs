@@ -45,6 +45,19 @@ public static class IsSafeReturnUrl
         return true;
     }
 
+    /// <summary>
+    /// The page an emailed sign-in link may open: the path of a console page, or null for the
+    /// Overview. Anybody can ask for a link to somebody else's address, so a genuine letter must not
+    /// lead to consent for an application (<c>/connect/authorize</c>), nor to a page filled in from
+    /// its query, such as <c>/app/cli/authorize?code=</c>. That is why the query is dropped.
+    /// </summary>
+    public static string? ConsolePath(string? returnUrl)
+    {
+        if (!Check(returnUrl) || !returnUrl!.StartsWith("/app/", StringComparison.Ordinal)) return null;
+        var end = returnUrl.AsSpan().IndexOfAny('?', '#');
+        return end < 0 ? returnUrl : returnUrl[..end];
+    }
+
     private static bool Validate(string url)
     {
         if (url.IndexOfAny(BannedChars) >= 0) return false;

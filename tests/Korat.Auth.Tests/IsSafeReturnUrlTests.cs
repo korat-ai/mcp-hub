@@ -58,4 +58,21 @@ public class IsSafeReturnUrlTests
         Assert.Equal(2049, url.Length);
         Assert.False(IsSafeReturnUrl.Check(url));
     }
+
+    [Theory]
+    [InlineData("/app/approve/r1", "/app/approve/r1")]
+    [InlineData("/app/nodes/my%20laptop", "/app/nodes/my%20laptop")]
+    // Values in the query fill in some pages, so a letter anybody can ask for must not carry them.
+    [InlineData("/app/cli/authorize?code=ABCD-1234", "/app/cli/authorize")]
+    [InlineData("/app/grants?server=s1#top", "/app/grants")]
+    [InlineData("/app/catalog#top", "/app/catalog")]
+    [InlineData("/connect/authorize", null)]
+    [InlineData("/connect/authorize?client_id=app", null)]
+    [InlineData("//evil.example/app/", null)]
+    [InlineData("/app/../connect/authorize", null)]
+    [InlineData("/app/%2e%2e/connect/authorize", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void ConsolePath_KeepsOnlyThePathOfAConsolePage(string? url, string? expected) =>
+        Assert.Equal(expected, IsSafeReturnUrl.ConsolePath(url));
 }

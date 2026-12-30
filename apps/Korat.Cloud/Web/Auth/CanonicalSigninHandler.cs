@@ -36,6 +36,7 @@ public sealed class CanonicalSigninHandler(
 {
     public const string SessionCookieName = "__Host-korat_session";
     public const string PendingLinkCookieName = "__Host-korat_link_pending";
+    private const int MaxPendingLinkCookieLength = 3900;
     /// <summary>The ephemeral cookie bridging the OAuth callback to sign-in completion — its name
     /// is the single source of truth, referenced by the AddCookie scheme in Program.cs and deleted
     /// in <see cref="CompleteAsync"/>/<see cref="LinkAsync"/> once the callback's claims are consumed.</summary>
@@ -69,6 +70,7 @@ public sealed class CanonicalSigninHandler(
         var ua = ctx.Request.Headers.UserAgent.ToString();
         var uaHash = string.IsNullOrEmpty(ua) ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ua)).AsSpan(0, 16));
 
+        var safeReturn = IsSafeReturnUrl.Check(req.ReturnUrl) ? req.ReturnUrl : "/app/";
         var configuredAdminEmail = bootstrapOptions.Value.AdminEmail?.Trim().ToLowerInvariant();
         // A returning provider subject proves account identity, not ownership of a newly
         // asserted email. Bootstrap privileges require the current email claim be verified.
@@ -155,7 +157,22 @@ public sealed class CanonicalSigninHandler(
                 if (proof is not null && req.Provider == LoginProvider.KoratSso &&
                     ctx.RequestServices.GetService<WorkAppReturn>() is { } continuation)
                     pending = await continuation.PrepareAsync(ctx, pending, req.ReturnUrl, ct);
-                PendingLinkCookies.Issue(ctx, pending, pendingLinks.Issue(pending));
+                // The work app's query belongs only to its one-time continuation, even if
+                // the start receipt is unavailable. Keep ordinary returns on their own prompt.
+                if (pending.WorkAppAttempt is null)
+                    pending = pending with
+                    {
+                        PromptId = Guid.NewGuid(),
+                        ReturnUrl = req.Provider == LoginProvider.KoratSso ? null : safeReturn,
+                    };
+
+                var token = pendingLinks.Issue(pending);
+                if (pending.ReturnUrl is not null && token.Length > MaxPendingLinkCookieLength)
+                {
+                    pending = pending with { ReturnUrl = null };
+                    token = pendingLinks.Issue(pending);
+                }
+                PendingLinkCookies.Issue(ctx, pending, token);
                 logger.LogInformation("Pending cross-IdP link issued for user {UserId} via {Provider}", byEmail.Id, req.Provider);
                 ctx.Response.Headers.CacheControl = "private, no-store";
                 return Results.Redirect(pending.WorkAppAttempt is Guid attempt
@@ -195,7 +212,6 @@ public sealed class CanonicalSigninHandler(
         if (proof is not null && req.Provider == LoginProvider.KoratSso)
             await proof.IssueAsync(ctx, session, loginId, req.ProviderUserId);
 
-        var safeReturn = IsSafeReturnUrl.Check(req.ReturnUrl) ? req.ReturnUrl : "/app/";
         return Results.Redirect(safeReturn);
     }
 
