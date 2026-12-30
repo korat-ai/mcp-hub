@@ -930,7 +930,8 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
 
     internal async Task<bool> PushHttpCloudResponseAsync(
         SessionId sessionId, ConnectionId consumerConnectionId, byte[] responseBytes, CancellationToken cancellationToken,
-        Func<CancellationToken, Task<bool>>? authorizeOutput, bool memberDispatchError = false)
+        Func<CancellationToken, Task<bool>>? authorizeOutput, bool memberDispatchError = false,
+        CancellationToken? localWriteToken = null)
     {
         // Framing: deliver every http_cloud response as a NEWLINE-TERMINATED JSON-RPC line, matching
         // the newline-delimited framing every other backend already uses — a stdio publisher emits
@@ -964,7 +965,7 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
 
         if (AccountHttpResponse(sessionId, responseBytes.Length) is { } exceeded)
         {
-            await NotifyHttpLimitAsync(sessionId, consumerConnectionId, exceeded, cancellationToken);
+            await NotifyHttpLimitAsync(sessionId, consumerConnectionId, exceeded, localWriteToken ?? cancellationToken);
             return false;
         }
         // Finding 16 (M3): a missing tracker here is a normal cross-silo placement outcome (see
@@ -983,7 +984,7 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             }
         };
         return await DeliverToConnectionAsync(consumerConnectionId, message, cancellationToken, authorizeOutput,
-            memberDispatchError) == FrameForwardOutcome.Delivered;
+            memberDispatchError, localWriteToken) == FrameForwardOutcome.Delivered;
     }
 
     // Accounting is synchronous at writer admission. Control messages need
@@ -1252,9 +1253,10 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
         await DeliverToConnectionAsync(connectionId, message, cancellationToken, null) == FrameForwardOutcome.Delivered;
 
     private async Task<FrameForwardOutcome> DeliverToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
-        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorizeOutput, bool memberDispatchError = false)
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorizeOutput,
+        bool memberDispatchError = false, CancellationToken? localWriteToken = null)
     {
-        var local = await WriteLocalToConnectionAsync(connectionId, message, cancellationToken, authorizeOutput);
+        var local = await WriteLocalToConnectionAsync(connectionId, message, cancellationToken, authorizeOutput, localWriteToken);
         if (local.HasValue)
             return local.Value ? FrameForwardOutcome.Delivered : FrameForwardOutcome.DeliveryUnknown;
 
@@ -1914,12 +1916,12 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
     /// Once a local registration has been selected, a stale or denied write returns false.
     /// </summary>
     private async Task<bool?> WriteLocalToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
-        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize = null)
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize, CancellationToken? localWriteToken)
     {
         if (!_agentStreamsByConnection.TryGetValue(connectionId, out var entry))
             return null;
 
-        return await WriteToAgentRegistrationAsync(entry, message, cancellationToken, authorize);
+        return await WriteToAgentRegistrationAsync(entry, message, cancellationToken, authorize, localWriteToken: localWriteToken);
     }
 
     private bool CanWriteToAgentRegistration(AgentStreamEntry entry) =>
@@ -1943,7 +1945,7 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
 
     private async Task<bool> WriteToAgentRegistrationAsync(AgentStreamEntry entry, GatewayToNodeMessage message,
         CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize,
-        Action? beginTransferWrite = null)
+        Action? beginTransferWrite = null, CancellationToken? localWriteToken = null)
     {
         if (authorize is null)
             await entry.WriteLock.WaitAsync(cancellationToken);
@@ -2009,7 +2011,9 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
                     returned = await callback.TryDeliverAsync(message);
                     return returned;
                 }
-                await entry.Writer.WriteAsync(message, cancellationToken);
+                // Cancelling a gRPC write can terminate the entire agent connection. A GET's
+                // cancellation applies only up to admission, even when it shared this writer.
+                await entry.Writer.WriteAsync(message, localWriteToken ?? cancellationToken);
                 returned = true;
                 return true;
             }
