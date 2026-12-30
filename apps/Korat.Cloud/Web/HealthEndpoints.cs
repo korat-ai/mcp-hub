@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Korat.Cloud.Gateways;
 using Korat.Cloud.Web.Auth.Security;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -66,12 +67,19 @@ public static class HealthEndpoints
             else
             {
                 var (natsStatus, natsMs, natsErr) = await ProbeNatsAsync(nats, ct);
+                // Of the server that has just answered, not of an earlier one.
+                var serverBytes = natsStatus == "up" ? nats.ServerInfo?.MaxPayload : null;
+                bool? limitOk = serverBytes is { } bytes ? NatsMessageLimit.IsEnough(bytes) : null;
+                if (limitOk == false) natsStatus = "degraded"; // larger messages between hubs get lost
                 components["nats"] = new
                 {
                     status = natsStatus,
                     latency_ms = natsMs,
                     state = nats.ConnectionState.ToString(),
                     error = natsErr,
+                    message_limit_bytes = serverBytes,
+                    needed_message_limit_bytes = NatsMessageLimit.NeededBytes,
+                    message_limit_ok = limitOk,
                 };
                 if (natsStatus != "up") anyDegraded = true;
             }
