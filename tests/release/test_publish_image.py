@@ -1583,7 +1583,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed"),
             (web, "ReceiverFrameOwnerRemovalWithholdsQueuedDataWhilePeerContinuesOverNats"),
             *((web, f'ReceiverRegistrationKeepsRemovalPendingUntilTheOriginalInboxReturns(self: {self_removal}, setup: "{setup}")')
-              for self_removal in (False, True) for setup in ("before stop", "after stop", "failed unsubscribe")),
+              for self_removal in (False, True)
+              for setup in ("before stop", "after stop", "failed unsubscribe", "cancelled registration")),
             (web, "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet"),
             (web, "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards"),
             (web, "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope"),
