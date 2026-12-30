@@ -468,6 +468,7 @@ describe('ServersPage — Takt registry controls', () => {
     expect(oauth.getByText('Needs reauthorization')).toBeInTheDocument();
     expect(offline.getByText('Unavailable')).toBeInTheDocument();
     fireEvent.click(available.getByRole('button', { name: 'Disable' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disable' }));
     await waitFor(() => expect(mockDisable).toHaveBeenCalledWith('srv-001'));
     fireEvent.click(disabled.getByRole('button', { name: 'Enable' }));
     await waitFor(() => expect(mockEnable).toHaveBeenCalledWith('srv-002'));

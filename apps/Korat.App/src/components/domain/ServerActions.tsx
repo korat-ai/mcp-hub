@@ -1,5 +1,5 @@
 // ServerActions — the server action control (spec 021 Layer 3; Increment 2 adds NeedsReauth):
-//   Available   → Disable    (reversible, no confirm)
+//   Available   → Disable    (reversible, but it closes open sessions: confirm dialog)
 //   Disabled    → Enable     (reversible, no confirm)
 //   NeedsReauth → Reconnect  (starts a fresh oauth authorize round trip — full-page redirect)
 //   Unavailable → Delete     (destructive, confirm dialog — purges an orphan
@@ -18,6 +18,7 @@ import { serversMessages } from '@/i18n/servers';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import type { ServerAvailability } from '@/lib/presence';
+import { unfinishedTeardown } from '@/lib/api';
 import type { useDisableServer } from '@/hooks/useDisableServer';
 import type { useEnableServer } from '@/hooks/useEnableServer';
 import type { useDeleteServer } from '@/hooks/useDeleteServer';
@@ -37,15 +38,82 @@ interface Props {
   onDeleted?: () => void;
 }
 
-// A confirmation belongs to one server in its current state. A route change
-// or a returning publisher must discard it even if this component is reused.
 export function ServerActions(props: Props) {
-  return <ServerActionControls key={`${props.serverId}:${props.availability}`} {...props} />;
+  return <ServerSwitch key={props.serverId} {...props} />;
+}
+
+/**
+ * Disabling can succeed while a session is not confirmed as closed. The dialog and the way back to
+ * it must then outlive the change to Disabled, so both are kept here and not with the buttons.
+ */
+function ServerSwitch(props: Props) {
+  const { serverId, displayName, availability, disable } = props;
+  const t = useMessages(serversMessages);
+  const [asking, setAsking] = useState(false);
+  /** The explanation of the hub, empty when it gave none. */
+  const [unfinished, setUnfinished] = useState<string>();
+  const [known, setKnown] = useState(availability);
+  const pending = disable.isPending && disable.variables?.serverId === serverId;
+
+  if (availability !== known) {
+    setKnown(availability);
+    if (availability !== 'Disabled') setUnfinished(undefined);
+  }
+  if (asking && !pending && availability !== 'Available' && !(availability === 'Disabled' && unfinished !== undefined)) {
+    setAsking(false);
+  }
+
+  return (
+    <>
+      {/* A confirmation belongs to one server in its current state. A route change
+          or a returning publisher must discard it even if this component is reused. */}
+      <ServerActionControls
+        key={availability}
+        {...props}
+        onDisable={() => setAsking(true)}
+        unfinished={unfinished !== undefined}
+      />
+
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        title={formatMessage(t.disableTitle, { name: displayName })}
+        description={t.disableDescription}
+        confirmLabel={unfinished === undefined ? t.disable : t.retry}
+        destructive
+        isPending={disable.isPending}
+        onConfirm={() => {
+          disable.mutate(
+            { serverId, displayName },
+            {
+              onSuccess: () => {
+                setAsking(false);
+                setUnfinished(undefined);
+              },
+              onError: (error) => {
+                const problem = unfinishedTeardown(error);
+                if (problem !== undefined) setUnfinished(problem);
+              },
+            },
+          );
+        }}
+      >
+        <p className="text-sm text-muted-foreground wrap-anywhere">{t.disableEmployees}</p>
+        {unfinished !== undefined && !pending && (
+          <div role="alert" className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm wrap-anywhere">
+            <p className="font-semibold text-destructive">{t.disableUnfinished}</p>
+            {unfinished && <p>{unfinished}</p>}
+          </div>
+        )}
+      </ConfirmDialog>
+    </>
+  );
 }
 
 function ServerActionControls({
   serverId, displayName, availability, disable, enable, deleteSrv, reconnect, deletable, onDeleted,
-}: Props) {
+  onDisable, unfinished,
+}: Props & { onDisable: () => void; unfinished: boolean }) {
   const t = useMessages(serversMessages);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -58,25 +126,31 @@ function ServerActionControls({
   return (
     <>
       {availability === 'Available' ? (
-        // No confirm dialog: disable is reversible.
         <Button
           variant="outline"
           size="sm"
           disabled={anyPending}
-          onClick={() => disable.mutate({ serverId, displayName })}
+          onClick={onDisable}
         >
           {t.disable}
         </Button>
       ) : availability === 'Disabled' ? (
         // Disabled → reversible: bring it back instead of forcing a delete.
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={anyPending}
-          onClick={() => enable.mutate({ serverId, displayName })}
-        >
-          {t.enable}
-        </Button>
+        <>
+          {unfinished && (
+            <Button variant="destructive" size="sm" disabled={anyPending} onClick={onDisable}>
+              {t.retry}
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={anyPending}
+            onClick={() => enable.mutate({ serverId, displayName })}
+          >
+            {t.enable}
+          </Button>
+        </>
       ) : availability === 'NeedsReauth' ? (
         // Increment 2: a pending-consent or refresh-failed oauth server — Reconnect starts a
         // fresh authorize round trip (full-page redirect), never a Delete-by-default like the

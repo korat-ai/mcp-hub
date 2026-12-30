@@ -307,10 +307,11 @@ describe('ServerDetailPage — not found', () => {
 });
 
 describe('ServerDetailPage — disable', () => {
-  it('calls the disable mutation when Disable is clicked (Available server)', async () => {
+  it('calls the disable mutation after the confirmation (Available server)', async () => {
     renderPage('/servers/srv-001');
     const btn = await screen.findByRole('button', { name: 'Disable' });
     fireEvent.click(btn);
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disable' }));
     await waitFor(() => expect(mockDisable).toHaveBeenCalledWith('srv-001'));
   });
 });

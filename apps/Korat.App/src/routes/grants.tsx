@@ -19,9 +19,9 @@ import { AccessSection } from '@/components/domain/AccessNav';
 import { Badge } from '@/components/ui/badge';
 import { useGrants } from '@/hooks/useGrants';
 import { useSpace } from '@/hooks/useSpace';
-import { unfinishedRevoke, useRevokeGrant } from '@/hooks/useRevokeGrant';
+import { useRevokeGrant } from '@/hooks/useRevokeGrant';
 import { formatTimestamp, relativeFromNow } from '@/lib/time';
-import { getIdValue } from '@/lib/api';
+import { getIdValue, unfinishedTeardown } from '@/lib/api';
 import { repeatedLabels, shortId } from '@/lib/format';
 import type { GrantDto, GrantStatus } from '@/types/api';
 
@@ -241,7 +241,7 @@ function GrantsTable({ grants }: { grants: ReturnType<typeof useGrants> }) {
                 setUnfinished((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== grantId)));
               },
               onError: (error) => {
-                const problem = unfinishedRevoke(error);
+                const problem = unfinishedTeardown(error);
                 if (problem !== undefined) setUnfinished((all) => ({ ...all, [grantId]: problem }));
               },
             },
