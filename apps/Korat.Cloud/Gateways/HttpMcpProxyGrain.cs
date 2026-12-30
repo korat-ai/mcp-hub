@@ -314,11 +314,9 @@ public sealed partial class HttpMcpProxyGrain(
                     responseBytes = HttpMcpMessage.Error(null, -32000, "Internal error.").ToUtf8Bytes();
                 }
 
-                if (responseBytes is null)
-                    continue; // Finding 16, B2: a notification (no "id") — nothing to push back.
-
-                var outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, responseBytes);
-                if (outcome == PushOutcome.CapExceeded)
+                // Finding 16, B2: null is a notification (no "id") — nothing to push back.
+                if (responseBytes is not null && await PushResponseWithGrainOwnedCapAsync(
+                    consumerSessionId, consumer, responseBytes) == PushOutcome.CapExceeded)
                 {
                     // Fable gate FIX 2: the session really is closing (CloseForResponsePayloadLimitAsync
                     // already tore down SessionRoutingTable's own route + notified the consumer) —
@@ -332,7 +330,7 @@ public sealed partial class HttpMcpProxyGrain(
                 }
                 if (consumer.UpstreamEnded)
                 {
-                    // The app has its error. Only a new session with a new handshake helps.
+                    // The app has its error, if it waited for one. Only a new session with a new handshake helps.
                     await RetireTransportAsync(consumer, "upstream_session_ended");
                     break;
                 }
@@ -382,14 +380,17 @@ public sealed partial class HttpMcpProxyGrain(
                 if (failures > 0)
                     await Task.Delay(NotificationPause(failures), NotificationClock, ct);
                 var observedToken = _oauthToken;
-                var opened = NotificationClock.GetTimestamp();
+                long? opened = null; // set by a real stream, not by the wait for one
+                var afterGap = failures >= QuickNotificationRetries;
                 try
                 {
                     // No replay cursor: these are fresh streams for the same upstream
                     // session, not a claim of lossless event resumption.
-                    if (!await ListenOnceAsync(consumer, injectAuth,
-                        failures >= QuickNotificationRetries ? _ => TellListsMayHaveChangedAsync(consumer) : null, ct))
-                        return;
+                    if (!await ListenOnceAsync(consumer, injectAuth, _ =>
+                    {
+                        opened = NotificationClock.GetTimestamp();
+                        return afterGap ? TellListsMayHaveChangedAsync(consumer) : Task.CompletedTask;
+                    }, ct)) return;
                 }
                 catch (HttpMcpUnauthorizedException) when (_server is not null
                     && McpServerAuthModes.IsOAuth(_server.AuthMode) && !refreshed)
@@ -404,7 +405,7 @@ public sealed partial class HttpMcpProxyGrain(
                 }
                 // Servers and proxies routinely end a long stream. The pauses are for one that
                 // cannot be kept open, so a stream that lasted starts them over.
-                if (NotificationClock.GetElapsedTime(opened) >= LastingNotificationStream)
+                if (opened is { } since && NotificationClock.GetElapsedTime(since) >= LastingNotificationStream)
                 {
                     failures = 0;
                     refreshed = false;
@@ -592,10 +593,11 @@ public sealed partial class HttpMcpProxyGrain(
                 if (incoming.Method == "notifications/initialized")
                     consumer.PastInitializedBarrier = true;
 
-                // After an authorized initialized POST, an upstream failure still allows GET.
+                // After an authorized initialized POST, an upstream failure still allows GET,
+                // unless it says that the session is gone.
                 var startNotifications = completingHandshake;
                 try { await consumer.Client.SendNotificationAsync(incoming, InjectAuth, cts.Token); }
-                catch (HttpMcpDispatchDeniedException)
+                catch (Exception ex) when (ex is HttpMcpDispatchDeniedException or HttpMcpSessionEndedException)
                 {
                     startNotifications = false;
                     throw;
@@ -663,9 +665,9 @@ public sealed partial class HttpMcpProxyGrain(
         }
         catch (HttpMcpSessionEndedException)
         {
-            consumer.UpstreamEnded = true; // the worker closes the session after this answer
+            consumer.UpstreamEnded = true; // the worker closes the session, after the answer if there is one
             logger.LogWarning("HttpMcpProxyGrain upstream ended the session serverId={ServerId}", this.GetPrimaryKeyString());
-            return HttpMcpMessage.Error(incoming.Id, -32000, "The MCP server ended this session.").ToUtf8Bytes();
+            return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "The MCP server ended this session.").ToUtf8Bytes();
         }
         catch (HttpMcpUnauthorizedException)
         {

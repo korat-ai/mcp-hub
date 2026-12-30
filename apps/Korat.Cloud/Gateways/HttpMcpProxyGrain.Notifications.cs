@@ -97,7 +97,7 @@ public sealed partial class HttpMcpProxyGrain
     /// means that there is nothing to try again: the server offers no stream, or the session ended.
     /// </summary>
     private async Task<bool> ListenOnceAsync(ConsumerUpstream consumer, Action<HttpRequestMessage> injectAuth,
-        Func<CancellationToken, Task>? onConnected, CancellationToken ct)
+        Func<CancellationToken, Task> onConnected, CancellationToken ct)
     {
         // A server with too many streams already keeps this session, and its next try may find a place.
         if (!await _notificationStreams.WaitAsync(0, ct)) return true;
@@ -133,8 +133,9 @@ public sealed partial class HttpMcpProxyGrain
     }
 
     /// <summary>
-    /// Whether the server still answers the requests of this session. Like a token refresh, this
-    /// takes no POST permit: a session sends one at a time, with the pauses of its stream.
+    /// Whether the server still answers the requests of this session. An error is an answer too: a
+    /// server need not know ping. Like a token refresh, this takes no POST permit: a session sends
+    /// one at a time, with the pauses of its stream.
     /// </summary>
     private async Task<bool> AnswersRequestsAsync(ConsumerUpstream consumer, Action<HttpRequestMessage> injectAuth,
         CancellationToken ct)
@@ -144,9 +145,9 @@ public sealed partial class HttpMcpProxyGrain
         var ping = HttpMcpMessage.Request($"korat-ping-{Guid.NewGuid():N}", "ping");
         try
         {
-            await SendWithOAuthRetryAsync(consumer, () => consumer.Client.SendAsync(ping, injectAuth,
+            var answer = await SendWithOAuthRetryAsync(consumer, () => consumer.Client.SendAsync(ping, injectAuth,
                 PayloadLimitPolicy.DefaultPerMessageBytes, timeout.Token), timeout.Token);
-            return true;
+            return answer.Answers(ping);
         }
         catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException && !ct.IsCancellationRequested)
         {

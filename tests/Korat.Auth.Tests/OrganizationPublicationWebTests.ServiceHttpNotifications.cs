@@ -128,6 +128,36 @@ public sealed partial class OrganizationPublicationWebTests
             });
         });
 
+    [Theory]
+    [InlineData("notifications/initialized")]
+    [InlineData("tools/list")]
+    public Task ServiceHttpSessionEndedByTheServerSendsNothingMore(string endedOn) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var employee = await OpenHttpDispatchSessionAsync(opening);
+            using var transport = new NotificationsHttpTransport(endedOn: endedOn,
+                getResponse: (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.MethodNotAllowed)));
+
+            await WithNotificationProxyAsync(opening, opening.Authority, transport,
+                new IdleNotificationClock(opening.Clock.Now), async probe =>
+            {
+                probe.Initialize(employee, 10);
+                Assert.Equal(10, (await probe.ReadFrame(employee))["id"]!.GetValue<int>());
+                probe.Initialized(employee);
+                probe.ListTools(employee, 11);
+                if (endedOn == "tools/list")
+                    Assert.Equal(11, (await probe.ReadFrame(employee))["id"]!.GetValue<int>());
+
+                await probe.ExpectClosedAsync(opening, employee, "upstream_session_ended");
+                Assert.Equal(endedOn == "tools/list"
+                    ? ["initialize:10", "notifications/initialized", "tools/list"]
+                    : ["initialize:10", "notifications/initialized"], transport.Sent.Where(sent => sent != "GET"));
+                // The GET runs beside the queue, so only its absence after a refused handshake is certain.
+                if (endedOn != "tools/list") Assert.DoesNotContain("GET", transport.Sent);
+                probe.AssertEmpty();
+            });
+        });
+
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
         NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
@@ -222,13 +252,14 @@ public sealed partial class OrganizationPublicationWebTests
             return JsonNode.Parse(frame.Ciphertext.ToByteArray())!;
         }
 
-        public async Task ExpectClosedAsync(ApprovedOpening opening, RelaySession employee)
+        public async Task ExpectClosedAsync(ApprovedOpening opening, RelaySession employee,
+            string reason = "upstream_notifications_unavailable")
         {
             var (closedConnection, message) = await captured.ReadAsync(ct);
             Assert.Equal(employee.AgentConnectionId, closedConnection);
             var close = Assert.IsType<Korat.Relay.V1.CloseSession>(message.CloseSession);
             Assert.Equal(employee.Id.Value, close.SessionId);
-            Assert.Equal("upstream_notifications_unavailable", close.Reason);
+            Assert.Equal(reason, close.Reason);
             var (closed, receipt) = await ReadAdmissionReceiverAsync(opening, employee.Id);
             Assert.Equal(SessionStatus.Closed, Assert.IsType<SessionRecord>(closed).Status);
             Assert.Equal(SessionCloseReason.ServerUnavailable, closed!.CloseReason);
@@ -259,7 +290,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private sealed class NotificationsHttpTransport(Func<string, Stream>? openStream = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null,
-        Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null)
+        Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null,
+        string? endedOn = null)
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
         public ConcurrentQueue<string> Sent { get; } = new();
@@ -295,9 +327,10 @@ public sealed partial class OrganizationPublicationWebTests
             // The hub's own ping has a text id, so that it cannot meet one of the app's.
             var id = method == "ping" ? null : body["id"]?.GetValue<int>();
             Sent.Enqueue(method == "initialize" ? $"initialize:{id}" : method);
-            if (getResponse is not null && method != "initialize")
+            if ((getResponse is not null || endedOn is not null) && method != "initialize")
                 Assert.Equal("upstream-10", request.Headers.GetValues("Mcp-Session-Id").Single());
             if (beforePostResponse is not null) await beforePostResponse(id, ct);
+            if (method == endedOn) return new(HttpStatusCode.NotFound);
             if (method == "notifications/initialized") return new(HttpStatusCode.Accepted);
             var result = method switch
             {
@@ -312,7 +345,7 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{body["id"]!.ToJsonString()}},"result":{{result}}}""")
             };
-            if (method == "initialize" && (openStream is not null || getResponse is not null))
+            if (method == "initialize" && (openStream is not null || getResponse is not null || endedOn is not null))
                 response.Headers.Add("Mcp-Session-Id", $"upstream-{id}");
             return response;
         }

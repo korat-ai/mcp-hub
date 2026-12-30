@@ -77,7 +77,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         using var linked = LinkLifetime(ct);
         using var request = CreateRequest(HttpMethod.Post, notification, injectAuth);
         using var response = await SendHttpAsync(request, linked.Token);
-        EnsureSuccess(response);
+        EnsurePostSuccess(request, response);
     }
 
     /// <summary>
@@ -118,10 +118,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         ct = linked.Token;
         using var request = CreateRequest(HttpMethod.Post, message, injectAuth);
         using var response = await SendHttpAsync(request, ct);
-        // MCP: a server that has ended a session answers 404 to every request that names it.
-        if (response.StatusCode == HttpStatusCode.NotFound && request.Headers.Contains("Mcp-Session-Id"))
-            throw new HttpMcpSessionEndedException();
-        EnsureSuccess(response);
+        EnsurePostSuccess(request, response);
         // Only initialize establishes session identity, never concurrent GET/POST responses.
         if (message.Method == "initialize" && response.Headers.TryGetValues("Mcp-Session-Id", out var ids))
             _mcpSessionId = ids.FirstOrDefault();
@@ -194,6 +191,15 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         }
         ct.ThrowIfCancellationRequested();
         if (!allowed) throw new HttpMcpDispatchDeniedException();
+    }
+
+    private static void EnsurePostSuccess(HttpRequestMessage request, HttpResponseMessage response)
+    {
+        // MCP: a server that has ended a session answers 404 to everything sent in its name. A GET
+        // is not proof, because servers without a stream answer it with 404 as well.
+        if (response.StatusCode == HttpStatusCode.NotFound && request.Headers.Contains("Mcp-Session-Id"))
+            throw new HttpMcpSessionEndedException();
+        EnsureSuccess(response);
     }
 
     private static void EnsureSuccess(HttpResponseMessage response)

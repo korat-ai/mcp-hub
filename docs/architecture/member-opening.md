@@ -249,15 +249,19 @@ A failed stream, for example a 404 or an immediate end, does not close the
 session, because its requests may still work. This applies to owners too.
 
 - **Pauses.** The proxy tries again after 1, 2, 4 seconds and so on, five minutes
-  at most. A stream that lasted 30 seconds starts the pauses over. A session that
+  at most. A stream that stayed open for 30 seconds starts the pauses over. The
+  wait for the server's answer does not count as an open stream. A session that
   finds all 32 places taken waits in the same way. Nothing is open in a pause, so
   it holds no place and needs no renewal. Each try is a new GET with its own checks.
 - **Ping.** From the third failure in a row on, each failure is followed by an MCP
-  `ping` in the same session, with the same dispatch check as any POST. Any MCP
-  answer keeps the session. No answer closes it.
-- **Session ended by the server.** A 404 to a request that carries `Mcp-Session-Id`
-  means this in MCP. The app gets an error for that request, then the session
-  closes with the reason `upstream_session_ended`.
+  `ping` in the same session, with the same dispatch check as any POST. Only a
+  well-formed answer to that very ping keeps the session. An error is such an
+  answer too, because a server need not know `ping`. Anything else closes it.
+- **Session ended by the server.** A 404 to a POST that carries `Mcp-Session-Id`
+  means this in MCP. The app gets an error if it sent a request, and nothing if it
+  sent a notification. Then the session closes with the reason
+  `upstream_session_ended`, and nothing more is sent in its name. A 404 to a GET
+  is only a missing stream.
 - **Missed changes.** MCP has no message for "no updates for now". When a stream
   opens after three or more failures, the app gets `list_changed` for every list
   whose changes the server announces, and reads it again.
