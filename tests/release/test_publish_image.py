@@ -1055,10 +1055,11 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         definitions_class = f"{AUTH_PROJECT}.SpaceMcp.MemberToolDefinitionTests"
         http = f"{AUTH_PROJECT}.HttpDispatchTests"
         routing = f"{AUTH_PROJECT}.SessionRoutingTableTests"
+        recipient = f"{AUTH_PROJECT}.NatsRecipientIntegrationTests"
         policy = f"{AUTH_PROJECT}.SpaceMcp.MemberActionPolicyTests"
         rules = f"{AUTH_PROJECT}.SpaceMcp.MemberActionRulesTests"
         required = {web, snapshot, storage, grants, worker, witness, comparison, display, fields, overview,
-                    catalog, http, routing, policy, rules, definitions_class}
+                    catalog, http, routing, recipient, policy, rules, definitions_class}
         critical = [
             (web, 'RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody(telemetry: False, afterUpdate: False, transient: False)'),
             (web, 'RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody(telemetry: False, afterUpdate: True, transient: False)'),
@@ -1199,6 +1200,21 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (rules, "InvalidEditsAndIncoherentScopesNeverBecomePolicies"),
             (rules, "RejectNoncanonicalDuplicateTruncatedAndCorruptStorageAsAWhole"),
             (rules, "BothLimitsAreInclusiveAndAnUnboundedSourceStopsAtTheFirstExcessRule"),
+            (recipient, 'TransferInboxReceivesImmediatelyAfterSubscription'),
+            (recipient, 'ObservedConnectionInboxReceivesImmediatelyAfterSubscription'),
+            (recipient, 'TransferFramesShareTheOrderedConnectionInbox'),
+            (recipient, 'TransferInboxSkipsIneligibleEnvelopesAndKeepsReading'),
+            (routing, 'NatsEmployeeRegistrationWaitsForConfirmationAndCancelsOnlyItsOwnInboxes(stage: "connection")'),
+            (routing, 'NatsEmployeeRegistrationWaitsForConfirmationAndCancelsOnlyItsOwnInboxes(stage: "transfer")'),
+            (routing, 'NatsEmployeeRegistrationWaitsForConfirmationAndCancelsOnlyItsOwnInboxes(stage: "reply")'),
+            (routing, 'NatsEmployeeRegistrationWaitsForConfirmationAndCancelsOnlyItsOwnInboxes(stage: "readiness")'),
+            (routing, 'NatsEmployeeRegistrationRejectsAnInboxClosedDuringFinalConfirmation(closed: "transfer")'),
+            (routing, 'NatsEmployeeRegistrationRejectsAnInboxClosedDuringFinalConfirmation(closed: "reply")'),
+            (routing, 'NatsEmployeeRegistrationRejectsAnInboxClosedDuringFinalConfirmation(closed: "readiness")'),
+            (routing, 'NatsObservedInboxClosedDuringConfirmationIsRejected'),
+            (routing, 'NatsObservedConfirmationTimeoutAwaitsUnsubscribe'),
+            (routing, 'NatsObservedConfirmationFailureSurfacesFailedCleanup'),
+            (routing, 'TransferCloseCanceledSetupDoesNotReportUnreadTransfers'),
             (routing, 'ActionSubscriptionDrainsOnlyExactBufferedPacketsWithLiveDeadline'),
             (routing, 'ActionSubscriptionRecoversAfterReadinessReplyFailure(replyCanceled: False)'),
             (routing, 'ActionSubscriptionRecoversAfterReadinessReplyFailure(replyCanceled: True)'),

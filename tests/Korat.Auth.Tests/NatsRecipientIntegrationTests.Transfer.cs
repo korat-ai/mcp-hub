@@ -12,6 +12,82 @@ namespace Korat.Auth.Tests;
 public sealed partial class NatsRecipientIntegrationTests
 {
     [SkippableFact]
+    public Task TransferInboxReceivesImmediatelyAfterSubscription() =>
+        WithBrokerAsync(url => VerifyImmediateConnectionDeliveryAsync(url, readTransfers: true));
+
+    [SkippableFact]
+    public Task ObservedConnectionInboxReceivesImmediatelyAfterSubscription() =>
+        WithBrokerAsync(url => VerifyImmediateConnectionDeliveryAsync(url, readTransfers: false));
+
+    private static async Task VerifyImmediateConnectionDeliveryAsync(string url, bool readTransfers)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        var opts = TransferTestOptions(url);
+        await using var senderConnection = new NatsConnection(opts);
+        await using var receiverConnection = new NatsConnection(opts with { Name = "transfer-it-receiver" });
+        var sender = TransferBackplane(senderConnection);
+        var receiver = TransferBackplane(receiverConnection);
+        var target = new ConnectionId(ConnectionId.AggregatorPrefix + Guid.NewGuid().ToString("N"));
+        var peer = new ConnectionId(ConnectionId.AggregatorPrefix + Guid.NewGuid().ToString("N"));
+        var session = SessionId.New();
+        var peerSession = SessionId.New();
+        var first = Frame(session, 0x40);
+        var peerFirst = Frame(peerSession, 0x41);
+        var marker = Frame(session, 0x42);
+        var peerMarker = Frame(peerSession, 0x43);
+        var attempt = Guid.NewGuid();
+        var peerAttempt = Guid.NewGuid();
+        var actual = Channel.CreateUnbounded<(GatewayToNodeMessage Message, Guid? Attempt)>();
+        var peerActual = Channel.CreateUnbounded<(GatewayToNodeMessage Message, Guid? Attempt)>();
+
+        Task<IAsyncDisposable> SubscribeAsync(ConnectionId connection, ChannelWriter<(GatewayToNodeMessage, Guid?)> writer) =>
+            readTransfers
+                ? receiver.SubscribeTransferAsync(connection,
+                    (message, receivedAttempt, token) => writer.WriteAsync((message, receivedAttempt), token).AsTask(), ct)
+                : receiver.SubscribeObservedConnectionAsync(connection,
+                    (message, token) => writer.WriteAsync((message, null), token).AsTask(), ct);
+
+        Task<bool> PublishFirstAsync(ConnectionId connection, GatewayToNodeMessage message, Guid receivedAttempt) =>
+            readTransfers
+                ? sender.PublishTransferAsync(connection, message, receivedAttempt, ct)
+                : sender.PublishToConnectionAsync(connection, message, ct);
+
+        // Establish the sender and peer before registering the target. Nothing on the receiver
+        // connection should flush the target SUB between its registration and the first publish.
+        await senderConnection.PingAsync(ct);
+        var peerInbox = Assert.IsAssignableFrom<IObservedSubscription>(await SubscribeAsync(peer, peerActual.Writer));
+        try
+        {
+            var inbox = Assert.IsAssignableFrom<IObservedSubscription>(await SubscribeAsync(target, actual.Writer));
+            try
+            {
+                Assert.True(await PublishFirstAsync(target, first, attempt));
+                Assert.True(await PublishFirstAsync(peer, peerFirst, peerAttempt));
+                Assert.True(await sender.PublishToConnectionAsync(target, marker, ct));
+                Assert.True(await sender.PublishToConnectionAsync(peer, peerMarker, ct));
+
+                // Both markers follow the initial replies on their respective subjects. Any
+                // duplicate or misrouted initial reply before the marker changes this sequence.
+                Assert.Equal((first, readTransfers ? attempt : (Guid?)null), await actual.Reader.ReadAsync(ct));
+                Assert.Equal((marker, (Guid?)null), await actual.Reader.ReadAsync(ct));
+                Assert.Equal((peerFirst, readTransfers ? peerAttempt : (Guid?)null), await peerActual.Reader.ReadAsync(ct));
+                Assert.Equal((peerMarker, (Guid?)null), await peerActual.Reader.ReadAsync(ct));
+                Assert.False(actual.Reader.TryPeek(out _));
+                Assert.False(peerActual.Reader.TryPeek(out _));
+            }
+            finally
+            {
+                await inbox.DisposeObservedAsync();
+            }
+        }
+        finally
+        {
+            await peerInbox.DisposeObservedAsync();
+        }
+    }
+
+    [SkippableFact]
     public Task TransferFramesShareTheOrderedConnectionInbox() => WithBrokerAsync(async url =>
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -43,7 +119,6 @@ public sealed partial class NatsRecipientIntegrationTests
             (message, attempt, token) => actual.Writer.WriteAsync((message, attempt), token).AsTask(), setup.Token));
         try
         {
-            await receiverConnection.PingAsync(ct);
             setup.Cancel();
             Assert.True(await sender.PublishToConnectionAsync(target, legacyFrame, ct));
             Assert.True(await sender.PublishTransferAsync(target, first, firstAttempt, ct));
@@ -92,7 +167,6 @@ public sealed partial class NatsRecipientIntegrationTests
             (message, receivedAttempt, token) => actual.Writer.WriteAsync((message, receivedAttempt), token).AsTask(), ct));
         try
         {
-            await receiverConnection.PingAsync(ct);
             Assert.False(await sender.PublishTransferAsync(target, frame, Guid.Empty, ct));
             Assert.False(await sender.PublishTransferAsync(target, end, attempt, ct));
 

@@ -152,10 +152,12 @@ public partial class SessionRoutingTableTests
     public async Task NatsObservedDisposalDistinguishesReaderCancellationFromRequestedShutdown()
     {
         using var unexpected = new CancellationTokenSource();
-        unexpected.Cancel();
-        var nats = new ReceiverNatsSubscription { Reader = new CanceledNatsReader(unexpected.Token) };
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nats = new ReceiverNatsSubscription { Reader = new CanceledNatsReader(unexpected.Token, closed.Task) };
         var subscription = await nats.CreateBackplane().SubscribeObservedConnectionAsync(Employee,
             (_, _) => Task.CompletedTask, default);
+        unexpected.Cancel();
+        closed.SetResult();
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             Assert.IsAssignableFrom<IObservedSubscription>(subscription).DisposeObservedAsync().AsTask().WaitAsync(Deadline));
         Assert.Equal(unexpected.Token, error.CancellationToken);
@@ -215,6 +217,51 @@ public partial class SessionRoutingTableTests
     }
 
     [Fact]
+    public async Task NatsObservedInboxClosedDuringConfirmationIsRejected()
+    {
+        var pong = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nats = new ReceiverNatsSubscription { Confirmation = pong.Task };
+        var subscribe = nats.CreateBackplane().SubscribeObservedConnectionAsync(Employee,
+            (_, _) => Task.CompletedTask, default);
+        await nats.Confirming.Task.WaitAsync(Deadline);
+        nats.Messages.Writer.Complete();
+        pong.SetResult(TimeSpan.Zero);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => subscribe.WaitAsync(Deadline));
+        Assert.Equal(1, nats.Disposals);
+    }
+
+    [Fact]
+    public async Task NatsObservedConfirmationTimeoutAwaitsUnsubscribe()
+    {
+        var nats = new ReceiverNatsSubscription
+        {
+            Options = NatsOpts.Default with { CommandTimeout = TimeSpan.FromMilliseconds(250) },
+            Confirmation = new TaskCompletionSource<TimeSpan>().Task
+        };
+        var subscribe = nats.CreateBackplane().SubscribeObservedConnectionAsync(Employee,
+            (_, _) => Task.CompletedTask, default);
+        await nats.Confirming.Task.WaitAsync(Deadline);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => subscribe.WaitAsync(Deadline));
+        Assert.False((await nats.SetupStarted.Task).IsCancellationRequested);
+        Assert.Equal(1, nats.Disposals);
+    }
+
+    [Fact]
+    public async Task NatsObservedConfirmationFailureSurfacesFailedCleanup()
+    {
+        var cleanup = new InvalidOperationException("synthetic unsubscribe error");
+        var nats = new ReceiverNatsSubscription
+        {
+            Confirmation = Task.FromException<TimeSpan>(new IOException("synthetic ping error")),
+            BeforeDispose = () => Task.FromException(cleanup)
+        };
+        var subscribe = nats.CreateBackplane().SubscribeObservedConnectionAsync(Employee,
+            (_, _) => Task.CompletedTask, default);
+        Assert.Same(cleanup, await Assert.ThrowsAsync<InvalidOperationException>(() => subscribe.WaitAsync(Deadline)));
+        Assert.Equal(1, nats.Disposals);
+    }
+
+    [Fact]
     public async Task NatsOrdinarySubscriptionKeepsBestEffortUnsubscribe()
     {
         var confirmed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -233,9 +280,9 @@ public partial class SessionRoutingTableTests
         Assert.Equal(1, nats.Disposals);
     }
 
-    private sealed class CanceledNatsReader(CancellationToken token) : ChannelReader<NatsMsg<byte[]>>
+    private sealed class CanceledNatsReader(CancellationToken token, Task closed) : ChannelReader<NatsMsg<byte[]>>
     {
-        public override Task Completion => Task.CompletedTask;
+        public override Task Completion => closed;
 
         public override bool TryRead(out NatsMsg<byte[]> item)
         {
@@ -243,8 +290,11 @@ public partial class SessionRoutingTableTests
             return false;
         }
 
-        public override ValueTask<bool> WaitToReadAsync(CancellationToken cancellationToken = default) =>
-            ValueTask.FromCanceled<bool>(token);
+        public override async ValueTask<bool> WaitToReadAsync(CancellationToken cancellationToken = default)
+        {
+            await closed.WaitAsync(Deadline);
+            throw new OperationCanceledException(token);
+        }
     }
 
     internal sealed class ReceiverNatsSubscription
@@ -284,17 +334,17 @@ public partial class SessionRoutingTableTests
             var connection = Stub<INatsConnection>((method, args) => method.Name switch
             {
                 "get_Opts" => Options,
-                nameof(INatsConnection.PingAsync) => PingAsync(),
+                nameof(INatsConnection.PingAsync) => PingAsync((CancellationToken)args![0]!),
                 nameof(INatsConnection.SubscribeCoreAsync) => SubscribeAsync(sub, (CancellationToken)args![4]!),
                 _ => throw new NotSupportedException(method.Name)
             });
             return new(connection, NullLogger<NatsRelayBackplane>.Instance);
         }
 
-        private ValueTask<TimeSpan> PingAsync()
+        private ValueTask<TimeSpan> PingAsync(CancellationToken token)
         {
             Confirming.TrySetResult();
-            return new(Confirmation);
+            return new(Confirmation.WaitAsync(token));
         }
 
         private async ValueTask<INatsSub<byte[]>> SubscribeAsync(INatsSub<byte[]> sub, CancellationToken token)
