@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useMessages } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
@@ -12,7 +13,7 @@ import {
 import { AgentConnectSteps } from '@/components/domain/AgentConnectSteps';
 import { useSpace } from '@/hooks/useSpace';
 import { getIdValue } from '@/lib/api';
-import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
+import { personalMcpEndpoint, spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 
 export const Route = createFileRoute('/servers/how_to_connect')({
   component: ConnectAgentModal,
@@ -26,6 +27,7 @@ function ConnectAgentModal() {
   const catalog = useMessages(catalogMessages);
   const navigate = useNavigate();
   const { data, isError, isPaused } = useSpace();
+  const [useSpaceAddress, setUseSpaceAddress] = useState(false);
   const ready = data && !isError && !isPaused;
 
   function handleClose(open: boolean) {
@@ -45,11 +47,26 @@ function ConnectAgentModal() {
         </DialogHeader>
         <div className="mt-1 min-w-0">
           {ready ? (
-            <AgentConnectSteps
-              endpoint={spaceMcpEndpoint(window.location.origin, getIdValue(data.id))}
-              spaceId={getIdValue(data.id)}
-              empty={data.mcpServers.length === 0}
-            />
+            <div className="flex min-w-0 flex-col gap-4">
+              <div className="space-y-1 text-sm">
+                <label className="flex min-h-9 cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={useSpaceAddress}
+                    onChange={event => setUseSpaceAddress(event.target.checked)}
+                  />
+                  {t.useSpaceAddress}
+                </label>
+                {!useSpaceAddress && <p className="text-muted-foreground">{t.chooseSpaceOnSignIn}</p>}
+              </div>
+              <AgentConnectSteps
+                endpoint={useSpaceAddress
+                  ? spaceMcpEndpoint(window.location.origin, getIdValue(data.id))
+                  : personalMcpEndpoint(window.location.origin)}
+                spaceId={getIdValue(data.id)}
+                empty={data.mcpServers.length === 0}
+              />
+            </div>
           ) : (
             <p>{isPaused ? t.offlineNotice : isError ? t.endpointFailed : t.endpointLoading}</p>
           )}

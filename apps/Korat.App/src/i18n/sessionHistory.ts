@@ -46,18 +46,24 @@ export const sessionCloseReasons = defineMessages<SessionCloseReason>({
 
 export const sessionHistoryMessages = defineMessages({
   en: {
+    encrypted: 'End-to-end encrypted',
+    notEncrypted: 'No end-to-end encryption',
     unknownReason: 'Reason unavailable',
     activeHint: 'The connection is reported as active.',
     deniedHint: 'This connection was denied.',
     reconnectHint: 'If access is still valid, reconnect in the app with the same account and select the previous Space.',
   },
   ru: {
+    encrypted: 'Сквозное шифрование',
+    notEncrypted: 'Без сквозного шифрования',
     unknownReason: 'Причина недоступна',
     activeHint: 'Соединение отмечено как активное.',
     deniedHint: 'В этом подключении было отказано.',
     reconnectHint: 'Если доступ сохранился, подключитесь в приложении с тем же аккаунтом и выберите прежнее Пространство.',
   },
   es: {
+    encrypted: 'Cifrado de extremo a extremo',
+    notEncrypted: 'Sin cifrado de extremo a extremo',
     unknownReason: 'Motivo no disponible',
     activeHint: 'La conexión figura como activa.',
     deniedHint: 'Esta conexión fue denegada.',
