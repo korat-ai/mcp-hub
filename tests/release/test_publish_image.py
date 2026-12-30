@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -123,7 +124,10 @@ class ProductSuiteTests(unittest.TestCase):
             f"{project}.SessionBridgeRoutingTests",
             f"{project}.ResolvedSpaceIdTests",
             f"{project}.PublisherProcessExitTests",
+            f"{project}.ConnectorOutputTests",
         }
+        if sys.platform in ("linux", "darwin"):
+            required.add(f"{project}.UnixConnectorOutputTests")
         with patch("check_product_tests.subprocess.run") as run:
             main(self.results, project=project)
         self.spawn.assert_not_called()

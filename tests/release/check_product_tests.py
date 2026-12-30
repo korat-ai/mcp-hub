@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -27,7 +28,8 @@ SUITES = {
     ),
     "Korat.Cli.Tests": (
         "MemberPublisherDispatchTests", "SessionBridgeRoutingTests", "ResolvedSpaceIdTests",
-        "PublisherProcessExitTests",
+        "PublisherProcessExitTests", "ConnectorOutputTests",
+        *(("UnixConnectorOutputTests",) if sys.platform in ("linux", "darwin") else ()),
     ),
     "Korat.Protocol.Tests": ("RelayFrameLegacyCompatTests",),
     "Korat.Cloud.ContractTests": (
