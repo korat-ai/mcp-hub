@@ -173,7 +173,7 @@ public sealed partial class OrganizationPublicationWebTests
         if (args is ["capacity-exit"]) return await RunCapacityExitChildAsync();
         if (args is ["start-exit", "reserved" or "invoked" or "committed"])
             return await ObserveChildAsync(args, () => RunStartExitChildAsync(args[1]));
-        if (args is ["writer-exit", "invoked" or "returned" or "confirmed", "on" or "off"])
+        if (args is ["writer-exit", "pending" or "invoked" or "returned" or "confirmed", "on" or "off"])
             return await ObserveChildAsync(args, () => RunWriterExitChildAsync(args[1], args[2]));
         if (args.Length != 0) return 2;
         var plan = JsonSerializer.Deserialize<Plan>(await AwaitSignalAsync("exit.plan"))!;
