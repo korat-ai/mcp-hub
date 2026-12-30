@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import {
@@ -12,6 +13,7 @@ import {
 import { server } from '../setup'
 import { catchPageLoads, withQueryClient } from '../test-utils'
 import { LinkConfirmPage } from '@/routes/signin.link-confirm'
+import { setLanguage } from '@/i18n'
 
 // ---------------------------------------------------------------------------
 // Minimal router harness
@@ -58,6 +60,8 @@ const PENDING_PAYLOAD = {
   email: 'alice@example.com',
   displayName: 'Alice Example',
 }
+const firstPrompt = { ...PENDING_PAYLOAD, promptId: '1a2b3c4d5e6f7890abcdef1234567890', returnUrl: '/app/approve/r1' }
+const replacement = { ...PENDING_PAYLOAD, promptId: '2b3c4d5e6f7890abcdef12345678901a', email: 'later@example.test', returnUrl: '/app/grants' }
 
 beforeEach(() => {
   server.use(
@@ -66,6 +70,7 @@ beforeEach(() => {
     http.post('/api/auth/pending-link/cancel', () => new HttpResponse(null, { status: 204 })),
   )
 })
+afterEach(() => act(() => setLanguage('auto')))
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -202,7 +207,7 @@ describe('LinkConfirmPage', () => {
 
     currentPrompt = replacement
     await user.click(screen.getByRole('button', { name: action === 'confirm' ? /yes, link my accounts/i : /cancel/i }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/no longer valid/i)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/different request was opened/i)
     expect(sent).toEqual([firstPrompt.promptId])
     expect(screen.queryByText(firstPrompt.email)).toBeNull()
     expect(screen.queryByText(replacement.email)).toBeNull()
@@ -215,6 +220,172 @@ describe('LinkConfirmPage', () => {
     expect(router.state.location.search.returnUrl).toBeUndefined()
     expect(router.history.location.href).not.toContain(firstPrompt.promptId)
     expect(router.history.location.href).not.toContain(replacement.promptId)
+    expect(sent).toEqual([firstPrompt.promptId])
+  })
+
+  it.each([
+    ['en', 'A different request was opened. Please sign in again.'],
+    ['ru', 'Был открыт другой запрос на привязку аккаунтов. Войдите снова.'],
+    ['es', 'Se abrió otra solicitud para vincular cuentas. Vuelve a iniciar sesión.'],
+  ] as const)('keeps a replaced ordinary question closed in %s even if the old payload reappears', async (locale, message) => {
+    setLanguage(locale)
+    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let current = firstPrompt
+    server.use(http.get('/api/auth/pending-link', () => HttpResponse.json(current)))
+    render(<QueryClientProvider client={query}><RouterProvider router={makeLinkConfirmRouter()} /></QueryClientProvider>)
+    expect(await screen.findByText(firstPrompt.email)).toBeVisible()
+
+    current = replacement
+    await act(async () => { await query.refetchQueries({ queryKey: ['pendingLink'] }) })
+    expect(await screen.findByRole('alert', {}, { timeout: 1000 })).toHaveTextContent(message)
+    expect(screen.queryByText(firstPrompt.email)).toBeNull()
+    expect(screen.queryByText(replacement.email)).toBeNull()
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+
+    current = firstPrompt
+    await act(async () => { await query.refetchQueries({ queryKey: ['pendingLink'] }) })
+    expect(screen.getByRole('alert')).toHaveTextContent(message)
+    expect(screen.queryByText(firstPrompt.email)).toBeNull()
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+  })
+
+  it.each([undefined, firstPrompt.promptId])('does not replace identity metadata on a recheck with the same prompt ID (%s)', async promptId => {
+    const user = userEvent.setup()
+    const router = makeLinkConfirmRouter()
+    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let current = { ...firstPrompt, promptId }
+    server.use(http.get('/api/auth/pending-link', () => HttpResponse.json(current)))
+    render(<QueryClientProvider client={query}><RouterProvider router={router} /></QueryClientProvider>)
+    expect(await screen.findByText(firstPrompt.email)).toBeVisible()
+    current = { ...current, email: replacement.email }
+    await act(async () => { await query.refetchQueries({ queryKey: ['pendingLink'] }) })
+    expect(await screen.findByRole('alert')).toHaveTextContent(/different request was opened/i)
+    expect(screen.queryByText(replacement.email)).toBeNull()
+    expect(screen.queryByRole('button', { name: /yes, link my accounts/i })).toBeNull()
+    await user.click(screen.getByRole('button', { name: /back to sign in/i }))
+    await waitFor(() => expect(router.history.location.pathname).toBe('/signin'))
+    expect(router.state.location.search.returnUrl).toBeUndefined()
+  })
+
+  it.each([
+    ['confirm', 400], ['cancel', 400], ['confirm', 204], ['cancel', 204],
+  ] as const)('keeps ordinary %s with status %d on the replaced question until the user restarts', async (action, status) => {
+    const user = userEvent.setup()
+    const loaded = catchPageLoads()
+    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const router = makeLinkConfirmRouter()
+    let current = firstPrompt
+    let finish!: () => void
+    const response = new Promise<void>(resolve => { finish = resolve })
+    const sent: (string | null)[] = []
+    server.use(
+      http.get('/api/auth/pending-link', () => HttpResponse.json(current)),
+      http.post(`/api/auth/pending-link/${action}`, async ({ request }) => {
+        sent.push(request.headers.get('X-Korat-Link-Prompt'))
+        await response
+        return status === 204 ? new HttpResponse(null, { status }) : HttpResponse.json({ error: 'replaced' }, { status })
+      }),
+    )
+    render(<QueryClientProvider client={query}><RouterProvider router={router} /></QueryClientProvider>)
+    await user.click(await screen.findByRole('button', { name: action === 'confirm' ? /yes, link my accounts/i : /cancel/i }))
+    try {
+      await waitFor(() => expect(sent).toEqual([firstPrompt.promptId]))
+      current = replacement
+      await act(async () => { await query.refetchQueries({ queryKey: ['pendingLink'] }) })
+      expect(await screen.findByRole('alert', {}, { timeout: 1000 })).toHaveTextContent(/different request was opened/i)
+      expect(screen.queryByText(replacement.email)).toBeNull()
+      expect(screen.queryByRole('button', { name: /yes, link my accounts/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull()
+      expect(screen.getByRole('button', { name: /back to sign in/i })).toBeDisabled()
+
+      current = firstPrompt
+      await act(async () => { await query.refetchQueries({ queryKey: ['pendingLink'] }) })
+      expect(screen.getByRole('alert')).toHaveTextContent(/different request was opened/i)
+    } finally {
+      finish()
+    }
+    await waitFor(() => expect(query.isMutating()).toBe(0))
+    expect(loaded).toEqual([])
+    expect(router.history.location.pathname).toBe('/signin/link-confirm')
+    expect(screen.getByRole('alert')).toHaveTextContent('A different request was opened. Please sign in again.')
+    const back = screen.getByRole('button', { name: /back to sign in/i })
+    await waitFor(() => expect(back).toBeEnabled())
+    await user.click(back)
+    await waitFor(() => expect(router.state.location.pathname).toBe('/signin'))
+    expect(router.state.location.search.returnUrl).toBeUndefined()
+    expect(loaded).toEqual([])
+    expect(sent).toEqual([firstPrompt.promptId])
+  })
+
+  it.each(['confirm', 'cancel'] as const)('sends only an ordinary %s even if both decisions are activated rapidly', async action => {
+    const loaded = catchPageLoads()
+    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let finish!: () => void
+    const response = new Promise<void>(resolve => { finish = resolve })
+    const sent: [string, string | null][] = []
+    server.use(
+      http.get('/api/auth/pending-link', () => HttpResponse.json(firstPrompt)),
+      http.post('/api/auth/pending-link/:decision', async ({ request, params }) => {
+        sent.push([String(params.decision), request.headers.get('X-Korat-Link-Prompt')])
+        await response
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    const router = makeLinkConfirmRouter()
+    render(<QueryClientProvider client={query}><RouterProvider router={router} /></QueryClientProvider>)
+    const confirm = await screen.findByRole('button', { name: /yes, link my accounts/i })
+    const cancel = screen.getByRole('button', { name: /cancel/i })
+    const first = action === 'confirm' ? confirm : cancel
+    const second = action === 'confirm' ? cancel : confirm
+    try {
+      act(() => {
+        fireEvent.click(first)
+        fireEvent.click(first)
+        fireEvent.click(second)
+      })
+      await waitFor(() => expect(sent).not.toHaveLength(0))
+    } finally {
+      finish()
+    }
+    await waitFor(() => expect(query.isMutating()).toBe(0))
+    if (action === 'confirm') await waitFor(() => expect(loaded).toEqual([[firstPrompt.returnUrl]]))
+    else {
+      await waitFor(() => expect(router.state.location.search.returnUrl).toBe(firstPrompt.returnUrl))
+      expect(loaded).toEqual([])
+    }
+    expect(sent).toEqual([[action, firstPrompt.promptId]])
+  })
+
+  it.each(['confirm', 'cancel'] as const)('does not navigate a later page after ordinary %s finishes on an abandoned view', async action => {
+    const user = userEvent.setup()
+    const loaded = catchPageLoads()
+    const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const router = makeLinkConfirmRouter()
+    let finish!: () => void
+    const response = new Promise<void>(resolve => { finish = resolve })
+    const sent: (string | null)[] = []
+    server.use(
+      http.get('/api/auth/pending-link', () => HttpResponse.json(firstPrompt)),
+      http.post(`/api/auth/pending-link/${action}`, async ({ request }) => {
+        sent.push(request.headers.get('X-Korat-Link-Prompt'))
+        await response
+        return new HttpResponse(null, { status: 204 })
+      }),
+    )
+    render(<QueryClientProvider client={query}><RouterProvider router={router} /></QueryClientProvider>)
+    await user.click(await screen.findByRole('button', { name: action === 'confirm' ? /yes, link my accounts/i : /cancel/i }))
+    try {
+      await waitFor(() => expect(sent).toEqual([firstPrompt.promptId]))
+      await act(async () => { await router.navigate({ to: '/' }) })
+      expect(await screen.findByText('home')).toBeVisible()
+    } finally {
+      finish()
+    }
+    await waitFor(() => expect(query.isMutating()).toBe(0))
+    expect(router.state.location.pathname).toBe('/')
+    expect(router.history.location.href).toBe('/')
+    expect(screen.getByText('home')).toBeVisible()
+    expect(loaded).toEqual([])
     expect(sent).toEqual([firstPrompt.promptId])
   })
 
