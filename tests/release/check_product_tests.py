@@ -841,6 +841,7 @@ PRODUCT_CASES = {
         "MemberActionOutputBindsStartedAttemptAndPreservesInvocationHistory",
         "MemberActionStartUpgradeAndEmptyRollbackPreserveExistingApprovals",
         "MemberActionStartRequiresOriginalExecutionAndSingleUseReservation",
+        "MemberActionStartRefusedRollbackPreservesCrossOrganizationIdentities",
         "MemberActionCapacitySeedsRetainedStartsAndPreservesPriorGrant",
         "MemberActionCapacityKeepsAnotherOrganizationMovingUnderRepeatedContention",
         "MemberActionCapacityKeepsPriorRepliesAndRejectsUnsafeRollback",

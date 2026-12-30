@@ -329,21 +329,23 @@ public sealed partial class MemberActivationStorageTests
         Revision = Guid.NewGuid(), FormatVersion = 1, Mode = mode, Stamp = new string('A', 64), Rules = rules
     };
 
-    private static async Task<Guid> ChangeEnrollmentPolicyAsync(Factory factory, Guid activationId, string mode)
+    private static async Task<Guid> ChangeEnrollmentPolicyAsync(Factory factory, Guid activationId, string mode,
+        byte[]? selectedRules = null)
     {
         await using var db = factory.CreateDbContext();
         await using var tx = await db.Database.BeginTransactionAsync();
         var policy = await db.Set<MemberActionPolicyRecord>().SingleAsync(p => p.ActivationId == activationId);
+        var marker = selectedRules is null ? 'B' : 'C';
         var receipt = new MemberActionDecisionReceipt
         {
             OrganizationId = policy.OrganizationId, OwnerId = policy.OwnerId, OperationId = Guid.NewGuid(),
-            ActivationId = policy.ActivationId, GrantId = policy.GrantId, Fingerprint = new string('B', 64),
+            ActivationId = policy.ActivationId, GrantId = policy.GrantId, Fingerprint = new string(marker, 64),
             PreviousRevision = policy.Revision, Revision = Guid.NewGuid(), RecordedAt = Now
         };
         policy.Revision = receipt.Revision;
         policy.Mode = mode;
-        policy.Stamp = new string('B', 64);
-        policy.Rules = mode == "restricted" ? new byte[4] : null;
+        policy.Stamp = new string(marker, 64);
+        policy.Rules = mode == "restricted" ? selectedRules ?? new byte[4] : null;
         db.Add(receipt);
         await db.SaveChangesAsync();
         await tx.CommitAsync();
