@@ -251,10 +251,11 @@ public sealed partial class HttpMcpProxyGrain(
         ConsumerUpstream? consumer = null;
         consumer = new ConsumerUpstream(
             new HttpMcpClient(httpClientFactory.CreateClient("mcp-http-cloud"), server?.RemoteUrl ?? string.Empty,
-                async (notification, ct) =>
+                async (notification, ofLoop, ct) =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes());
+                    await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes(),
+                        ofLoop ? Output.LoopNotification : Output.RequestNotification);
                 },
                 ct => CheckRequestAsync(consumer!, ct)),
             consumerConnectionId, consumerSessionId, ReadPermission);
@@ -315,8 +316,10 @@ public sealed partial class HttpMcpProxyGrain(
                 }
 
                 // Finding 16, B2: null is a notification (no "id") — nothing to push back.
+                // Only this loop learns from a POST that the session ended, so this is the reply to that POST.
                 if (responseBytes is not null && await PushResponseWithGrainOwnedCapAsync(
-                    consumerSessionId, consumer, responseBytes) == PushOutcome.CapExceeded)
+                    consumerSessionId, consumer, responseBytes,
+                    consumer.UpstreamEnded ? Output.LastReply : Output.Reply) == PushOutcome.CapExceeded)
                 {
                     // Fable gate FIX 2: the session really is closing (CloseForResponsePayloadLimitAsync
                     // already tore down SessionRoutingTable's own route + notified the consumer) —
@@ -331,7 +334,7 @@ public sealed partial class HttpMcpProxyGrain(
                 if (consumer.UpstreamEnded)
                 {
                     // The app has its error, if it waited for one. Only a new session with a new handshake helps.
-                    await RetireTransportAsync(consumer, "upstream_session_ended");
+                    await CloseAfterWriteAsync(consumer, "upstream_session_ended", consumer.Lifetime.Token);
                     break;
                 }
                 // Fable gate FIX 2: PushOutcome.Undeliverable (a plain, transient delivery failure)
@@ -422,14 +425,15 @@ public sealed partial class HttpMcpProxyGrain(
         // know that its subscription ended, including after a temporary DB error.
         catch (HttpMcpDispatchDeniedException) when (consumer.Employee)
         {
-            await RetireTransportAsync(consumer);
+            await RetireTransportAsync(consumer, notification: ct);
             return;
         }
         catch (HttpMcpDispatchDeniedException) { }
         catch (HttpMcpSessionEndedException)
         {
             // The answer to the ping. Unlike a server that is silent for now, there is nothing to wait for.
-            await RetireTransportAsync(consumer, "upstream_session_ended");
+            try { await CloseAfterWriteAsync(consumer, "upstream_session_ended", ct, notification: ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             return;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
@@ -445,12 +449,20 @@ public sealed partial class HttpMcpProxyGrain(
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(4), ct);
-            await consumer.PushGate.WaitAsync(ct);
-            try { await RetireTransportAsync(consumer); }
-            finally { consumer.PushGate.Release(); }
+            await CloseAfterWriteAsync(consumer, "upstream_notifications_unavailable", ct, notification: ct);
         }
         catch (OperationCanceledException) { }
         catch (Exception) { logger.LogWarning("HttpMcpProxyGrain: notification transport close was undeliverable"); }
+    }
+
+    // Closing cancels a write that has begun, and that can end the app's connection with all its
+    // other sessions. When only this session is over, let the write finish first.
+    private async Task CloseAfterWriteAsync(ConsumerUpstream consumer, string reason, CancellationToken ct,
+        CancellationToken notification = default)
+    {
+        await consumer.PushGate.WaitAsync(ct);
+        try { await RetireTransportAsync(consumer, reason, notification); }
+        finally { consumer.PushGate.Release(); }
     }
 
     private void StartNotifications(ConsumerUpstream consumer, Action<HttpRequestMessage> injectAuth)
@@ -671,7 +683,7 @@ public sealed partial class HttpMcpProxyGrain(
         }
         catch (HttpMcpSessionEndedException)
         {
-            consumer.UpstreamEnded = true; // the worker closes the session, after the answer if there is one
+            consumer.EndUpstream(); // the worker closes the session, after the answer if there is one
             logger.LogWarning("HttpMcpProxyGrain upstream ended the session serverId={ServerId}", this.GetPrimaryKeyString());
             return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "The MCP server ended this session.").ToUtf8Bytes();
         }
@@ -939,6 +951,13 @@ public sealed partial class HttpMcpProxyGrain(
     private enum PushOutcome { Delivered, CapExceeded, Undeliverable }
 
     /// <summary>
+    /// What a message to the app belongs to. A notification inside the answer to the app's request
+    /// stays with that request. One of the notification loop waits only as long as the loop runs,
+    /// also when it came inside the answer to the loop's own ping.
+    /// </summary>
+    private enum Output { Reply, LastReply, RequestNotification, LoopNotification }
+
+    /// <summary>
     /// Finding 16, M3: the AUTHORITATIVE response-leg session-hard-limit (250 MB) check, owned by
     /// THIS grain — reliable regardless of which silo this activation lives on (unlike a
     /// SessionRoutingTable-side-only tracker lookup, see this class's doc comment). On a
@@ -953,11 +972,14 @@ public sealed partial class HttpMcpProxyGrain(
     /// both collapsed into a single `false`, and the caller treated ANY `false` as "session was
     /// torn down" — which is only true for the former.
     /// </summary>
-    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer, byte[] responseBytes)
+    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer,
+        byte[] responseBytes, Output kind)
     {
+        // This token knows of the end at once. One linked to it may hear of it later.
+        var loop = kind == Output.LoopNotification ? consumer.NotificationLifetime.Token : default;
         // GET and POST may now push concurrently. Serialize both accounting and delivery so
         // neither can undercount the shared budget or race the connection's stream writer.
-        await consumer.PushGate.WaitAsync(consumer.Lifetime.Token);
+        await consumer.PushGate.WaitAsync(loop.CanBeCanceled ? loop : consumer.Lifetime.Token);
         try
         {
             consumer.Lifetime.Token.ThrowIfCancellationRequested();
@@ -978,7 +1000,7 @@ public sealed partial class HttpMcpProxyGrain(
             }
             consumer.BytesPushed = newTotal;
 
-            var delivered = await PushAuthorizedAsync(consumer, responseBytes);
+            var delivered = await PushAuthorizedAsync(consumer, responseBytes, kind == Output.LastReply, loop);
             if (consumer.Lifetime.IsCancellationRequested) return PushOutcome.Undeliverable;
             if (!delivered)
             {
@@ -1047,7 +1069,8 @@ public sealed partial class HttpMcpProxyGrain(
         }
         public bool Initialized { get; set; }
         public bool PastInitializedBarrier { get; set; }
-        public bool UpstreamEnded { get; set; } // only the per-consumer FIFO worker uses this
+        private volatile bool _upstreamEnded; // written once by the FIFO worker, before it stops the reader
+        public bool UpstreamEnded => _upstreamEnded;
         public bool NotificationsStarted { get; set; }
         public Task NotificationTask { get; set; } = Task.CompletedTask;
         public CancellationTokenSource Lifetime { get; } = new();
@@ -1114,11 +1137,25 @@ public sealed partial class HttpMcpProxyGrain(
             }
         }
 
-        public bool TryRetire()
+        // Stop the notification loop as soon as a POST ends the session. Keep the worker
+        // alive until it hands off the last reply, even if the downstream writer is slow.
+        public void EndUpstream()
         {
             lock (_stopLock)
             {
-                if (_stopping) return false;
+                _upstreamEnded = true;
+                if (!_disposed) _cancelStream ??= NotificationLifetime.CancelAsync();
+            }
+        }
+
+        public bool TryRetire(CancellationToken notification)
+        {
+            lock (_stopLock)
+            {
+                // A cancelled GET, renewal or ping must not close over the POST's last reply.
+                // Linked cancellation may still be propagating from NotificationLifetime.
+                if (_stopping || notification.IsCancellationRequested ||
+                    (notification.CanBeCanceled && UpstreamEnded)) return false;
                 Retiring = true;
                 StopLocked(finishInFlight: false);
                 return true;

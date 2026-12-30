@@ -860,7 +860,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
     internal async Task<bool> PushHttpCloudResponseAsync(
         SessionId sessionId, ConnectionId consumerConnectionId, byte[] responseBytes, CancellationToken cancellationToken,
-        Func<CancellationToken, Task<bool>>? authorizeOutput)
+        Func<CancellationToken, Task<bool>>? authorizeOutput, CancellationToken? localWriteToken = null)
     {
         // Framing: deliver every http_cloud response as a NEWLINE-TERMINATED JSON-RPC line, matching
         // the newline-delimited framing every other backend already uses — a stdio publisher emits
@@ -910,11 +910,11 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 await SendToConnectionAsync(consumerConnectionId, new GatewayToNodeMessage
                 {
                     PayloadLimitExceeded = new PayloadLimitExceeded { SessionId = sessionId.Value, LimitName = limitName, LimitBytes = limitBytes }
-                }, cancellationToken);
+                }, localWriteToken ?? cancellationToken);
                 await SendToConnectionAsync(consumerConnectionId, new GatewayToNodeMessage
                 {
                     CloseSession = new CloseSession { SessionId = sessionId.Value, Reason = limitName }
-                }, cancellationToken);
+                }, localWriteToken ?? cancellationToken);
                 return false;
             }
 
@@ -938,7 +938,7 @@ public sealed class SessionRoutingTable : IAsyncDisposable
                 Ciphertext = Google.Protobuf.ByteString.CopyFrom(responseBytes)
             }
         };
-        return await SendToConnectionAsync(consumerConnectionId, message, cancellationToken, authorizeOutput);
+        return await SendToConnectionAsync(consumerConnectionId, message, cancellationToken, authorizeOutput, localWriteToken);
     }
 
     /// <summary>
@@ -1174,9 +1174,10 @@ public sealed class SessionRoutingTable : IAsyncDisposable
         SendToConnectionAsync(connectionId, message, cancellationToken, null);
 
     private async Task<bool> SendToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
-        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorizeOutput)
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorizeOutput,
+        CancellationToken? localWriteToken = null)
     {
-        var local = await WriteLocalToConnectionAsync(connectionId, message, cancellationToken, authorizeOutput);
+        var local = await WriteLocalToConnectionAsync(connectionId, message, cancellationToken, authorizeOutput, localWriteToken);
         if (local.HasValue)
             return local.Value;
 
@@ -1735,12 +1736,13 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     /// Once a local registration has been selected, a stale or denied write returns false.
     /// </summary>
     private async Task<bool?> WriteLocalToConnectionAsync(ConnectionId connectionId, GatewayToNodeMessage message,
-        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize = null)
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize = null,
+        CancellationToken? localWriteToken = null)
     {
         if (!_agentStreamsByConnection.TryGetValue(connectionId, out var entry))
             return null;
 
-        return await WriteToAgentRegistrationAsync(entry, message, cancellationToken, authorize);
+        return await WriteToAgentRegistrationAsync(entry, message, cancellationToken, authorize, localWriteToken);
     }
 
     private bool CanWriteToAgentRegistration(AgentStreamEntry entry) =>
@@ -1763,7 +1765,8 @@ public sealed class SessionRoutingTable : IAsyncDisposable
     }
 
     private async Task<bool> WriteToAgentRegistrationAsync(AgentStreamEntry entry, GatewayToNodeMessage message,
-        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize)
+        CancellationToken cancellationToken, Func<CancellationToken, Task<bool>>? authorize,
+        CancellationToken? localWriteToken = null)
     {
         if (authorize is null)
             await entry.WriteLock.WaitAsync(cancellationToken);
@@ -1799,7 +1802,9 @@ public sealed class SessionRoutingTable : IAsyncDisposable
 
             try
             {
-                await entry.Writer.WriteAsync(message, cancellationToken);
+                // Cancelling a write that has begun can end the app's whole connection. A caller that
+                // may only stop waiting gives the write a token of its own.
+                await entry.Writer.WriteAsync(message, localWriteToken ?? cancellationToken);
                 return true;
             }
             catch (OperationCanceledException)

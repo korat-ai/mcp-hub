@@ -28,21 +28,25 @@ public sealed partial class HttpMcpProxyGrain
         }
     }
 
-    private bool Current(ConsumerUpstream consumer) =>
+    // The last reply has its own fresh check. The notification stream may still be finishing, and its
+    // window counts for nothing any more.
+    private bool Current(ConsumerUpstream consumer, bool lastReply = false) =>
         !consumer.Stopping && _consumers.TryGetValue(consumer.SessionId.Value, out var current)
-        && ReferenceEquals(current, consumer) && (consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
+        && ReferenceEquals(current, consumer)
+        && (lastReply || consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
 
     private async Task<Func<bool>?> CheckRequestAsync(ConsumerUpstream consumer, CancellationToken ct)
     {
         var permission = await consumer.ReadPermission(false, ct);
         if (permission is null || !consumer.PinKind(permission.Employee)) return null;
-        return () => (!permission.Employee || Current(consumer)) && permission.CanSend();
+        // The end of the session may not have reached the token of a waiting GET or ping yet.
+        return () => !consumer.UpstreamEnded && (!permission.Employee || Current(consumer)) && permission.CanSend();
     }
 
     private async Task<bool> CheckEmployeeAsync(ConsumerUpstream consumer, bool reserve,
-        NotificationWindow deadline, CancellationToken ct)
+        NotificationWindow deadline, CancellationToken ct, bool lastReply = false)
     {
-        if (!Current(consumer) || ct.IsCancellationRequested) return false;
+        if (!Current(consumer, lastReply) || ct.IsCancellationRequested) return false;
 
         // Bound both synchronous and asynchronous policy work. The detached
         // read has no side effects on the consumer, even if it ignores cancellation.
@@ -58,7 +62,7 @@ public sealed partial class HttpMcpProxyGrain
             if (remaining <= TimeSpan.Zero) return false;
             var result = await consumer.Own(Task.Run(ReadAsync, ct)).WaitAsync(remaining, NotificationClock, ct);
             return result is { Employee: true } && result.CanSend() && !ct.IsCancellationRequested &&
-                deadline.Remaining > TimeSpan.Zero && Current(consumer);
+                deadline.Remaining > TimeSpan.Zero && Current(consumer, lastReply);
         }
         catch (Exception) { return false; }
     }
@@ -85,7 +89,7 @@ public sealed partial class HttpMcpProxyGrain
                     (MemberDispatchProtocol.Lifetime - MemberDispatchProtocol.RenewAfter);
                 if (delay > TimeSpan.Zero) await Task.Delay(delay, NotificationClock, ct);
                 if (await RenewNotificationsAsync(consumer, ct)) continue;
-                if (!ct.IsCancellationRequested) await RetireTransportAsync(consumer);
+                await RetireTransportAsync(consumer, notification: ct);
                 return;
             }
         }
@@ -109,7 +113,7 @@ public sealed partial class HttpMcpProxyGrain
             {
                 if (!await RenewNotificationsAsync(consumer, watch.Token))
                 {
-                    await RetireTransportAsync(consumer);
+                    await RetireTransportAsync(consumer, notification: ct);
                     return false;
                 }
                 renewal = WatchNotificationsAsync(consumer, watch.Token);
@@ -126,7 +130,9 @@ public sealed partial class HttpMcpProxyGrain
             // A late 405 or final EOF can win the race against an already due
             // timer. Never turn an expired worker back into a live POST session.
             if (consumer.Window is { } window && window.Remaining <= TimeSpan.Zero)
-                await RetireTransportAsync(consumer);
+                await RetireTransportAsync(consumer, notification: ct);
+            // A stream stopped while still authorized no longer needs renewal.
+            // A queued final reply has a separate, fresh permission check.
             else
                 consumer.Window = null;
         }
@@ -146,13 +152,15 @@ public sealed partial class HttpMcpProxyGrain
         var ping = HttpMcpMessage.Request($"korat-ping-{Guid.NewGuid():N}", "ping");
         try
         {
-            var answer = await SendWithOAuthRetryAsync(consumer, () => consumer.Client.SendAsync(ping, injectAuth,
+            var answer = await SendWithOAuthRetryAsync(consumer, () => consumer.Client.SendFromLoopAsync(ping, injectAuth,
                 PayloadLimitPolicy.DefaultPerMessageBytes, timeout.Token), timeout.Token);
             return answer.Answers(ping);
         }
-        catch (Exception ex) when (ex is not (HttpMcpDispatchDeniedException or HttpMcpSessionEndedException)
-            && !ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is not (HttpMcpDispatchDeniedException or HttpMcpSessionEndedException))
         {
+            // The ping can hear of the end late and still fail for a reason of its own. That says
+            // nothing any more, and as an error of the loop it would keep the stop from being confirmed.
+            ct.ThrowIfCancellationRequested();
             return false;
         }
     }
@@ -162,15 +170,19 @@ public sealed partial class HttpMcpProxyGrain
     {
         foreach (var list in consumer.Client.AnnouncedLists)
             await PushResponseWithGrainOwnedCapAsync(consumer.SessionId, consumer,
-                Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""));
+                Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""), Output.LoopNotification);
     }
 
-    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes)
+    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, bool lastReply,
+        CancellationToken loop)
     {
-        var ct = consumer.Lifetime.Token;
+        // The end of the loop takes back a message that still waits. It never cancels a write that
+        // has begun, because that could end the app's connection with all its other sessions.
+        var write = consumer.Employee ? consumer.Lifetime.Token : CancellationToken.None;
+        var admission = loop.CanBeCanceled ? loop : write;
         if (!consumer.Employee)
             return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-                bytes, CancellationToken.None)).WaitAsync(ct);
+                bytes, admission, null, write)).WaitAsync(consumer.Lifetime.Token);
 
         // Authorization happens inside routing after the local writer wait,
         // or immediately before remote publication. Send any terminal notice
@@ -178,23 +190,25 @@ public sealed partial class HttpMcpProxyGrain
         var denied = false;
         async Task<bool> Authorize(CancellationToken token)
         {
-            var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token);
+            var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token,
+                lastReply);
             denied = !allowed;
             return allowed;
         }
 
         var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-            bytes, ct, token => consumer.Own(Authorize(token)))).WaitAsync(ct);
-        if (denied) await RetireTransportAsync(consumer);
+            bytes, admission, token => consumer.Own(Authorize(token)), write)).WaitAsync(consumer.Lifetime.Token);
+        if (denied) await RetireTransportAsync(consumer, notification: loop);
         return delivered;
     }
 
-    private async Task RetireTransportAsync(ConsumerUpstream consumer, string reason = "upstream_notifications_unavailable")
+    private async Task RetireTransportAsync(ConsumerUpstream consumer, string reason = "upstream_notifications_unavailable",
+        CancellationToken notification = default)
     {
         // Exactly one closer owns the original generation. Do not wait for a
         // stalled push, read or notification retry delay before cancelling both.
         if (!_consumers.TryGetValue(consumer.SessionId.Value, out var current) ||
-            !ReferenceEquals(current, consumer) || !consumer.TryRetire()) return;
+            !ReferenceEquals(current, consumer) || !consumer.TryRetire(notification)) return;
         try { routingTable.EndSession(consumer.SessionId, SessionCloseReason.Completed); }
         catch (Exception) { logger.LogWarning("HttpMcpProxyGrain: notification route cleanup failed"); }
         await PersistClosedAsync(consumer);
