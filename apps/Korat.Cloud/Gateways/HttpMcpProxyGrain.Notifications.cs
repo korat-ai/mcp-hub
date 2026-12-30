@@ -134,8 +134,9 @@ public sealed partial class HttpMcpProxyGrain
 
     /// <summary>
     /// Whether the server still answers the requests of this session. An error is an answer too: a
-    /// server need not know ping. Like a token refresh, this takes no POST permit: a session sends
-    /// one at a time, with the pauses of its stream.
+    /// server need not know ping. A server that says the session is gone makes this throw. Like a
+    /// token refresh, this takes no POST permit: a session sends one at a time, with the pauses of
+    /// its stream.
     /// </summary>
     private async Task<bool> AnswersRequestsAsync(ConsumerUpstream consumer, Action<HttpRequestMessage> injectAuth,
         CancellationToken ct)
@@ -149,7 +150,8 @@ public sealed partial class HttpMcpProxyGrain
                 PayloadLimitPolicy.DefaultPerMessageBytes, timeout.Token), timeout.Token);
             return answer.Answers(ping);
         }
-        catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException && !ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is not (HttpMcpDispatchDeniedException or HttpMcpSessionEndedException)
+            && !ct.IsCancellationRequested)
         {
             return false;
         }

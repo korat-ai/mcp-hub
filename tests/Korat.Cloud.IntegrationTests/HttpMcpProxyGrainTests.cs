@@ -517,12 +517,14 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
     public async Task SessionEndedByTheServer_IsClosed(bool duringRequest)
     {
         var ended = false;
+        var afterTheEnd = 0;
         var streamOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var endStream = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var stub = await StartStubMcpServerAsync(
             ctx =>
             {
                 if (!Volatile.Read(ref ended)) return AnswerWithSessionAsync(ctx);
+                Interlocked.Increment(ref afterTheEnd);
                 Assert.Equal("upstream", ctx.Request.Headers["Mcp-Session-Id"]);
                 ctx.Response.StatusCode = 404;
                 return Task.CompletedTask;
@@ -555,13 +557,18 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
                 Assert.Equal(2, answer.GetProperty("id").GetInt32());
                 Assert.Equal("The MCP server ended this session.", answer.GetProperty("error").GetProperty("message").GetString());
             }
-            else endStream.TrySetResult();
+            else endStream.TrySetResult(); // the ping gets the 404
 
             var closed = await writer.ReadNextAsync(PushTimeout);
             Assert.Equal(GatewayToNodeMessage.PayloadOneofCase.CloseSession, closed.PayloadCase);
             Assert.Equal(session.Value, closed.CloseSession.SessionId);
-            Assert.Equal(duringRequest ? "upstream_session_ended" : "upstream_notifications_unavailable", closed.CloseSession.Reason);
+            Assert.Equal("upstream_session_ended", closed.CloseSession.Reason);
             Assert.Equal(SessionStatus.Closed, (await StoredSessionAsync(session)).Status);
+
+            // What the app still sends does not reach the server.
+            await SayAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/list"}""");
+            await Task.Delay(250); // nothing announces a POST that is not sent
+            Assert.Equal(1, afterTheEnd);
         }
         finally { await proxy.CloseConsumerSessionAsync(session); }
 

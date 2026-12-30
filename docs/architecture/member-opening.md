@@ -256,12 +256,13 @@ session, because its requests may still work. This applies to owners too.
 - **Ping.** From the third failure in a row on, each failure is followed by an MCP
   `ping` in the same session, with the same dispatch check as any POST. Only a
   well-formed answer to that very ping keeps the session. An error is such an
-  answer too, because a server need not know `ping`. Anything else closes it.
+  answer too, because a server need not know `ping`. Anything else closes it after
+  four seconds, so that apps do not reconnect in a tight loop.
 - **Session ended by the server.** A 404 to a POST that carries `Mcp-Session-Id`
-  means this in MCP. The app gets an error if it sent a request, and nothing if it
-  sent a notification. Then the session closes with the reason
-  `upstream_session_ended`, and nothing more is sent in its name. A 404 to a GET
-  is only a missing stream.
+  means this in MCP, also when the POST is the hub's own `ping`. The app gets an
+  error if it sent a request, and nothing if it sent a notification. Then the
+  session closes at once with the reason `upstream_session_ended`, and nothing
+  more is sent in its name. A 404 to a GET is only a missing stream.
 - **Missed changes.** MCP has no message for "no updates for now". When a stream
   opens after three or more failures, the app gets `list_changed` for every list
   whose changes the server announces, and reads it again.

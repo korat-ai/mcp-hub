@@ -426,6 +426,12 @@ public sealed partial class HttpMcpProxyGrain(
             return;
         }
         catch (HttpMcpDispatchDeniedException) { }
+        catch (HttpMcpSessionEndedException)
+        {
+            // The answer to the ping. Unlike a server that is silent for now, there is nothing to wait for.
+            await RetireTransportAsync(consumer, "upstream_session_ended");
+            return;
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
 
         await CloseNotificationTransportAsync(consumer);

@@ -131,29 +131,47 @@ public sealed partial class OrganizationPublicationWebTests
     [Theory]
     [InlineData("notifications/initialized")]
     [InlineData("tools/list")]
+    [InlineData("ping")]
     public Task ServiceHttpSessionEndedByTheServerSendsNothingMore(string endedOn) =>
         WithApprovedOpeningAsync(async opening =>
         {
             var employee = await OpenHttpDispatchSessionAsync(opening);
-            using var transport = new NotificationsHttpTransport(endedOn: endedOn,
-                getResponse: (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.MethodNotAllowed)));
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            using var transport = new NotificationsHttpTransport(endedOn: endedOn, getResponse: (_, _) =>
+                Task.FromResult(new HttpResponseMessage(endedOn == "ping" ? HttpStatusCode.NotFound : HttpStatusCode.MethodNotAllowed)));
 
-            await WithNotificationProxyAsync(opening, opening.Authority, transport,
-                new IdleNotificationClock(opening.Clock.Now), async probe =>
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
             {
                 probe.Initialize(employee, 10);
                 Assert.Equal(10, (await probe.ReadFrame(employee))["id"]!.GetValue<int>());
                 probe.Initialized(employee);
-                probe.ListTools(employee, 11);
                 if (endedOn == "tools/list")
+                {
+                    probe.ListTools(employee, 11);
                     Assert.Equal(11, (await probe.ReadFrame(employee))["id"]!.GetValue<int>());
+                }
+                // Two pauses lead to the third refused GET, and that one to the ping.
+                foreach (var pause in endedOn == "ping" ? [1, 2] : Array.Empty<int>())
+                {
+                    await clock.WaitForTimerAsync(TimeSpan.FromSeconds(pause), probe.Token);
+                    opening.Clock.Now += TimeSpan.FromSeconds(pause);
+                    clock.Advance(TimeSpan.FromSeconds(pause));
+                }
 
                 await probe.ExpectClosedAsync(opening, employee, "upstream_session_ended");
-                Assert.Equal(endedOn == "tools/list"
-                    ? ["initialize:10", "notifications/initialized", "tools/list"]
-                    : ["initialize:10", "notifications/initialized"], transport.Sent.Where(sent => sent != "GET"));
-                // The GET runs beside the queue, so only its absence after a refused handshake is certain.
-                if (endedOn != "tools/list") Assert.DoesNotContain("GET", transport.Sent);
+                var sent = transport.Sent.ToArray();
+                Assert.Equal(endedOn == "notifications/initialized"
+                    ? ["initialize:10", "notifications/initialized"]
+                    : ["initialize:10", "notifications/initialized", endedOn], sent.Where(s => s != "GET"));
+                // The GET runs beside the queue, so nothing is certain about it during a request.
+                if (endedOn != "tools/list") Assert.Equal(endedOn == "ping" ? 3 : 0, sent.Count(s => s == "GET"));
+
+                // A late request is refused by the hub itself.
+                probe.ListTools(employee, 12);
+                var refusal = await probe.ReadFrame(employee);
+                Assert.Equal(12, refusal["id"]!.GetValue<int>());
+                Assert.Equal("MCP server is not available.", refusal["error"]!["message"]!.GetValue<string>());
+                Assert.Equal(sent, transport.Sent);
                 probe.AssertEmpty();
             });
         });
