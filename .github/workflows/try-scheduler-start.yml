@@ -1,0 +1,43 @@
+name: Try the start of a scheduled task
+on:
+  push:
+    branches: [claude/try-scheduler-start]
+permissions:
+  contents: read
+jobs:
+  try:
+    name: ${{ matrix.what }} ${{ matrix.copy }}
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: alone, copy: 1 }
+          - { what: all, copy: 1 }
+          - { what: all, copy: 2 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: |
+          [Environment]::SetEnvironmentVariable("DOTNET_ROOT_$env:RUNNER_ARCH", $env:DOTNET_ROOT)
+          wevtutil set-log Microsoft-Windows-TaskScheduler/Operational /enabled:true
+          dotnet build tests/Korat.Cli.Tests -v q
+          $what = @()
+          $count = 8
+          if ('${{ matrix.what }}' -eq 'alone') { $what = '--filter', 'FullyQualifiedName~The_task_scheduler_stops_it'; $count = 60 }
+          $failed = 0
+          foreach ($i in 1..$count) {
+            dotnet test tests/Korat.Cli.Tests --no-build @what > "$env:RUNNER_TEMP/$i.txt"
+            if ($LASTEXITCODE -ne 0) { $failed++; echo "== run $i failed"; Select-String -Path "$env:RUNNER_TEMP/$i.txt" -NotMatch -Pattern 'SKIP|Skipped' | ForEach-Object Line | Select-Object -Last 400 }
+          }
+          echo "failed $failed of $count"
+          Get-Content (Join-Path ([IO.Path]::GetTempPath()) scheduler-times.txt)
+          exit $failed

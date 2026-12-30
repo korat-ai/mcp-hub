@@ -171,8 +171,21 @@ public sealed class WindowsStopTests
         await SchedulerAsync("/Create", "/TN", task, "/TR", $"\"{Child}\" run \"{run}\"", "/SC", "ONCE", "/ST", "00:00", "/F");
         try
         {
+            var clock = Stopwatch.StartNew();
             await SchedulerAsync("/Run", "/TN", task);
-            var servers = await ServeAsync(hub);
+            var asked = clock.ElapsedMilliseconds;
+            Process[] servers;
+            try { servers = await ServeAsync(hub); }
+            catch (Exception ex)
+            {
+                var report = await PowerShellAsync($"schtasks /Query /TN {task} /V /FO LIST; Get-ScheduledTaskInfo -TaskName {task} | Format-List; " +
+                    "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'PublisherTestChild|Korat|taskeng|taskhost' } | Select-Object ProcessId,ParentProcessId,CreationDate,KernelModeTime,UserModeTime,CommandLine | Format-List; " +
+                    $"Get-WinEvent -LogName Microsoft-Windows-TaskScheduler/Operational -MaxEvents 400 -ErrorAction SilentlyContinue | Where-Object {{ $_.Message -match '{task}' }} | Select-Object TimeCreated,Id,Message | Format-List; " +
+                    "Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=(Get-Date).AddMinutes(-2)} -ErrorAction SilentlyContinue | Select-Object TimeCreated,ProviderName,Id,Message | Format-List; " +
+                    $"Get-ChildItem -Recurse -File '{home.Directory}' | Select-Object FullName,Length,LastWriteTime | Format-List; Get-ChildItem -Recurse -File '{home.Directory}' -Include *.log | Get-Content");
+                throw new InvalidOperationException($"asked after {asked} ms, now {DateTime.UtcNow:O} {clock.ElapsedMilliseconds} ms\n{report}", ex);
+            }
+            await File.AppendAllTextAsync(Path.Combine(Path.GetTempPath(), "scheduler-times.txt"), $"{DateTime.UtcNow:O} asked {asked} ms, served {clock.ElapsedMilliseconds} ms\n");
 
             await SchedulerAsync("/End", "/TN", task);
 
