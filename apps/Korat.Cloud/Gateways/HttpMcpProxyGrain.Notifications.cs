@@ -152,7 +152,7 @@ public sealed partial class HttpMcpProxyGrain
         var ping = HttpMcpMessage.Request($"korat-ping-{Guid.NewGuid():N}", "ping");
         try
         {
-            var answer = await SendWithOAuthRetryAsync(consumer, () => consumer.Client.SendAsync(ping, injectAuth,
+            var answer = await SendWithOAuthRetryAsync(consumer, () => consumer.Client.SendFromLoopAsync(ping, injectAuth,
                 PayloadLimitPolicy.DefaultPerMessageBytes, timeout.Token), timeout.Token);
             return answer.Answers(ping);
         }
@@ -168,16 +168,16 @@ public sealed partial class HttpMcpProxyGrain
     {
         foreach (var list in consumer.Client.AnnouncedLists)
             await PushResponseWithGrainOwnedCapAsync(consumer.SessionId, consumer,
-                Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""), notificationSource: HttpMethod.Get);
+                Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""), Output.LoopNotification);
     }
 
     private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, bool lastReply,
-        CancellationToken stream)
+        CancellationToken loop)
     {
-        // The end of the stream takes back a message that still waits. It never cancels a write that
+        // The end of the loop takes back a message that still waits. It never cancels a write that
         // has begun, because that could end the app's connection with all its other sessions.
         var write = consumer.Employee ? consumer.Lifetime.Token : CancellationToken.None;
-        var admission = stream.CanBeCanceled ? stream : write;
+        var admission = loop.CanBeCanceled ? loop : write;
         if (!consumer.Employee)
             return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
                 bytes, admission, null, write)).WaitAsync(consumer.Lifetime.Token);
@@ -196,7 +196,7 @@ public sealed partial class HttpMcpProxyGrain
 
         var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
             bytes, admission, token => consumer.Own(Authorize(token)), write)).WaitAsync(consumer.Lifetime.Token);
-        if (denied) await RetireTransportAsync(consumer, notification: stream);
+        if (denied) await RetireTransportAsync(consumer, notification: loop);
         return delivered;
     }
 

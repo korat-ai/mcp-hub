@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json.Nodes;
 using Korat.Domain;
 using Korat.Domain.Entities;
@@ -36,21 +37,93 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     // A cancelled write can end the app's connection with all its sessions, so it has to finish.
+    // The last reply waits behind it. Without a reply, the close does.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public Task ServiceHttpEndedRequestLetsAStartedChangeFinish(bool owner) =>
+    [InlineData(true, "tools/list")]
+    [InlineData(false, "tools/list")]
+    [InlineData(true, "notifications/roots/list_changed")]
+    [InlineData(false, "notifications/roots/list_changed")]
+    public Task ServiceHttpEndedRequestLetsAStartedChangeFinish(bool owner, string endedOn) =>
         WithEndedSharedConnectionAsync(owner, message => MethodOf(message) is not null, async e =>
         {
             Assert.True(e.Stream.SendChange());
             var write = await e.Writing.WaitAsync(e.Probe.Token);
-            e.Probe.ListTools(e.Session, 11);
+            if (endedOn == "tools/list") e.Probe.ListTools(e.Session, 11);
+            else e.Probe.Notify(e.Session, endedOn);
             await e.Ended.WaitAsync(e.Probe.Token);
-            Assert.False(write.IsCancellationRequested);
+            await AssertNotCancelledAsync(write);
             e.Probe.AssertEmpty();
             e.Release();
             Assert.Equal("notifications/tools/list_changed",
                 (await e.Probe.ReadFrame(e.Session))["method"]?.GetValue<string>());
+        }, endedOn);
+
+    // The hub's own ping can bring a change, too. The app did not ask for that ping, so the change
+    // is dropped like one of the stream.
+    [Fact]
+    public Task ServiceHttpEndedRequestTakesBackAChangeInsideAPing() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var authority = new HeldOutputAuthority(opening.Authority);
+            using var transport = new NotificationsHttpTransport(endedOn: "tools/list", changeInPing: true,
+                getResponse: (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)));
+            await WithNotificationProxyAsync(opening, authority, transport, clock, async probe =>
+            {
+                await InitializeHttpStopSessionAsync(probe, session, 10);
+                // The output check comes after the one of the ping itself.
+                authority.Hold = () => transport.Sent.Contains("ping");
+                await PassUntilThePingAsync(opening, clock, probe);
+                try
+                {
+                    await authority.Held.Task.WaitAsync(probe.Token);
+                    probe.ListTools(session, 11);
+                    await ExpectEndAsync(probe, session);
+                    Assert.False(authority.Returned.Task.IsCompleted);
+                }
+                finally { authority.Resume.TrySetResult(); }
+                await authority.Returned.Task.WaitAsync(probe.Token);
+                Assert.Equal(["initialize:10", "notifications/initialized", "GET", "GET", "GET", "ping", "tools/list"],
+                    transport.Sent.ToArray());
+                probe.AssertEmpty();
+            });
+        });
+
+    // The answer to the hub's ping is that the session is gone, while a reply is being written.
+    [Fact]
+    public Task ServiceHttpEndedPingLetsAStartedReplyFinish() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var writing = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = NewStopSignal();
+            using var transport = new NotificationsHttpTransport(endedOn: "ping",
+                getResponse: (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)));
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                await InitializeHttpStopSessionAsync(probe, session, 10);
+                await clock.WaitForTimerAsync(TimeSpan.FromSeconds(1), probe.Token);
+                probe.ListTools(session, 11);
+                try
+                {
+                    var write = await writing.Task.WaitAsync(probe.Token);
+                    await PassUntilThePingAsync(opening, clock, probe);
+                    while (!transport.Sent.Contains("ping")) await Task.Delay(1, probe.Token);
+                    await AssertNotCancelledAsync(write);
+                    probe.AssertEmpty();
+                }
+                finally { release.TrySetResult(); }
+                Assert.Equal(11, (await probe.ReadFrame(session))["id"]?.GetValue<int>());
+                await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
+                probe.AssertEmpty();
+            }, beforePublish: async (_, message, ct) =>
+            {
+                if (message.Frame is null || !transport.Sent.Contains("tools/list")) return;
+                writing.TrySetResult(ct);
+                await release.Task;
+            });
         });
 
     [Fact]
@@ -88,7 +161,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     /// <summary>Holds up one write to the app, and checks the end of the session after the scenario.</summary>
     private static Task WithEndedSharedConnectionAsync(bool owner, Func<GatewayToNodeMessage, bool> held,
-        Func<EndedSharedConnection, Task> run) =>
+        Func<EndedSharedConnection, Task> run, string endedOn = "tools/list") =>
         WithApprovedOpeningAsync(async opening =>
         {
             RelaySession session;
@@ -99,7 +172,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
             else session = await OpenHttpDispatchSessionAsync(opening);
             var stream = new IdleNotificationStream();
-            using var transport = new NotificationsHttpTransport(_ => stream, endedOn: "tools/list");
+            using var transport = new NotificationsHttpTransport(_ => stream, endedOn: endedOn);
             var writing = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = NewStopSignal();
             await WithNotificationProxyAsync(opening, opening.Authority, transport, new IdleNotificationClock(opening.Clock.Now),
@@ -112,7 +185,7 @@ public sealed partial class OrganizationPublicationWebTests
                     try
                     {
                         await run(new(probe, session, stream, writing.Task, ended.Task, () => release.TrySetResult()));
-                        await ExpectEndAsync(probe, session);
+                        await ExpectEndAsync(probe, session, reply: endedOn == "tools/list");
                     }
                     finally { release.TrySetResult(); }
                     await stopped.WaitAsync(probe.Token);
@@ -139,11 +212,34 @@ public sealed partial class OrganizationPublicationWebTests
         await stream.WaitForReadAsync(probe.Token);
     }
 
-    private static async Task ExpectEndAsync(NotificationProbe probe, RelaySession session)
+    // The third refused GET leads to the ping.
+    private static async Task PassUntilThePingAsync(ApprovedOpening opening, IdleNotificationClock clock, NotificationProbe probe)
     {
-        var last = await probe.ReadFrame(session);
-        Assert.Equal(11, last["id"]?.GetValue<int>());
-        Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+        foreach (var pause in new[] { TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2) })
+        {
+            await clock.WaitForTimerAsync(pause, probe.Token);
+            opening.Clock.Now += pause;
+            clock.Advance(pause);
+        }
+    }
+
+    // Nothing shows that the worker leaves a write alone, so give a wrong cancellation a moment.
+    private static async Task AssertNotCancelledAsync(CancellationToken write)
+    {
+        var cancelled = NewStopSignal();
+        await using var registration = write.Register(() => cancelled.TrySetResult());
+        await Task.WhenAny(cancelled.Task, Task.Delay(300));
+        Assert.False(write.IsCancellationRequested);
+    }
+
+    private static async Task ExpectEndAsync(NotificationProbe probe, RelaySession session, bool reply = true)
+    {
+        if (reply)
+        {
+            var last = await probe.ReadFrame(session);
+            Assert.Equal(11, last["id"]?.GetValue<int>());
+            Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+        }
         await probe.ExpectCloseSentAsync(session, "upstream_session_ended");
     }
 

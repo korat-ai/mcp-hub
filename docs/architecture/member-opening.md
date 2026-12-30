@@ -264,12 +264,15 @@ session, because its requests may still work. This applies to owners too.
   reply, so an app that is slow to take it does not keep the loop running. A
   stream that is slow to stop does not drop that reply either: its deadline no
   longer counts, and the reply has its own fresh permission check. A
-  notification of that stream that still waits for its permission or its turn is
-  dropped at once, for owners too, so the reply does not wait for it. One that is
-  already being written arrives before the reply. The reply is an error if the
-  app sent a request, and there is none for a notification. Then the session
-  closes with the reason `upstream_session_ended`. A 404 to a GET is only a
-  missing stream.
+  notification of that loop that still waits for its permission or its turn is
+  dropped at once, for owners too, so the reply does not wait for it. That
+  includes one inside the answer to the hub's `ping`. One inside the answer to
+  the app's own request belongs to that request. A message that is already being
+  written arrives first, also when there is no reply and only the close follows,
+  because a cancelled write can end the app's connection. The reply is an error
+  if the app sent a request, and there is none for a notification. Then the
+  session closes with the reason `upstream_session_ended`. A 404 to a GET is
+  only a missing stream.
 - **Missed changes.** MCP has no message for "no updates for now". When a stream
   opens after three or more failures, the app gets `list_changed` for every list
   whose changes the server announces, and reads it again.

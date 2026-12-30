@@ -24,14 +24,18 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     private bool _disposed;
     private int _getStarted;
     private readonly Func<CancellationToken, Task<Func<bool>?>>? _checkDispatch;
-    private readonly Func<HttpMcpMessage, HttpMethod, CancellationToken, Task>? _notify =
+    private readonly Func<HttpMcpMessage, bool, CancellationToken, Task>? _notify =
         onNotification is null ? null : (message, _, ct) => onNotification(message, ct);
     public bool SupportsNotifications { get; private set; }
     /// <summary>The lists whose changes the server promised to announce.</summary>
     internal IReadOnlyList<string> AnnouncedLists { get; private set; } = [];
 
+    /// <param name="notify">
+    /// Its flag is true for a message that belongs to the owner's notification loop: one of the GET
+    /// stream, or one inside the answer to <see cref="SendFromLoopAsync"/>.
+    /// </param>
     internal HttpMcpClient(HttpClient httpClient, string remoteUrl,
-        Func<HttpMcpMessage, HttpMethod, CancellationToken, Task>? notify,
+        Func<HttpMcpMessage, bool, CancellationToken, Task>? notify,
         Func<CancellationToken, Task<Func<bool>?>> checkDispatch)
         : this(httpClient, remoteUrl)
     {
@@ -76,6 +80,11 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         long maxResponseBytes, CancellationToken ct)
         => SendCoreAsync(request, injectAuth, maxResponseBytes, ct);
 
+    /// <summary>A request of the notification loop itself. The app did not ask for it.</summary>
+    internal Task<HttpMcpMessage> SendFromLoopAsync(HttpMcpMessage request, Action<HttpRequestMessage>? injectAuth,
+        long maxResponseBytes, CancellationToken ct)
+        => SendCoreAsync(request, injectAuth, maxResponseBytes, ct, ofLoop: true);
+
     public async Task SendNotificationAsync(HttpMcpMessage notification,
         Action<HttpRequestMessage>? injectAuth, CancellationToken ct)
     {
@@ -110,14 +119,14 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
                 throw new HttpMcpUpstreamException("Remote MCP server did not return an SSE stream.");
             var stream = await response.Content.ReadAsStreamAsync(linked.Token);
             if (onConnected is not null) await onConnected(linked.Token);
-            await ReadSseAsync(stream, HttpMethod.Get, null, maxMessageBytes, maxStreamBytes, linked.Token);
+            await ReadSseAsync(stream, ofLoop: true, null, maxMessageBytes, maxStreamBytes, linked.Token);
             return true;
         }
         finally { Volatile.Write(ref _getStarted, 0); }
     }
 
     private async Task<HttpMcpMessage> SendCoreAsync(HttpMcpMessage message,
-        Action<HttpRequestMessage>? injectAuth, long maxResponseBytes, CancellationToken ct)
+        Action<HttpRequestMessage>? injectAuth, long maxResponseBytes, CancellationToken ct, bool ofLoop = false)
     {
         using var linked = LinkLifetime(ct);
         ct = linked.Token;
@@ -128,7 +137,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         if (message.Method == "initialize" && response.Headers.TryGetValues("Mcp-Session-Id", out var ids))
             _mcpSessionId = ids.FirstOrDefault();
         if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
-            return await ReadSseAsync(await response.Content.ReadAsStreamAsync(ct), HttpMethod.Post, message.Id,
+            return await ReadSseAsync(await response.Content.ReadAsStreamAsync(ct), ofLoop, message.Id,
                 maxResponseBytes, maxResponseBytes, ct)
                 ?? throw new HttpMcpUpstreamException("Upstream SSE stream ended without a matching response.");
 
@@ -232,7 +241,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         }
     }
 
-    private async Task<HttpMcpMessage?> ReadSseAsync(Stream stream, HttpMethod source, JsonNode? requestId,
+    private async Task<HttpMcpMessage?> ReadSseAsync(Stream stream, bool ofLoop, JsonNode? requestId,
         long maxMessageBytes, long maxStreamBytes, CancellationToken ct)
     {
         await using (stream)
@@ -263,7 +272,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
                         // The forwarded message must obey the cap as well as its SSE wire form.
                         if (notification.ToUtf8Bytes().LongLength + 1 > maxMessageBytes)
                             throw new HttpMcpUpstreamException("Upstream notification exceeded the per-message size limit.");
-                        await _notify(notification, source, ct);
+                        await _notify(notification, ofLoop, ct);
                     }
                     continue;
                 }

@@ -739,7 +739,7 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed class NotificationsHttpTransport(Func<string, Stream>? openStream = null,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null,
         Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null,
-        string? endedOn = null)
+        string? endedOn = null, bool changeInPing = false)
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
         public ConcurrentQueue<string> Sent { get; } = new();
@@ -789,10 +789,15 @@ public sealed partial class OrganizationPublicationWebTests
                 "tools/call" when SyntheticRunbooks.Matches(body["params"]) => RunbookResult,
                 _ => throw new NotSupportedException(method)
             };
-            var response = new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{body["id"]!.ToJsonString()}},"result":{{result}}}""")
-            };
+            var answer = $$"""{"jsonrpc":"2.0","id":{{body["id"]!.ToJsonString()}},"result":{{result}}}""";
+            if (method == "ping" && changeInPing)
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\ndata: " + answer + "\n\n",
+                        Encoding.UTF8, "text/event-stream")
+                };
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer) };
             if (method == "initialize" && (openStream is not null || getResponse is not null || endedOn is not null))
                 response.Headers.Add("Mcp-Session-Id", $"upstream-{id}");
             return response;
