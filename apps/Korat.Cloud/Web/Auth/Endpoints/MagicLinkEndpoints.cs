@@ -66,7 +66,7 @@ public static class MagicLinkEndpoints
             var ua = ctx.Request.Headers.UserAgent.ToString();
             var uaHash = string.IsNullOrEmpty(ua) ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ua)).AsSpan(0, 16));
 
-            await magicLink.IssueAsync(body.Email, ip, uaHash, appBase, ct);
+            await magicLink.IssueAsync(body.Email, ip, uaHash, appBase, ct, body.ReturnUrl);
             return Results.NoContent();
         }).WithName("RequestMagicLink")
           .RequireRateLimiting(RateLimiterRegistration.MagicLinkRequestPolicy)
@@ -100,7 +100,7 @@ public static class MagicLinkEndpoints
                 Email: consumed.Email,
                 EmailVerified: true,
                 DisplayName: null,
-                ReturnUrl: "/app/"), ct);
+                ReturnUrl: consumed.ReturnPath ?? "/app/"), ct);
         }).WithName("ConsumeMagicLink").RequireRateLimiting(RateLimiterRegistration.MagicLinkConsumePolicy);
 
         return app;
@@ -244,5 +244,5 @@ public static class MagicLinkEndpoints
             """;
     }
 
-    public sealed record MagicLinkRequest(string Email);
+    public sealed record MagicLinkRequest(string Email, string? ReturnUrl = null);
 }

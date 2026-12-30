@@ -305,6 +305,7 @@ public sealed class KoratDbContext(DbContextOptions<KoratDbContext> options) : D
             b.Property(t => t.IssuedUaHash).HasMaxLength(64);
             b.Property(t => t.ConsumedFromIp).HasMaxLength(64);
             b.Property(t => t.ConsumedUaHash).HasMaxLength(64);
+            b.Property(t => t.ReturnPath).HasMaxLength(2048);
             b.HasIndex(t => new { t.Email, t.IssuedAt });
             // Partial index for the cleanup job — only unconsumed tokens need expiry scanning.
             b.HasIndex(t => t.ExpiresAt)

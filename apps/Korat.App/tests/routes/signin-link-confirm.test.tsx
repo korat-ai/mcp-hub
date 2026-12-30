@@ -10,7 +10,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { server } from '../setup'
-import { withQueryClient } from '../test-utils'
+import { catchPageLoads, withQueryClient } from '../test-utils'
 import { LinkConfirmPage } from '@/routes/signin.link-confirm'
 
 // ---------------------------------------------------------------------------
@@ -81,22 +81,59 @@ describe('LinkConfirmPage', () => {
     expect(screen.getByRole('button', { name: /cancel/i })).toBeInTheDocument()
   })
 
-  it('confirm button POSTs to /api/auth/pending-link/confirm and navigates to /', async () => {
+  it.each([
+    ['/app/approve/r1', '/app/approve/r1'],
+    ['/connect/authorize?client_id=app', '/connect/authorize?client_id=app'],
+    [undefined, '/app/'],
+  ])('linking the accounts loads the page the sign-in started at (%s)', async (returnUrl, expected) => {
     const user = userEvent.setup()
-    let confirmHit = false
+    const loaded = catchPageLoads()
+    let confirmed = 0
     server.use(
+      http.get('/api/auth/pending-link', () => HttpResponse.json({ ...PENDING_PAYLOAD, returnUrl })),
       http.post('/api/auth/pending-link/confirm', () => {
-        confirmHit = true
+        confirmed++
         return new HttpResponse(null, { status: 204 })
       }),
     )
+    renderLinkConfirm()
+
+    await user.click(await screen.findByRole('button', { name: /yes, link my accounts/i }))
+
+    await waitFor(() => expect(loaded).toEqual([[expected]]))
+    // Until the browser leaves, nothing can be sent twice.
+    expect(screen.getByRole('button', { name: /linking/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /cancel/i })).toBeDisabled()
+    expect(confirmed).toBe(1)
+  })
+
+  it.each([['/app/approve/r1'], [undefined]])('refusing goes back to sign-in and keeps the page (%s)', async returnUrl => {
+    const user = userEvent.setup()
+    const loaded = catchPageLoads()
+    server.use(http.get('/api/auth/pending-link', () => HttpResponse.json({ ...PENDING_PAYLOAD, returnUrl })))
     const router = renderLinkConfirm()
 
-    const confirmBtn = await screen.findByRole('button', { name: /yes, link my accounts/i })
-    await user.click(confirmBtn)
+    await user.click(await screen.findByRole('button', { name: /cancel/i }))
 
-    await waitFor(() => expect(confirmHit).toBe(true))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/'))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/signin'))
+    expect(router.state.location.search).toEqual(returnUrl ? { returnUrl } : {})
+    expect(loaded).toEqual([])
+  })
+
+  it('keeps the page when the step has expired', async () => {
+    const user = userEvent.setup()
+    const loaded = catchPageLoads()
+    server.use(
+      http.get('/api/auth/pending-link', () => HttpResponse.json({ ...PENDING_PAYLOAD, returnUrl: '/app/approve/r1' })),
+      http.post('/api/auth/pending-link/confirm', () => HttpResponse.json({ error: 'expired' }, { status: 400 })),
+    )
+    const router = renderLinkConfirm()
+
+    await user.click(await screen.findByRole('button', { name: /yes, link my accounts/i }))
+    await user.click(await screen.findByRole('button', { name: /back to sign in/i }))
+
+    await waitFor(() => expect(router.state.location.search).toEqual({ returnUrl: '/app/approve/r1' }))
+    expect(loaded).toEqual([])
   })
 
   it('shows error alert when confirm POST returns 400', async () => {

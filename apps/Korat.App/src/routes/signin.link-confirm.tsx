@@ -39,6 +39,10 @@ function LinkConfirmPage() {
     )
   }
 
+  function backToSignIn() {
+    void navigate({ to: '/signin', search: { returnUrl: pending.data?.returnUrl } })
+  }
+
   const expired = isUnavailableLink(confirm.error)
   if (!pending.isSuccess || pending.isPaused || !pending.data || expired) {
     const loadFailed = pending.isPaused || (pending.isError &&
@@ -50,7 +54,7 @@ function LinkConfirmPage() {
           <p role={expired || loadFailed ? 'alert' : undefined} className="text-muted-foreground text-sm">
             {expired ? t.linkExpired : loadFailed ? t.linkLoadFailedHint : t.noPendingLink}
           </p>
-          <Button variant="outline" onClick={() => void navigate({ to: '/signin' })}>{t.backToSignIn}</Button>
+          <Button variant="outline" onClick={backToSignIn}>{t.backToSignIn}</Button>
           {loadFailed && (
             <Button onClick={() => void pending.refetch()} disabled={pending.isFetching}>{t.retry}</Button>
           )}
@@ -59,17 +63,20 @@ function LinkConfirmPage() {
     )
   }
 
-  const { provider, email, displayName } = pending.data
+  const { provider, email, displayName, returnUrl } = pending.data
+  const busy = confirm.isPending || confirm.isSuccess || cancel.isPending
 
   function handleConfirm() {
     confirm.mutate(undefined, {
-      onSuccess: () => void navigate({ to: '/' }),
+      // A full load: the page may be outside the console (/connect/authorize), and everything read
+      // before the sign-in is forgotten. Replaced, because this step cannot be repeated.
+      onSuccess: () => window.location.replace(returnUrl ?? '/app/'),
     })
   }
 
   function handleCancel() {
     cancel.mutate(undefined, {
-      onSuccess: () => void navigate({ to: '/signin' }),
+      onSuccess: backToSignIn,
     })
   }
 
@@ -104,15 +111,15 @@ function LinkConfirmPage() {
           <Button
             className="w-full"
             onClick={handleConfirm}
-            disabled={confirm.isPending || cancel.isPending}
+            disabled={busy}
           >
-            {confirm.isPending ? t.linking : t.confirmLink}
+            {confirm.isPending || confirm.isSuccess ? t.linking : t.confirmLink}
           </Button>
           <Button
             variant="outline"
             className="w-full"
             onClick={handleCancel}
-            disabled={confirm.isPending || cancel.isPending}
+            disabled={busy}
           >
             {cancel.isPending ? t.cancelling : t.cancel}
           </Button>

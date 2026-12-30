@@ -62,8 +62,9 @@ function SignInPage() {
   const [submittedEmail, setSubmittedEmail] = useState<string>()
 
   const errorMessage = getErrorMessage(error, t)
-  // Only the providers carry returnUrl through; the email link always opens the Overview.
-  const hasReturnPage = Boolean(returnUrl) && returnUrl !== '/app/' && returnUrl !== '/app'
+  // The email link opens pages of the console only. An application waiting for consent
+  // (/connect/authorize) gets the user back through a provider, not through a letter.
+  const emailLosesPage = Boolean(returnUrl) && returnUrl !== '/app' && !returnUrl?.startsWith('/app/')
 
   const magicLink = useMagicLinkRequest()
 
@@ -75,7 +76,7 @@ function SignInPage() {
     // failures. Show the generic copy only when the request actually reached
     // the server; surface a retry hint on transport failure instead.
     magicLink.mutate(
-      { email },
+      { email, returnUrl },
       { onSuccess: () => setSubmittedEmail(email) },
     )
   }
@@ -99,7 +100,7 @@ function SignInPage() {
             </li>
             <li>{t.spamBefore}{' '}<span className="font-medium text-foreground">{t.spamAction}</span>{t.spamAfter}</li>
             <li>{t.wrongAddress}</li>
-            {hasReturnPage && <li>{t.returnFromEmail}</li>}
+            {emailLosesPage && <li>{t.returnFromEmail}</li>}
           </ul>
           <button
             type="button"
@@ -213,7 +214,7 @@ function SignInPage() {
           )}
         </form>
 
-        {hasReturnPage && (
+        {emailLosesPage && (
           <p className="signin-return">
             {t.returnAfter}{' '}
             <Link to="/" className="underline underline-offset-2 hover:text-foreground">
