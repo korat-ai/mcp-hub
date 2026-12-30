@@ -82,7 +82,10 @@ normal read/write boundary for control-plane behavior:
 - `SpaceGrain` scopes collection operations and approvals.
 - `NodeGrain` owns connection presence and capabilities.
 - `McpServerGrain` owns publication, disable/enable, assertion, HTTP config, and
-  OAuth-recovery state.
+  OAuth-recovery state. Disabling also closes the server's open sessions, on
+  every instance. A session that opens meanwhile looks at the server again after
+  it is saved, and is closed before the app learns its ID. Both disabling and
+  enabling restart the proxy of an HTTP server, which reads the server only once.
 - `AgentClientGrain` owns the durable consumer-to-runtime binding.
 - `SessionGrain` owns lifecycle, route participants, and byte counters.
 

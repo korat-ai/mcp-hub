@@ -79,6 +79,64 @@ public sealed class AccessRevocationResilienceTests(KoratIntegrationFixture fixt
     }
 
     [Fact]
+    public async Task DisableWhoseSessionCloseFails_SaysSo_AndRepeatingItFinishes()
+    {
+        var r = await SeedAsync();
+        using var http = await fixture.CreateAuthenticatedClientAsync(r.User);
+        using var publisher = await ConnectAsync(r.Publisher, r.Token, "publisher");
+        using var agent = await ConnectAsync(r.Agent, r.Token, "agent");
+        string[] sessions = [await OpenSessionAsync(agent, r), await OpenSessionAsync(agent, r)];
+
+        SaveFailureInjector.FailNextSaves(sessions[0]);
+        using var first = await SwitchAsync(http, r, "disable");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, first.StatusCode);
+        var problem = await first.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("teardown_incomplete", problem.GetProperty("code").GetString());
+        // The server is disabled all the same, and the unconfirmed session carries nothing more.
+        Assert.Equal(McpServerStatus.Disabled, (await r.Space.ListMcpServersAsync()).Single().Status);
+        Assert.Equal(SessionStatus.Closed, await StoredSessionStatusAsync(sessions[1]));
+        await agent.RequestStream.WriteAsync(FrameMessage(sessions[0], 1, 10));
+        foreach (var _ in sessions)
+            Assert.Equal(nameof(SessionCloseReason.ServerDisabled), (await NextAsync(publisher))?.CloseSession?.Reason);
+        Assert.Null(await NextAsync(publisher, 500));
+
+        using var second = await SwitchAsync(http, r, "disable");
+
+        Assert.Equal(HttpStatusCode.NoContent, second.StatusCode);
+        Assert.Equal(SessionStatus.Closed, await StoredSessionStatusAsync(sessions[0]));
+
+        // The server was switched off once, and the report says how that went.
+        using var third = await SwitchAsync(http, r, "disable");
+        Assert.Equal(HttpStatusCode.NoContent, third.StatusCode);
+        var report = Assert.Single(await ReportsAsync(r, "mcp_server.disable"));
+        Assert.Equal(1, report.GetProperty("terminatedSessions").GetInt32());
+        Assert.Equal(1, report.GetProperty("unconfirmedSessions").GetInt32());
+    }
+
+    [Fact]
+    public async Task DisablingOneServer_LeavesTheOtherSessionsOfTheAppAlone()
+    {
+        var r = await SeedAsync();
+        using var http = await fixture.CreateAuthenticatedClientAsync(r.User);
+        using var publisher = await ConnectAsync(r.Publisher, r.Token, "publisher");
+        using var agent = await ConnectAsync(r.Agent, r.Token, "agent");
+        var neighbour = (await r.Space.PublishMcpServerAsync(r.Publisher, "neighbour", "echo", "y"))!;
+        var request = await r.Space.CreateAccessRequestAsync(r.Consumer, neighbour.Id, r.Agent);
+        await r.Space.ApproveAccessRequestAsync(request.Id, r.User);
+        var closed = await OpenSessionAsync(agent, r);
+        var open = await OpenSessionAsync(agent, r with { Server = neighbour });
+
+        Assert.Equal(HttpStatusCode.NoContent, (await SwitchAsync(http, r, "disable")).StatusCode);
+
+        Assert.Equal(closed, (await NextAsync(publisher))?.CloseSession?.SessionId);
+        await agent.RequestStream.WriteAsync(FrameMessage(open, 1, 10));
+        Assert.Equal(open, (await NextAsync(publisher))?.Frame?.SessionId);
+        Assert.Equal(SessionStatus.Active, await StoredSessionStatusAsync(open));
+        Assert.All(await r.Space.ListGrantsAsync(), grant => Assert.Equal(GrantStatus.Active, grant.Status));
+    }
+
+    [Fact]
     public async Task DeleteThatFailsHalfWay_IsFinishedByTheRetry()
     {
         var r = await SeedAsync();
@@ -279,11 +337,14 @@ public sealed class AccessRevocationResilienceTests(KoratIntegrationFixture fixt
         Assert.Fail("The declaration was not acknowledged.");
     }
 
-    private async Task<JsonElement[]> RedefinitionReportsAsync(Rig r)
+    private Task<JsonElement[]> RedefinitionReportsAsync(Rig r) => ReportsAsync(r, "mcp_server.redefine");
+
+    private async Task<JsonElement[]> ReportsAsync(Rig r, string action)
     {
         using var scope = fixture.Factory.Services.CreateScope();
         var details = await scope.ServiceProvider.GetRequiredService<KoratDbContext>().AuditEvents
-            .Where(e => e.TargetId == r.Server.Id.Value && e.Action == "mcp_server.redefine")
+            .Where(e => e.TargetId == r.Server.Id.Value && e.Action == action)
+            .OrderBy(e => e.Seq)
             .Select(e => e.DetailsJson!).ToArrayAsync();
         return [.. details.Select(json => JsonDocument.Parse(json).RootElement)];
     }
@@ -297,6 +358,9 @@ public sealed class AccessRevocationResilienceTests(KoratIntegrationFixture fixt
 
     private static Task<HttpResponseMessage> RevokeAsync(HttpClient http, Rig r) =>
         http.PostAsync($"/api/grants/{r.Grant.Id.Value}/revoke", null);
+
+    private static Task<HttpResponseMessage> SwitchAsync(HttpClient http, Rig r, string action) =>
+        http.PostAsync($"/api/mcp-servers/{r.Server.Id.Value}/{action}", null);
 
     private async Task<SessionStatus> StoredSessionStatusAsync(string session)
     {

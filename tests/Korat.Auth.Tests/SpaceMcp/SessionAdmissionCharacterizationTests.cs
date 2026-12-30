@@ -60,17 +60,20 @@ public partial class SessionAdmissionCharacterizationTests
     /// (the initial load, and — only on the post-wake path — a re-fetch after the wake wait).
     /// <see cref="ServerAfterWake"/>, when set, is returned starting from the 2nd call so a test
     /// can simulate the server having changed state while the wake wait elapsed.
+    /// The owner path reads the server once more after the session is open.
     /// </summary>
     private sealed class FakeMetadataRepo : IMetadataRepository
     {
         public McpServer? Server;
         public Grant? Grant;
         public McpServer? ServerAfterWake;
+        public Action<int>? OnServerRead;
         private int _getMcpServerCalls;
 
         public Task<McpServer?> GetMcpServerAsync(McpServerId serverId, CancellationToken cancellationToken = default)
         {
             _getMcpServerCalls++;
+            OnServerRead?.Invoke(_getMcpServerCalls);
             var result = _getMcpServerCalls > 1 && ServerAfterWake is not null ? ServerAfterWake : Server;
             return Task.FromResult(result);
         }
@@ -168,6 +171,7 @@ public partial class SessionAdmissionCharacterizationTests
         public int ReadCalls;
         public int WakeCalls;
         public Action? OnRead;
+        public Action? OnCapabilityRead;
         public Func<Task>? BeforeWakeAsync;
         public FakeNodeState GetOrAdd(string id) => _nodes.TryGetValue(id, out var s) ? s : _nodes[id] = new FakeNodeState();
     }
@@ -182,8 +186,11 @@ public partial class SessionAdmissionCharacterizationTests
             return Task.FromResult(new Node { Id = new NodeId(id), Status = s.Status, PushToken = s.PushToken, PushPlatform = s.PushPlatform });
         }
 
-        public Task<bool> HasCapabilityAsync(string capability) =>
-            Task.FromResult(dir.GetOrAdd(id).HasE2eCapability && capability == "e2e-v1");
+        public Task<bool> HasCapabilityAsync(string capability)
+        {
+            dir.OnCapabilityRead?.Invoke();
+            return Task.FromResult(dir.GetOrAdd(id).HasE2eCapability && capability == "e2e-v1");
+        }
 
         public Task<Node> ConnectAsync(SpaceId spaceId, string displayName, GatewayId gatewayId, NodeKind kind = NodeKind.Publisher,
             IReadOnlyList<string>? capabilities = null, string? hostname = null, string? os = null, string? arch = null, string? cliVersion = null)
@@ -1231,6 +1238,136 @@ public partial class SessionAdmissionCharacterizationTests
         Assert.NotNull(f.Harness.RoutingTable.GetParticipants(secondOpened.SessionId));
         Assert.Empty(f.Harness.GrainClient.Spaces);
         Assert.Equal(0, f.Harness.Repo.GetActiveGrantCallCount);
+    }
+
+    // ── The server or the call can end while the session opens ───────────────────────────────
+
+    [Theory]
+    [InlineData("bridge")]
+    [InlineData("bridge-http")]
+    [InlineData("web")]
+    [InlineData("web-http")]
+    public async Task Owner_ServerDisabledWhileTheSessionOpens_ClosesItAndPublishesNoRoute(string mode)
+    {
+        var (h, server, principal) = OwnerOpening(mode);
+        var disabled = NewServer(server.SpaceId, server.PublisherNodeId, McpServerStatus.Disabled, id: server.Id);
+        h.GrainClient.AfterSessionOpenAsync = _ =>
+        {
+            h.Repo.Server = disabled;
+            return Task.CompletedTask;
+        };
+
+        var result = await h.Admission.AdmitAsync(server.Id, principal, CancellationToken.None);
+
+        Assert.Equal(KoratError.Message(KoratErrorCode.ServerDisabled), Assert.IsType<AdmissionResult.Denied>(result).Reason);
+        AssertClosedUnissued(h, SessionCloseReason.ServerDisabled);
+    }
+
+    [Theory]
+    [InlineData("bridge", "lost-open-response")]
+    [InlineData("bridge", "status-error")]
+    [InlineData("bridge", "caller-cancellation")]
+    [InlineData("web-http", "lost-open-response")]
+    [InlineData("web-http", "status-error")]
+    [InlineData("web-http", "caller-cancellation")]
+    public async Task Owner_InterruptedOpenClosesTheSessionAndPublishesNoRoute(string mode, string interruption)
+    {
+        var (h, server, principal) = OwnerOpening(mode);
+        using var cancellation = new CancellationTokenSource();
+        h.GrainClient.AfterSessionOpenAsync = _ =>
+        {
+            if (interruption == "lost-open-response") throw new InvalidOperationException("synthetic lost response");
+            h.Repo.OnServerRead = _ =>
+            {
+                if (interruption == "status-error") throw new InvalidOperationException("synthetic lookup failure");
+                cancellation.Cancel();
+                cancellation.Token.ThrowIfCancellationRequested();
+            };
+            return Task.CompletedTask;
+        };
+
+        var admission = h.Admission.AdmitAsync(server.Id, principal, cancellation.Token);
+
+        if (interruption == "caller-cancellation") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => admission);
+        else await Assert.ThrowsAsync<InvalidOperationException>(() => admission);
+        AssertClosedUnissued(h, SessionCloseReason.Error);
+    }
+
+    [Theory]
+    [InlineData("bridge", false)]
+    [InlineData("bridge", true)]
+    [InlineData("bridge-http", false)]
+    [InlineData("web", false)]
+    [InlineData("web-http", false)]
+    public async Task Owner_SessionThatEndsAfterTheLastCheck_IsNotRevivedByItsRoute(string mode, bool routePublished)
+    {
+        var (h, server, principal) = OwnerOpening(mode);
+        // What the owner's request does on this hub, or its CloseSession when it ran on another one.
+        void End() => h.RoutingTable.EndSession(Assert.Single(h.GrainClient.Sessions).Value.Opened!.Id,
+            SessionCloseReason.ServerDisabled);
+        h.GrainClient.AfterSessionOpenAsync = _ =>
+        {
+            if (routePublished) h.NodeDir.OnCapabilityRead = End;
+            else h.Repo.OnServerRead = _ => End();
+            return Task.CompletedTask;
+        };
+
+        var result = await h.Admission.AdmitAsync(server.Id, principal, CancellationToken.None);
+
+        Assert.Equal(KoratError.Message(KoratErrorCode.ServerUnavailable), Assert.IsType<AdmissionResult.Denied>(result).Reason);
+        var session = Assert.Single(h.GrainClient.Sessions).Value.Opened!.Id;
+        Assert.Null(h.RoutingTable.GetParticipants(session));
+        Assert.Null(await h.RoutingTable.GetRouteAsync(session, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Member_SessionThatEndsAfterTheLastCheck_IsNotRevivedByItsRoute(bool httpCloud)
+    {
+        var f = new MemberFixture(httpCloud: httpCloud);
+        SessionId session = default;
+        f.Harness.GrainClient.AfterSessionOpenAsync = opened =>
+        {
+            session = opened.Id;
+            f.Harness.RoutingTable.EndSession(session, SessionCloseReason.ServerDisabled);
+            return Task.CompletedTask;
+        };
+
+        AssertMemberDenied(await f.AdmitAsync());
+
+        Assert.Null(f.Harness.RoutingTable.GetParticipants(session));
+        Assert.Null(await f.Harness.RoutingTable.GetRouteAsync(session, CancellationToken.None));
+    }
+
+    private static (Harness Harness, McpServer Server, ConsumerPrincipal Principal) OwnerOpening(string mode)
+    {
+        var h = new Harness();
+        var http = mode.EndsWith("-http", StringComparison.Ordinal);
+        var space = SpaceId.New();
+        var server = NewServer(space, http ? new NodeId(string.Empty) : NodeId.New());
+        if (http)
+        {
+            server.Transport = McpServerTransports.HttpCloud;
+            server.AuthMode = McpServerAuthModes.None;
+            server.RemoteUrl = "https://synthetic.invalid/mcp";
+        }
+        var web = mode.StartsWith("web", StringComparison.Ordinal);
+        var consumer = web ? SpaceMcpConsumerIdentity.DeriveOAuth("synthetic-client", new UserId(Guid.NewGuid()), space) : ConsumerId.New();
+        h.Repo.Server = server;
+        h.Repo.Grant = NewGrant(space, consumer, server);
+        return (h, server, new ConsumerPrincipal(consumer, space, ConnectionId.New(),
+            web ? SessionAdmission.AggregatorSentinelNodeId : NodeId.New(), null,
+            web ? ConsumerBindPolicy.ServerMinted : ConsumerBindPolicy.NodeTofu));
+    }
+
+    private static void AssertClosedUnissued(Harness h, SessionCloseReason reason)
+    {
+        var session = Assert.Single(h.GrainClient.Sessions).Value;
+        Assert.Equal(1, session.CloseCalls);
+        Assert.Equal(SessionStatus.Closed, session.Opened!.Status);
+        Assert.Equal(reason, session.Opened.CloseReason);
+        Assert.Null(h.RoutingTable.GetParticipants(session.Opened.Id));
     }
 
     private static void AssertMemberDenied(AdmissionResult result) =>
