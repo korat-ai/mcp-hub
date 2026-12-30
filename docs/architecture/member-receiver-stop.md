@@ -130,6 +130,13 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   wait for each other in PostgreSQL. [Migration tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverMigration.cs)
   exercise concurrent reservations, older snapshots, incomplete schema and
   refusal to lose history.
+- [Registration during removal](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverRegistration.cs)
+  holds the original subscription while the employee withdraws or loses an
+  assignment. When registration is cancelled before the transport returns,
+  the late subscription is disposed once. The receiver still needs its own
+  confirmation after recovery. Replies to a colleague and a newly approved
+  connection cannot settle that earlier registration. This test uses
+  PostgreSQL and a controlled transport in one process.
 - [Recovery tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverRecovery.cs)
   separate a missing start reply from a lost confirmation before or after commit.
   [Retry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverRetry.cs)

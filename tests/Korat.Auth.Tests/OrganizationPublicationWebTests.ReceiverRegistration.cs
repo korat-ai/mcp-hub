@@ -1,8 +1,10 @@
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Observability;
+using Korat.Cloud.Security.Audit;
 using Korat.Domain;
 using Korat.Relay.V1;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Broker = Korat.Auth.Tests.NatsRecipientIntegrationTests;
 using ReceiverHistory = Korat.Cloud.Mcp.Space.MemberOpeningRecovery.ReceiverHistory;
@@ -15,9 +17,11 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(false, "before stop")]
     [InlineData(false, "after stop")]
     [InlineData(false, "failed unsubscribe")]
+    [InlineData(false, "cancelled registration")]
     [InlineData(true, "before stop")]
     [InlineData(true, "after stop")]
     [InlineData(true, "failed unsubscribe")]
+    [InlineData(true, "cancelled registration")]
     public Task ReceiverRegistrationKeepsRemovalPendingUntilTheOriginalInboxReturns(bool self, string setup) =>
         WithRegisteredEntryAsync(async (writer, reader, _, clock) =>
         {
@@ -30,8 +34,11 @@ public sealed partial class OrganizationPublicationWebTests
                 employee, colleague, clock, self ? RemovalScope.EmployeeWithdrawal : RemovalScope.Assignment);
             var opening = accounts.Member.Opening;
             var failed = setup == "failed unsubscribe";
+            var cancelled = setup == "cancelled registration";
+            using var registrationCancellation = new CancellationTokenSource();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var ct = timeout.Token;
+            var registrationToken = cancelled ? registrationCancellation.Token : ct;
             var handle = MintIntentHandle();
             var address = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle);
             var reservation = await ReserveReceiverAsync(opening, handle, ct);
@@ -44,17 +51,22 @@ public sealed partial class OrganizationPublicationWebTests
             var disposing = NewStopSignal();
             var finish = NewStopSignal();
             var disposals = 0;
+            var successfulDisposals = 0;
+            var latePublishes = 0;
             async ValueTask UnsubscribeAsync()
             {
                 Interlocked.Increment(ref disposals);
                 disposing.TrySetResult();
                 await finish.Task.WaitAsync(ct);
                 if (failed) throw new IOException("Synthetic late unsubscribe failure.");
+                Interlocked.Increment(ref successfulDisposals);
             }
 
-            async Task<IAsyncDisposable> SubscribeAsync()
+            async Task<IAsyncDisposable> SubscribeAsync(CancellationToken token)
             {
+                Assert.Equal(registrationToken, token);
                 started.SetResult();
+                // The transport returns its late subscription even if the registration is cancelled.
                 await installed.Task.WaitAsync(ct);
                 return InvalidationFake<IAsyncDisposable>((method, _) => method.Name == nameof(IAsyncDisposable.DisposeAsync)
                     ? UnsubscribeAsync() : throw new NotSupportedException(method.Name));
@@ -62,10 +74,16 @@ public sealed partial class OrganizationPublicationWebTests
 
             var backplane = InvalidationFake<IRelayBackplane>((method, args) =>
             {
+                if (cancelled && method.Name == nameof(IRelayBackplane.PublishToConnectionAsync) &&
+                    (ConnectionId)args![0]! == address)
+                {
+                    Interlocked.Increment(ref latePublishes);
+                    return Task.FromResult(false);
+                }
                 if (method.Name != nameof(IRelayBackplane.SubscribeConnectionAsync))
                     throw new NotSupportedException(method.Name);
                 var connection = (ConnectionId)args![0]!;
-                return connection == address ? SubscribeAsync() : new NullRelayBackplane().SubscribeConnectionAsync(
+                return connection == address ? SubscribeAsync((CancellationToken)args[2]!) : new NullRelayBackplane().SubscribeConnectionAsync(
                     connection, (Func<GatewayToNodeMessage, CancellationToken, Task>)args[1]!, (CancellationToken)args[2]!);
             });
             var inspector = new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance);
@@ -95,7 +113,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             var messages = new Broker.RecordingWriter();
-            var original = routes.BeginMemberStreamRegistration(address, messages, ct, reservation);
+            var original = routes.BeginMemberStreamRegistration(address, messages, registrationToken, reservation);
             var backend = SessionId.New();
             async Task VerifyPendingAsync()
             {
@@ -105,6 +123,10 @@ public sealed partial class OrganizationPublicationWebTests
                 var check = Assert.IsType<SavedCheck>(await ReadCheckAsync(opening, ct));
                 Assert.Equal((accounts.Organization, "confirmation"), (check.OrganizationId, check.Reason));
                 await AssertRestartStillPendingAsync(opening);
+                await using var db = Database(reader);
+                var target = opening.Pin.ActivationId.ToString("N");
+                Assert.False(await db.AuditEvents.AnyAsync(e =>
+                    e.Action == AuditActions.MemberInvalidationCompleted && e.TargetId == target, ct));
             }
 
             try
@@ -140,9 +162,19 @@ public sealed partial class OrganizationPublicationWebTests
                 if (setup != "before stop")
                 {
                     Assert.False(original.Registered.IsCompleted);
+                    if (cancelled)
+                    {
+                        registrationCancellation.Cancel();
+                        Assert.True(registrationToken.IsCancellationRequested);
+                        Assert.False(ct.IsCancellationRequested);
+                        Assert.False(original.Registered.IsCompleted);
+                        Assert.False(original.Cleanup.IsCompleted);
+                        Assert.Equal(0, Volatile.Read(ref disposals));
+                    }
                     installed.SetResult();
                 }
                 await disposing.Task.WaitAsync(ct);
+                if (cancelled) Assert.False(original.Registered.IsCompleted);
                 Assert.False(original.TryBindBackend(backend.Value));
                 Assert.False(original.Cleanup.IsCompleted);
                 var fresh = await accounts.Reapprove();
@@ -157,7 +189,23 @@ public sealed partial class OrganizationPublicationWebTests
                 finish.TrySetResult();
             }
 
-            if (failed)
+            if (cancelled)
+            {
+                var registeredError = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => original.Registered.WaitAsync(ct));
+                var cleanupError = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => original.Cleanup.WaitAsync(ct));
+                Assert.Equal(registrationToken, registeredError.CancellationToken);
+                Assert.Equal(registrationToken, cleanupError.CancellationToken);
+                Assert.True(original.Registered.IsCanceled);
+                Assert.True(original.Cleanup.IsCanceled);
+                Assert.False(ct.IsCancellationRequested);
+                Assert.Equal(1, Volatile.Read(ref successfulDisposals));
+                await VerifyPendingAsync();
+                await CheckReplyAsync(accounts.Peer.Opening, 0x44);
+                Assert.Equal(0, Volatile.Read(ref latePublishes));
+                Assert.False(await routes.SendToConnectionAsync(address, TransferFrame(backend, 0x55), ct));
+                Assert.Equal(1, Volatile.Read(ref latePublishes));
+            }
+            else if (failed)
             {
                 await Assert.ThrowsAsync<IOException>(() => original.Cleanup.WaitAsync(ct));
                 await VerifyPendingAsync();
