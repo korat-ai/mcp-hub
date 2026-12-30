@@ -17,15 +17,15 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task WithActionTransferAsync(
         Func<InstalledConnection, QueuedReads, ActionTransferNetwork, Task> run,
         IInterceptor? sourceInterceptor = null, IInterceptor? receiverInterceptor = null,
-        string replyTarget = "typed") =>
+        string replyTarget = "typed", TimeProvider? notificationClock = null) =>
         Broker.WithBrokerAsync(url => WithEmployeeListStatusAsync(
-            seed => WithActionTransferConnectionAsync(url, seed, run, replyTarget),
+            seed => WithActionTransferConnectionAsync(url, seed, run, replyTarget, notificationClock: notificationClock),
             pause: sourceInterceptor, writerInterceptor: receiverInterceptor,
             reviewSeconds: 3600, restrictedEnrollment: true));
 
     private static async Task WithActionTransferConnectionAsync(string url, EmployeeListCard seed,
         Func<InstalledConnection, QueuedReads, ActionTransferNetwork, Task> run, string replyTarget = "typed",
-        string? registeredHandle = null)
+        string? registeredHandle = null, TimeProvider? notificationClock = null)
     {
         Assert.NotSame(seed.ReaderServices, seed.WriterServices);
         var sourceDb = seed.ReaderServices.GetRequiredService<IDbContextFactory<KoratDbContext>>();
@@ -50,7 +50,8 @@ public sealed partial class OrganizationPublicationWebTests
         {
             await source.AllowAsync();
             await run(source, source.Queue, network);
-        }, queuedReads: true, replyTarget: replyTarget, network: network, registeredHandle: registeredHandle);
+        }, queuedReads: true, replyTarget: replyTarget, network: network, registeredHandle: registeredHandle,
+            notificationClock: notificationClock);
     }
 
     private sealed class ActionTransferNetwork(NatsConnection publisher, NatsConnection receiver, NatsConnection tap,
@@ -61,6 +62,7 @@ public sealed partial class OrganizationPublicationWebTests
 
         internal NatsConnection SenderConnection => publisher;
         internal NatsConnection ReceiverConnection => receiver;
+        internal NatsRelayBackplane Observer { get; } = new(tap, NullLogger<NatsRelayBackplane>.Instance);
         internal NatsRelayBackplane Publisher { get; } = new(publisher, NullLogger<NatsRelayBackplane>.Instance);
         internal MemberTransferStore SourceStore { get; } = new(sourceDb);
         internal SessionRoutingTable Sender { get; set; } = null!;
