@@ -172,6 +172,10 @@ and the way of signing in, not to the name or the key:
 | New key | Stay | Replaced |
 | Client ID or client secret of a provider | Stay | Used until the new sign-in is finished |
 
+The hub renews a sign-in while the server is in use. The result is stored only
+in place of the sign-in that was renewed. So a late answer of the provider,
+also a refusal, does not undo what the owner has chosen in the meantime.
+
 A name that is taken refuses the whole change before anything is saved. Employees
 use a published revision of a server. Every change in this table makes another
 revision, which the owner has to publish again.

@@ -196,28 +196,75 @@ public sealed class HttpServerEditTests(KoratIntegrationFixture fixture) : IClas
         Task<string> SeenWithACallAsync() => provider.SeenAsync(() => app.CallAsync(Tool("notes", id)));
 
         async Task SignInAsync(string client) => await FinishAsync(await StartSignInAsync(client));
+        Task<string> StartSignInAsync(string client) => this.StartSignInAsync(r, id, client);
+        Task FinishAsync(string state) => FinishSignInAsync(r, id, state);
+        Task<JsonElement> SaveAsync(string change) => HttpServerEditTests.SaveAsync(r, id, change);
+    }
 
-        async Task<string> StartSignInAsync(string client)
-        {
-            var saved = await SaveAsync($$"""{"clientId":"{{client}}","clientSecret":"synthetic-secret"}""");
-            var query = System.Web.HttpUtility.ParseQueryString(
-                new Uri(saved.GetProperty("connect").GetProperty("authorizeUrl").GetString()!).Query);
-            Assert.Equal(client, query["client_id"]);
-            return query["state"]!;
-        }
+    /// <summary>
+    /// The hub renews a sign-in while the owner replaces it, and the provider answers for the old one last.
+    /// What the owner has chosen stays, whether the provider renews the old sign-in or ends it.
+    /// </summary>
+    [Theory]
+    [InlineData("another client", true)]
+    [InlineData("another client", false)]
+    [InlineData("no sign-in", true)]
+    [InlineData("no sign-in", false)]
+    public async Task ALateAnswerForTheOldSignIn_DoesNotUndoWhatTheOwnerChose(string choice, bool renewed)
+    {
+        await using var provider = new Provider();
+        var r = await SeedAsync();
+        var id = await CreateAsync(r, "notes", $"{await provider.StartAsync()}/mcp", "oauth");
+        await FinishSignInAsync(r, id, await StartSignInAsync(r, id, "first-client"));
+        using var app = await ConnectAsync(r, id);
+        var tool = Tool("notes", id);
+        await app.CallAsync(tool);
 
-        async Task FinishAsync(string state)
-        {
-            using var response = await r.Owner.GetAsync($"/api/mcp/oauth/callback/{id.Value}?code=synthetic&state={state}");
-            Assert.EndsWith("?connected=true", response.Headers.Location!.ToString());
-        }
+        var answer = provider.HoldRenewalOf("first-client");
+        var waiting = app.CallAsync(tool);
+        await provider.RenewalStarted.WaitAsync(TimeSpan.FromSeconds(20));
 
-        async Task<JsonElement> SaveAsync(string change)
+        if (choice == "another client") await FinishSignInAsync(r, id, await StartSignInAsync(r, id, "second-client"));
+        else await SaveAsync(r, id, """{"authMode":"none"}""");
+        var chosen = await StoredSignInAsync(id);
+        Assert.Equal(choice == "another client", chosen is not null);
+
+        answer.SetResult(renewed);
+        await Record.ExceptionAsync(() => waiting.WaitAsync(TimeSpan.FromSeconds(20)));
+        for (var i = 0; i < 20; i++)
         {
-            using var response = await PatchAsync(r, id, change);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            return await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(chosen, await StoredSignInAsync(id));
+            Assert.Equal(McpServerStatus.Published, (await SavedAsync(id)).Server.Status);
+            await Task.Delay(50);
         }
+        if (choice == "another client")
+            Assert.Equal("Bearer token-of-second-client", await provider.SeenAsync(() => app.CallAsync(tool)));
+    }
+
+    /// <summary>
+    /// The hub can stop after it has stored a new sign-in and before the proxy hears of it. The proxy finds
+    /// out when it renews the one that it has, and the call after that uses the stored one.
+    /// </summary>
+    [Fact]
+    public async Task AProxyWithAReplacedSignIn_GoesOnWithTheStoredOne()
+    {
+        await using var provider = new Provider();
+        var r = await SeedAsync();
+        var id = await CreateAsync(r, "notes", $"{await provider.StartAsync()}/mcp", "oauth");
+        await FinishSignInAsync(r, id, await StartSignInAsync(r, id, "first-client"));
+        var stored = await StoredSignInAsync(id);
+        await FinishSignInAsync(r, id, await StartSignInAsync(r, id, "second-client"));
+        using var app = await ConnectAsync(r, id);
+        var tool = Tool("notes", id);
+        Assert.Equal("Bearer token-of-second-client", await provider.SeenAsync(() => app.CallAsync(tool)));
+
+        using (var scope = fixture.Factory.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<Korat.Domain.Persistence.IMetadataRepository>()
+                .SetMcpServerOAuthTokenAsync(id, stored!);
+        provider.HoldRenewalOf("second-client").SetResult(true);
+        await Assert.ThrowsAnyAsync<Exception>(() => app.CallAsync(tool));
+        Assert.Equal("Bearer token-of-first-client", await provider.SeenAsync(() => app.CallAsync(tool)));
+        Assert.Equal(stored, await StoredSignInAsync(id));
     }
 
     /// <summary>A new address needs a new sign-in. Finishing it must not switch a disabled server on.</summary>
@@ -250,6 +297,35 @@ public sealed class HttpServerEditTests(KoratIntegrationFixture fixture) : IClas
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
+    private static async Task<JsonElement> SaveAsync(Rig r, McpServerId id, string change)
+    {
+        using var response = await PatchAsync(r, id, change);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    private async Task<string> StartSignInAsync(Rig r, McpServerId id, string client)
+    {
+        var saved = await SaveAsync(r, id, $$"""{"clientId":"{{client}}","clientSecret":"synthetic-secret"}""");
+        var query = System.Web.HttpUtility.ParseQueryString(
+            new Uri(saved.GetProperty("connect").GetProperty("authorizeUrl").GetString()!).Query);
+        Assert.Equal(client, query["client_id"]);
+        return query["state"]!;
+    }
+
+    private static async Task FinishSignInAsync(Rig r, McpServerId id, string state)
+    {
+        using var response = await r.Owner.GetAsync($"/api/mcp/oauth/callback/{id.Value}?code=synthetic&state={state}");
+        Assert.EndsWith("?connected=true", response.Headers.Location!.ToString());
+    }
+
+    private async Task<string?> StoredSignInAsync(McpServerId id)
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<Korat.Domain.Persistence.IMetadataRepository>()
+            .GetMcpServerOAuthTokenCiphertextAsync(id);
+    }
+
     private sealed record Rig(ISpaceGrain Space, SpaceId SpaceId, UserId User, NodeId App, ConsumerId Consumer, HttpClient Owner);
     private sealed record Saved(McpServer Server, string? Key);
 
@@ -279,7 +355,7 @@ public sealed class HttpServerEditTests(KoratIntegrationFixture fixture) : IClas
     {
         using var response = await r.Owner.PostAsJsonAsync("/api/mcp-servers", new
         {
-            displayName = name, remoteUrl = address, authMode, secret = OldKey,
+            displayName = name, remoteUrl = address, authMode, secret = authMode == "oauth" ? null : OldKey,
             authHeaderName = authMode == "header" ? "X-Notes-Key" : null
         });
         response.EnsureSuccessStatusCode();
@@ -383,6 +459,22 @@ public sealed class HttpServerEditTests(KoratIntegrationFixture fixture) : IClas
         private string? _name;
         private volatile string? _seen;
         private int _started;
+        private readonly TaskCompletionSource _renewal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile string? _expired;
+        private TaskCompletionSource<bool>? _renewalAnswer;
+
+        /// <summary>Completes when the hub asks to renew the sign-in given to <see cref="HoldRenewalOf"/>.</summary>
+        public Task RenewalStarted => _renewal.Task;
+
+        /// <summary>
+        /// Lets the sign-in of this client expire. Its renewal waits for the answer: renewed, or ended by the provider.
+        /// </summary>
+        public TaskCompletionSource<bool> HoldRenewalOf(string client)
+        {
+            _renewalAnswer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _expired = $"Bearer token-of-{client}";
+            return _renewalAnswer;
+        }
 
         /// <summary>How many times the hub has begun to talk to this server.</summary>
         public int Started => Volatile.Read(ref _started);
@@ -404,7 +496,7 @@ public sealed class HttpServerEditTests(KoratIntegrationFixture fixture) : IClas
             var url = "";
             _host.MapPost("/mcp", async (HttpContext context) =>
             {
-                if (context.Request.Headers.Authorization.ToString() is not { Length: > 0 } authorization)
+                if (context.Request.Headers.Authorization.ToString() is not { Length: > 0 } authorization || authorization == _expired)
                 {
                     context.Response.Headers.WWWAuthenticate = $"Bearer resource_metadata=\"{url}/.well-known/oauth-protected-resource\"";
                     return Results.StatusCode(StatusCodes.Status401Unauthorized);
@@ -430,10 +522,18 @@ public sealed class HttpServerEditTests(KoratIntegrationFixture fixture) : IClas
             {
                 issuer = url, authorization_endpoint = $"{url}/authorize", token_endpoint = $"{url}/token"
             }));
-            _host.MapPost("/token", async (HttpRequest request) => Results.Json(new
+            _host.MapPost("/token", async (HttpRequest request) =>
             {
-                access_token = $"token-of-{(await request.ReadFormAsync())["client_id"]}", expires_in = 3600
-            }));
+                var form = await request.ReadFormAsync();
+                var client = form["client_id"].ToString();
+                if (form["grant_type"] == "refresh_token")
+                {
+                    _renewal.TrySetResult();
+                    if (!await _renewalAnswer!.Task) return Results.Json(new { error = "invalid_grant" }, statusCode: 400);
+                    client += "-renewed";
+                }
+                return Results.Json(new { access_token = $"token-of-{client}", refresh_token = $"renewal-of-{client}", expires_in = 3600 });
+            });
             await _host.StartAsync();
             _name = OAuthFacadeHostRegistry.Register(new Uri(_host.Urls.First()));
             return url = $"https://{_name}";

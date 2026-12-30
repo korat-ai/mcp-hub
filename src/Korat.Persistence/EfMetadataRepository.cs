@@ -285,6 +285,21 @@ public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContex
         await db.SaveChangesAsync(cancellationToken);
     }
 
+    public async Task<bool> ReplaceMcpServerOAuthTokenAsync(McpServerId id, string expected, string? ciphertext, CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var rows = db.McpServers.Where(s => s.Id == id.Value && s.EncryptedOAuthToken == expected);
+        if (db.Database.IsRelational())
+            return await rows.ExecuteUpdateAsync(set => set.SetProperty(s => s.EncryptedOAuthToken, ciphertext), cancellationToken) == 1;
+
+        var record = await rows.SingleOrDefaultAsync(cancellationToken);
+        if (record is null)
+            return false;
+        record.EncryptedOAuthToken = ciphertext;
+        await db.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
     public async Task AddTombstoneAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, Korat.Domain.Auth.UserId userId, CancellationToken cancellationToken = default)
     {
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);

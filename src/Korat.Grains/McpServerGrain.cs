@@ -274,8 +274,7 @@ public sealed class McpServerGrain(IMetadataRepository repository, ILogger<McpSe
             next.UpdatedAt = DateTimeOffset.UtcNow;
             await SaveAsync(next);
         }
-        // Also when the server worked before: the proxy would go on with the sign-in that was replaced,
-        // and renewing that one later would overwrite the new one.
+        // Also when the server worked before: the proxy would go on with the sign-in that was replaced.
         await RestartProxyAsync();
         return _state;
     }
@@ -294,6 +293,17 @@ public sealed class McpServerGrain(IMetadataRepository repository, ILogger<McpSe
             await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
         }
         return _state;
+    }
+
+    public async Task<bool> EndSignInAsync(string ciphertext)
+    {
+        // The sign-in goes first. Enabling a server looks only for a stored one, so if the hub stops
+        // in between, a dead sign-in must not be left behind.
+        if (_state.Id == default || !await repository.ReplaceMcpServerOAuthTokenAsync(_state.Id, ciphertext, null))
+            return false;
+        // One turn does both. A sign-in that is finished meanwhile publishes the server after this.
+        await MarkNeedsReauthAsync();
+        return true;
     }
 
     // `korat mcp remove` / unpublish: hard-delete the row (distinct from DisableAsync, which

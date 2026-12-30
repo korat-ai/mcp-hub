@@ -84,20 +84,56 @@ public sealed class McpServerHttpCloudPostgresTests : IAsyncLifetime
             for (var i = 0; i < 2; i++) servers[i] = (await _repo.GetMcpServerAsync(servers[i].Id))!;
         }
 
-        McpServer Server(string name) => new()
-        {
-            Id = McpServerId.New(),
-            SpaceId = spaceId,
-            PublisherNodeId = new NodeId(string.Empty),
-            DisplayName = name,
-            Transport = McpServerTransports.HttpCloud,
-            RemoteUrl = "https://example.test/mcp",
-            AuthMode = McpServerAuthModes.None,
-            Status = McpServerStatus.Published,
-            CreatedAt = DateTimeOffset.UtcNow,
-            UpdatedAt = DateTimeOffset.UtcNow
-        };
+        McpServer Server(string name) => HttpServer(spaceId, name, McpServerAuthModes.None);
     }
+
+    /// <summary>A renewed sign-in must not come back over one that was stored in the meantime.</summary>
+    [SkippableFact]
+    public async Task ASignIn_IsReplacedOnlyWhileItIsStillTheStoredOne()
+    {
+        Skip.If(_dockerUnavailableReason is not null, _dockerUnavailableReason);
+        var spaceId = SpaceId.New();
+        await SeedSpaceAsync(spaceId);
+        var (server, neighbour) = (HttpServer(spaceId, "one", McpServerAuthModes.Oauth), HttpServer(spaceId, "two", McpServerAuthModes.Oauth));
+        foreach (var each in new[] { server, neighbour })
+        {
+            await _repo!.UpsertMcpServerAsync(each);
+            Assert.False(await _repo.ReplaceMcpServerOAuthTokenAsync(each.Id, "first", "renewed"));
+            await _repo.SetMcpServerOAuthTokenAsync(each.Id, "first");
+        }
+
+        Assert.False(await _repo!.ReplaceMcpServerOAuthTokenAsync(server.Id, "older", "renewed"));
+        Assert.False(await _repo.ReplaceMcpServerOAuthTokenAsync(server.Id, "older", null));
+        Assert.Equal("first", await _repo.GetMcpServerOAuthTokenCiphertextAsync(server.Id));
+
+        var stored = "first";
+        for (var round = 0; round < 10; round++)
+        {
+            string[] next = [$"a-{round}", $"b-{round}"];
+            var done = await Task.WhenAll(next.Select(value => _repo.ReplaceMcpServerOAuthTokenAsync(server.Id, stored, value)));
+            stored = next[Array.IndexOf(done, true)];
+            Assert.Single(done, true);
+            Assert.Equal(stored, await _repo.GetMcpServerOAuthTokenCiphertextAsync(server.Id));
+        }
+
+        Assert.True(await _repo.ReplaceMcpServerOAuthTokenAsync(server.Id, stored, null));
+        Assert.Null(await _repo.GetMcpServerOAuthTokenCiphertextAsync(server.Id));
+        Assert.Equal("first", await _repo.GetMcpServerOAuthTokenCiphertextAsync(neighbour.Id));
+    }
+
+    private static McpServer HttpServer(SpaceId spaceId, string name, string authMode) => new()
+    {
+        Id = McpServerId.New(),
+        SpaceId = spaceId,
+        PublisherNodeId = new NodeId(string.Empty),
+        DisplayName = name,
+        Transport = McpServerTransports.HttpCloud,
+        RemoteUrl = "https://example.test/mcp",
+        AuthMode = authMode,
+        Status = McpServerStatus.Published,
+        CreatedAt = DateTimeOffset.UtcNow,
+        UpdatedAt = DateTimeOffset.UtcNow
+    };
 
     [SkippableFact]
     public async Task SetMcpServerSecret_SurvivesUnrelatedUpsert()

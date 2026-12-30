@@ -507,6 +507,12 @@ public interface IMcpServerGrain : IGrainWithStringKey
     /// server stays disabled.
     /// </summary>
     Task<McpServer> MarkNeedsReauthAsync();
+
+    /// <summary>
+    /// The provider has ended the sign-in stored as <paramref name="ciphertext"/>: removes it and asks for
+    /// a new one. Returns false and changes nothing when another sign-in, or none, is stored by now.
+    /// </summary>
+    Task<bool> EndSignInAsync(string ciphertext);
 }
 
 /// <summary>
