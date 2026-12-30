@@ -266,6 +266,8 @@ session, because its requests may still work. This applies to owners too.
   means this in MCP, also when the POST is the hub's own `ping`. The worker
   stops the notification loop before handing off its last reply. A slow
   application cannot keep the GET retries running during that handoff.
+  A terminal ping also stops admission before waiting for an accepted write.
+  The next request in the same queue cannot start while the session closes.
   Ordinary requests get an error, restricted actions keep their typed refusal,
   and notifications get no reply. The session closes with the reason
   `upstream_session_ended`. A 404 to a GET is only a missing stream.
@@ -331,18 +333,30 @@ outlive the cancelled GET's window. The worker still checks the original
 session and connection, cancellation and a fresh permission with its own
 deadline. An expired check or a withdrawn grant withholds the reply. A
 restricted action can return only its original typed refusal here. The
-worker never retries the action. A pending GET notification also observes
-the reader cancellation while waiting for a writer or a permission check.
-It cannot close the session over the last reply. Once the local writer
-has accepted a frame, the GET can no longer cancel that write on the
-agent's shared connection. New upstream requests must still check that
-the session has not ended, even while cancellation is propagating.
+worker never retries the action.
+
+The reader owns changes from both the GET and its own ping POST. Cancelling
+the reader withdraws those changes while they wait for a writer or a
+permission check. Changes inside an application's POST, including a ping
+sent by that application, belong to the request. Both kinds of change
+keep the notification wait limit. The reader cannot cancel a frame already
+accepted by the local writer on the agent's shared connection.
+
+The worker records the end before signalling cancellation. A timer may
+fire while cancellation callbacks are still running. It cannot renew a
+closed stream, even if the renewal started earlier and returns a positive
+decision. A late ping failure cannot prevent the original worker from
+confirming its stop once all outstanding work finishes.
 
 The [drain tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpFinalReply.cs)
 hold the read open or finish it late, and compare an expired output check,
 withdrawal and a still-live stream. Separate cases cover a
 [pending notification](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpPendingNotice.cs)
 and the [owner's original session](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpOwnerEnd.cs).
+The [last write tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpEndOutput.cs)
+hold an accepted write, queue another request, and check both local and
+remote delivery. The [reader tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpNotifications.cs)
+delay cancellation and the renewal decision independently.
 
 At steady state each subscribed employee costs approximately 0.4 extra
 policy reads per second plus a read per output. The 32 stream slots per

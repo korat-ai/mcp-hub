@@ -139,6 +139,19 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   [Callback tests](../../tests/Korat.Auth.Tests/SpaceMcp/MemberCatalogTests.Receiver.cs)
   and [adapter tests](../../tests/Korat.Auth.Tests/SessionRoutingTableTests.ReceiverNats.cs)
   inject failures and cancellations into otherwise controlled lifecycles.
+- [Original receiver process loss](../../tests/release/EmployeeProcesses/ReceiverExit.cs)
+  runs in the [employee process rehearsal](../../tests/release/check_employee_processes.py).
+  A [child](../../tests/release/EmployeeProcesses/ReceiverExitChild.cs) registers
+  one opening on the local routing table with a synthetic transport. It withdraws
+  access, closes the consumer index and pauses in the cleanup callback before
+  or after saving the original receipt. The router's wait expires in both
+  cases before process loss. There is no backend or outstanding write.
+  The supervisor compares independent PostgreSQL reads across process loss.
+  A fresh worker with an empty registry gets a matching close from the simulated
+  peer in both cases. Without the receipt, the owner still sees a pending
+  confirmation with a scheduled retry. With it, exactly one completion event
+  is recorded. These checks
+  do not cover broker delivery, an installed client or a database outage.
 - [The broker exercise](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverBroker.cs)
   uses a real broker with three connections and local routing tables. The
   [two web hosts](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.CrossHostResponse.cs)
