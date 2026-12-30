@@ -14,8 +14,10 @@
  *
  * Network is mocked at the api module boundary.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { act, cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { setLanguage } from '@/i18n';
+import { queryKeys } from '@/lib/queryKeys';
 import {
   createMemoryHistory,
   createRouter,
@@ -446,6 +448,78 @@ describe('ServersPage — http_cloud server (Finding 16, M5)', () => {
     expect(await screen.findByText('Auth Server')).toBeInTheDocument();
     // http_cloud row can never match a node filter (it has no publisher node).
     expect(screen.queryByText('Cloud API Server')).toBeNull();
+  });
+});
+
+describe('ServersPage — end-to-end encryption requirement', () => {
+  beforeEach(() => setLanguage('en'));
+
+  afterEach(() => {
+    cleanup();
+    setLanguage('auto');
+  });
+
+  it.each([
+    ['en', 'End-to-end encryption required', 'End-to-end encryption not required'],
+    ['ru', 'Требуется сквозное шифрование', 'Сквозное шифрование не требуется'],
+    ['es', 'Se requiere cifrado de extremo a extremo', 'No se requiere cifrado de extremo a extremo'],
+  ] as const)('renders explicit boolean requirements in %s for both transport types', async (language, required, notRequired) => {
+    setLanguage(language);
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [
+      { ...SERVER_1, encryptedOnly: true },
+      { ...SERVER_2, encryptedOnly: false },
+      { ...SERVER_3_HTTP_CLOUD, encryptedOnly: false },
+      { ...SERVER_3_HTTP_CLOUD, id: 'cloud-required', displayName: 'Cloud Required', encryptedOnly: true },
+    ] });
+    renderPage();
+    const row = async (name: string) => within((await screen.findByText(name)).closest('tr')!);
+    expect((await row('Auth Server')).getByText(required)).toBeInTheDocument();
+    expect((await row('Data Server')).getByText(notRequired)).toBeInTheDocument();
+    expect((await row('Cloud API Server')).getByText(notRequired)).toBeInTheDocument();
+    expect((await row('Cloud Required')).getByText(required)).toBeInTheDocument();
+    const routeHint = {
+      en: 'Cloud-terminated: this server has no publisher node.',
+      ru: 'Облако подключено к серверу напрямую, без узла издателя.',
+      es: 'La nube se conecta al servidor sin un nodo publicador.',
+    }[language];
+    for (const name of ['Cloud Required', 'Cloud API Server']) {
+      expect((await row(name)).getByTitle(routeHint)).toBeInTheDocument();
+    }
+    expect(screen.getAllByText(required)).toHaveLength(2);
+    expect(screen.getAllByText(notRequired)).toHaveLength(2);
+  });
+
+  it('omits the requirement for missing, null and unexpected values', async () => {
+    const malformed = [null, 'true', 'false', 'True', 'False', 0, 1, []];
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [
+      SERVER_1, SERVER_3_HTTP_CLOUD,
+      ...malformed.map((encryptedOnly, index) => ({
+        ...SERVER_2, id: `malformed-${index}`, displayName: `Malformed ${index}`, encryptedOnly,
+      })),
+    ] });
+    renderPage();
+    expect(await screen.findByText('Auth Server')).toBeInTheDocument();
+    expect(screen.getByText('Cloud API Server')).toBeInTheDocument();
+    expect(screen.getAllByText(/^Malformed /)).toHaveLength(malformed.length);
+    expect(screen.getByText('Cloud-terminated')).toHaveAttribute('title', 'Cloud-terminated: this server has no publisher node.');
+    expect(screen.queryByText('End-to-end encryption required')).not.toBeInTheDocument();
+    expect(screen.queryByText('End-to-end encryption not required')).not.toBeInTheDocument();
+  });
+
+  it('updates the visible requirement from each new Space response', async () => {
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [{ ...SERVER_1, encryptedOnly: true }] });
+    const { qc } = renderPage();
+    expect(await screen.findByText('End-to-end encryption required')).toBeInTheDocument();
+
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [{ ...SERVER_1, encryptedOnly: false }] });
+    await act(() => qc.invalidateQueries({ queryKey: queryKeys.space.all }));
+    expect(await screen.findByText('End-to-end encryption not required')).toBeInTheDocument();
+    expect(screen.queryByText('End-to-end encryption required')).not.toBeInTheDocument();
+
+    mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [SERVER_1] });
+    await act(() => qc.invalidateQueries({ queryKey: queryKeys.space.all }));
+    expect(screen.getByText('Auth Server')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('End-to-end encryption not required')).not.toBeInTheDocument());
   });
 });
 

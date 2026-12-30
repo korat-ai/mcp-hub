@@ -27,6 +27,7 @@ import {
 } from '@tanstack/react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { setLanguage } from '@/i18n';
+import { queryKeys } from '@/lib/queryKeys';
 import type { SessionCloseReason } from '@/types/api';
 
 // ---------------------------------------------------------------------------
@@ -558,6 +559,78 @@ describe('SessionsPage — localized connection history', () => {
       expect(screen.getByRole('button', { name: clearFilter })).toBeVisible();
       expect(screen.queryByRole('link', { name: 'Local Assistant Preview' })).toBeNull();
     }
+  });
+});
+
+describe('SessionsPage — reported end-to-end encryption', () => {
+  it('shows only an explicit boolean for each session in all supported languages', async () => {
+    const cases = [
+      { encrypted: true },
+      { encrypted: false, closeReason: 'CryptoFailure' },
+      { encrypted: null, closeReason: 'CryptoFailure' },
+      {},
+      { encrypted: 'true' },
+      { encrypted: 'false' },
+      { encrypted: 1 },
+      { encrypted: 0 },
+      { encrypted: { value: true } },
+      { encrypted: '' },
+      { publisherNodeId: null, publisherNodeName: null },
+    ];
+    const records = cases.map((entry, i) => ({
+      ...SESSION_BETA,
+      id: { value: `encryption-${i}` },
+      agentName: `encryption-client-${i}`,
+      ...entry,
+    }));
+    mockSessionsList.mockResolvedValue(records);
+    renderPage();
+    await screen.findByRole('link', { name: records[0].agentName });
+
+    for (const [language, yes, no] of [
+      ['en', 'End-to-end encrypted', 'No end-to-end encryption'],
+      ['ru', 'Сквозное шифрование', 'Без сквозного шифрования'],
+      ['es', 'Cifrado de extremo a extremo', 'Sin cifrado de extremo a extremo'],
+    ] as const) {
+      act(() => setLanguage(language));
+      const table = screen.getByRole('table');
+      for (const [i, record] of records.entries()) {
+        const row = within(table).getByRole('link', { name: record.agentName }).closest('tr')!;
+        const cells = within(row).getAllByRole('cell');
+        expect(cells).toHaveLength(4);
+        if (i === 0) expect(within(cells[0]).getByText(yes)).toBeVisible();
+        else expect(within(row).queryByText(yes)).toBeNull();
+        if (i === 1) expect(within(cells[0]).getByText(no)).toBeVisible();
+        else expect(within(row).queryByText(no)).toBeNull();
+      }
+      expect(within(table).getAllByText(yes)).toHaveLength(1);
+      expect(within(table).getAllByText(no)).toHaveLength(1);
+    }
+  });
+
+  it('updates and removes the label for the same sessions after reloading', async () => {
+    mockSessionsList.mockResolvedValue([
+      { ...SESSION_ALPHA, encrypted: true },
+      { ...SESSION_BETA, encrypted: false },
+    ]);
+    const { qc } = renderPage();
+    const first = (await screen.findByRole('link', { name: SESSION_ALPHA.agentName })).closest('tr')!;
+    const second = screen.getByRole('link', { name: SESSION_BETA.agentName }).closest('tr')!;
+    expect(within(first).getByText('End-to-end encrypted')).toBeVisible();
+    expect(within(second).getByText('No end-to-end encryption')).toBeVisible();
+
+    mockSessionsList.mockResolvedValue([
+      { ...SESSION_ALPHA, encrypted: false },
+      SESSION_BETA,
+    ]);
+    await act(() => qc.invalidateQueries({ queryKey: queryKeys.sessions.all }));
+    await waitFor(() => {
+      expect(within(first).getByText('No end-to-end encryption')).toBeVisible();
+      expect(within(first).queryByText('End-to-end encrypted')).toBeNull();
+      expect(within(second).queryByText('No end-to-end encryption')).toBeNull();
+      expect(within(second).queryByText('End-to-end encrypted')).toBeNull();
+    });
+    expect(mockSessionsList).toHaveBeenCalledTimes(2);
   });
 });
 
