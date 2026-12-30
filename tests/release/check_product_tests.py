@@ -41,24 +41,44 @@ SUITES = {
     ),
 }
 
+# Each of these cases has to pass exactly once. For the other classes any passing result counts.
+CASES = {
+    f"Korat.Cli.Tests.{name}.{method}": ("closeReader: False", "closeReader: True")
+    for name, method in (
+        ("ConnectorOutputTests", "Output_reports_a_closed_reader_while_input_is_still_open"),
+        ("UnixConnectorOutputTests", "Nonblocking_output_handles_backpressure_and_reader_disconnect"),
+    )
+}
+
 
 def check_trx(path: Path, required: set[str]) -> None:
     root = ET.parse(path).getroot()
     definitions = {}
+    titles = {}
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
         method = test.find("{*}TestMethod")
         if method is not None:
             definitions[test.attrib["id"]] = method.attrib["className"].split(",")[0]
+            titles[test.attrib["id"]] = test.get("name")
 
     passed = Counter()
+    rows = Counter()
     for result in root.findall("./{*}Results/{*}UnitTestResult"):
         name = definitions.get(result.attrib["testId"])
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
         passed[name] += 1
+        # The definition and the result name the same case, so neither can stand in for another one.
+        rows[titles[result.attrib["testId"]], result.get("testName")] += 1
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
+    for method, arguments in CASES.items():
+        if method.rpartition(".")[0] not in required:
+            continue
+        for title in (f"{method}({values})" for values in arguments):
+            if rows[title, title] != 1:
+                raise ValueError(f"{path.name} needs one passing result for {title}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 
