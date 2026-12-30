@@ -422,14 +422,14 @@ public sealed partial class HttpMcpProxyGrain(
         // know that its subscription ended, including after a temporary DB error.
         catch (HttpMcpDispatchDeniedException) when (consumer.Employee)
         {
-            await RetireTransportAsync(consumer);
+            await RetireTransportAsync(consumer, notification: ct);
             return;
         }
         catch (HttpMcpDispatchDeniedException) { }
         catch (HttpMcpSessionEndedException)
         {
             // The answer to the ping. Unlike a server that is silent for now, there is nothing to wait for.
-            await RetireTransportAsync(consumer, "upstream_session_ended");
+            await RetireTransportAsync(consumer, "upstream_session_ended", ct);
             return;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
@@ -446,7 +446,7 @@ public sealed partial class HttpMcpProxyGrain(
         {
             await Task.Delay(TimeSpan.FromSeconds(4), ct);
             await consumer.PushGate.WaitAsync(ct);
-            try { await RetireTransportAsync(consumer); }
+            try { await RetireTransportAsync(consumer, notification: ct); }
             finally { consumer.PushGate.Release(); }
         }
         catch (OperationCanceledException) { }
@@ -671,7 +671,7 @@ public sealed partial class HttpMcpProxyGrain(
         }
         catch (HttpMcpSessionEndedException)
         {
-            consumer.UpstreamEnded = true; // the worker closes the session, after the answer if there is one
+            consumer.EndUpstream(); // the worker closes the session, after the answer if there is one
             logger.LogWarning("HttpMcpProxyGrain upstream ended the session serverId={ServerId}", this.GetPrimaryKeyString());
             return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "The MCP server ended this session.").ToUtf8Bytes();
         }
@@ -1047,7 +1047,7 @@ public sealed partial class HttpMcpProxyGrain(
         }
         public bool Initialized { get; set; }
         public bool PastInitializedBarrier { get; set; }
-        public bool UpstreamEnded { get; set; } // only the per-consumer FIFO worker uses this
+        public bool UpstreamEnded { get; private set; } // written by the FIFO worker, checked under _stopLock by the reader
         public bool NotificationsStarted { get; set; }
         public Task NotificationTask { get; set; } = Task.CompletedTask;
         public CancellationTokenSource Lifetime { get; } = new();
@@ -1114,11 +1114,25 @@ public sealed partial class HttpMcpProxyGrain(
             }
         }
 
-        public bool TryRetire()
+        // Stop the notification loop as soon as a POST ends the session. Keep the worker
+        // alive until it hands off the last reply, even if the downstream writer is slow.
+        public void EndUpstream()
         {
             lock (_stopLock)
             {
-                if (_stopping) return false;
+                UpstreamEnded = true;
+                if (!_disposed) _cancelStream ??= NotificationLifetime.CancelAsync();
+            }
+        }
+
+        public bool TryRetire(CancellationToken notification)
+        {
+            lock (_stopLock)
+            {
+                // A cancelled GET, renewal or ping must not close over the POST's last reply.
+                // Linked cancellation may still be propagating from NotificationLifetime.
+                if (_stopping || notification.IsCancellationRequested ||
+                    (notification.CanBeCanceled && UpstreamEnded)) return false;
                 Retiring = true;
                 StopLocked(finishInFlight: false);
                 return true;

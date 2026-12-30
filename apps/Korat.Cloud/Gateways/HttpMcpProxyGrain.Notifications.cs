@@ -85,7 +85,7 @@ public sealed partial class HttpMcpProxyGrain
                     (MemberDispatchProtocol.Lifetime - MemberDispatchProtocol.RenewAfter);
                 if (delay > TimeSpan.Zero) await Task.Delay(delay, NotificationClock, ct);
                 if (await RenewNotificationsAsync(consumer, ct)) continue;
-                if (!ct.IsCancellationRequested) await RetireTransportAsync(consumer);
+                await RetireTransportAsync(consumer, notification: ct);
                 return;
             }
         }
@@ -109,7 +109,7 @@ public sealed partial class HttpMcpProxyGrain
             {
                 if (!await RenewNotificationsAsync(consumer, watch.Token))
                 {
-                    await RetireTransportAsync(consumer);
+                    await RetireTransportAsync(consumer, notification: ct);
                     return false;
                 }
                 renewal = WatchNotificationsAsync(consumer, watch.Token);
@@ -126,7 +126,9 @@ public sealed partial class HttpMcpProxyGrain
             // A late 405 or final EOF can win the race against an already due
             // timer. Never turn an expired worker back into a live POST session.
             if (consumer.Window is { } window && window.Remaining <= TimeSpan.Zero)
-                await RetireTransportAsync(consumer);
+                await RetireTransportAsync(consumer, notification: ct);
+            // A stream stopped while still authorized no longer needs renewal.
+            // A queued final reply has a separate, fresh permission check.
             else
                 consumer.Window = null;
         }
@@ -189,12 +191,13 @@ public sealed partial class HttpMcpProxyGrain
         return delivered;
     }
 
-    private async Task RetireTransportAsync(ConsumerUpstream consumer, string reason = "upstream_notifications_unavailable")
+    private async Task RetireTransportAsync(ConsumerUpstream consumer, string reason = "upstream_notifications_unavailable",
+        CancellationToken notification = default)
     {
         // Exactly one closer owns the original generation. Do not wait for a
         // stalled push, read or notification retry delay before cancelling both.
         if (!_consumers.TryGetValue(consumer.SessionId.Value, out var current) ||
-            !ReferenceEquals(current, consumer) || !consumer.TryRetire()) return;
+            !ReferenceEquals(current, consumer) || !consumer.TryRetire(notification)) return;
         try { routingTable.EndSession(consumer.SessionId, SessionCloseReason.Completed); }
         catch (Exception) { logger.LogWarning("HttpMcpProxyGrain: notification route cleanup failed"); }
         await PersistClosedAsync(consumer);

@@ -7,6 +7,7 @@ using Korat.Cloud.Gateways;
 using Korat.Cloud.Observability;
 using Korat.Domain;
 using Korat.Domain.Entities;
+using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Korat.Relay.V1;
@@ -172,6 +173,159 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(12, refusal["id"]!.GetValue<int>());
                 Assert.Equal("MCP server is not available.", refusal["error"]!["message"]!.GetValue<string>());
                 Assert.Equal(sent, transport.Sent);
+                probe.AssertEmpty();
+            });
+        });
+
+    [Fact]
+    public Task ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var listening = NewStopSignal();
+            var retried = NewStopSignal();
+            var failGet = NewStopSignal();
+            var writing = NewStopSignal();
+            var release = NewStopSignal();
+            using var transport = new NotificationsHttpTransport(endedOn: "tools/list", getResponse: async (_, ct) =>
+            {
+                if (!listening.TrySetResult()) retried.TrySetResult();
+                await failGet.Task.WaitAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+            async Task HoldReplyAsync(ConnectionId connection, GatewayToNodeMessage message, CancellationToken ct)
+            {
+                if (connection != session.AgentConnectionId || message.Frame is not { } frame ||
+                    JsonNode.Parse(frame.Ciphertext.ToByteArray())?["id"]?.GetValue<int>() != 11) return;
+                writing.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                var ct = probe.Token;
+                probe.Initialize(session, 10);
+                Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                probe.Initialized(session);
+                await listening.Task.WaitAsync(ct);
+                var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                try
+                {
+                    probe.ListTools(session, 11);
+                    await writing.Task.WaitAsync(ct);
+                    failGet.TrySetResult();
+                    using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    var retry = clock.WaitForTimerAsync(TimeSpan.FromSeconds(1), wait.Token);
+                    var first = await Task.WhenAny(stopped, retry).WaitAsync(ct);
+                    wait.Cancel();
+                    if (first == retry)
+                    {
+                        opening.Clock.Now += TimeSpan.FromSeconds(1);
+                        clock.Advance(TimeSpan.FromSeconds(1));
+                    }
+                    await Task.WhenAny(stopped, retried.Task).WaitAsync(ct);
+                    Assert.False(retried.Task.IsCompleted, "Another GET was sent before the last reply returned.");
+                    await stopped;
+                    Assert.Equal(32, probe.AvailableNotificationSlots);
+                }
+                finally
+                {
+                    failGet.TrySetResult();
+                    release.TrySetResult();
+                }
+                var last = await probe.ReadFrame(session);
+                Assert.Equal(11, last["id"]!.GetValue<int>());
+                Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+                await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
+                Assert.Equal(["initialize:10", "notifications/initialized", "GET", "tools/list"], transport.Sent.ToArray());
+                probe.AssertEmpty();
+            }, beforePublish: HoldReplyAsync);
+        });
+
+    [Fact]
+    public Task ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var checking = NewStopSignal();
+            var releaseCheck = NewStopSignal();
+            var releaseReply = NewStopSignal();
+            var authority = new AfterHttpDispatchLeaseRead(opening.Authority, async token =>
+            {
+                checking.TrySetResult();
+                await releaseCheck.Task.WaitAsync(token);
+            });
+            using var transport = new NotificationsHttpTransport(endedOn: "tools/list");
+            async Task HoldReplyAsync(ConnectionId connection, GatewayToNodeMessage message, CancellationToken ct)
+            {
+                if (connection == session.AgentConnectionId && message.Frame is { } frame &&
+                    JsonNode.Parse(frame.Ciphertext.ToByteArray())?["id"]?.GetValue<int>() == 11)
+                    await releaseReply.Task.WaitAsync(ct);
+            }
+
+            await WithNotificationProxyAsync(opening, authority, transport, new IdleNotificationClock(opening.Clock.Now),
+                async probe =>
+                {
+                    var ct = probe.Token;
+                    probe.Initialize(session, 10);
+                    Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                    probe.Initialized(session);
+                    try
+                    {
+                        await checking.Task.WaitAsync(ct);
+                        var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                        probe.ListTools(session, 11);
+                        await stopped.WaitAsync(ct);
+                        Assert.Equal(32, probe.AvailableNotificationSlots);
+                    }
+                    finally
+                    {
+                        releaseCheck.TrySetResult();
+                        releaseReply.TrySetResult();
+                    }
+                    var last = await probe.ReadFrame(session);
+                    Assert.Equal(11, last["id"]!.GetValue<int>());
+                    Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+                    await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
+                    Assert.Equal(["initialize:10", "notifications/initialized", "tools/list"], transport.Sent.ToArray());
+                    probe.AssertEmpty();
+                }, beforePublish: HoldReplyAsync);
+        });
+
+    [Fact]
+    public Task ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var stream = new IdleNotificationStream();
+            var authority = new HeldOutputAuthority(opening.Authority);
+            using var transport = new NotificationsHttpTransport(_ => stream, endedOn: "tools/list");
+            await WithNotificationProxyAsync(opening, authority, transport, clock, async probe =>
+            {
+                var ct = probe.Token;
+                probe.Initialize(session, 10);
+                Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                probe.Initialized(session);
+                await stream.WaitForReadAsync(ct);
+                var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                var elapsed = MemberDispatchProtocol.RenewAfter / 2;
+                clock.Advance(elapsed);
+                authority.Hold = () => transport.Sent.Contains("tools/list");
+                try
+                {
+                    probe.ListTools(session, 11);
+                    await authority.Held.Task.WaitAsync(ct);
+                    await stopped.WaitAsync(ct);
+                    // Past the former stream's deadline, still inside the reply's own window.
+                    clock.Advance(MemberDispatchProtocol.Lifetime - elapsed / 2);
+                }
+                finally { authority.Resume.TrySetResult(); }
+                var last = await probe.ReadFrame(session);
+                Assert.Equal(11, last["id"]!.GetValue<int>());
+                Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+                await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
                 probe.AssertEmpty();
             });
         });
