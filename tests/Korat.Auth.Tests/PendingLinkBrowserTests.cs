@@ -1,4 +1,5 @@
 using System.Net;
+using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Auth.Services;
 using Korat.Domain.Auth;
 using Microsoft.AspNetCore.DataProtection;
@@ -25,7 +26,7 @@ public sealed class PendingLinkBrowserTests
             _jar.SetCookies(Origin, cookie!);
     }
 
-    private PendingLink Open(string? path, Guid? prompt, LoginProvider provider = LoginProvider.GitHub)
+    private PendingLink Open(string? path, Guid prompt, LoginProvider provider = LoginProvider.GitHub)
     {
         var link = new PendingLink(new UserId(Guid.NewGuid()), provider, "example",
             "user@example.test", null, DateTimeOffset.UtcNow.AddMinutes(10)) { PromptId = prompt, ReturnUrl = path };
@@ -64,10 +65,19 @@ public sealed class PendingLinkBrowserTests
         Assert.Null(PendingLinkCookies.Read(Request(), _links));
     }
 
+    private PendingLink OpenBeforeUpgrade()
+    {
+        var original = new PendingLink(new UserId(Guid.NewGuid()), LoginProvider.GitHub, "example",
+            "user@example.test", null, DateTimeOffset.UtcNow.AddMinutes(10)) { ReturnUrl = "/app/" };
+        // A pre-upgrade browser has just the original cookie, with no prompt field in the payload.
+        _jar.SetCookies(Origin, $"{CanonicalSigninHandler.PendingLinkCookieName}={_links.Issue(original)}; Path=/; Secure; HttpOnly");
+        return original;
+    }
+
     [Fact]
     public void AnExistingOrdinaryPromptStillOpensAndCanBeDismissed()
     {
-        var original = Open("/app/", null);
+        var original = OpenBeforeUpgrade();
         var ctx = Request();
         var pending = PendingLinkCookies.Read(ctx, _links);
         Assert.Equal(original, pending);
@@ -75,5 +85,101 @@ public sealed class PendingLinkBrowserTests
         PendingLinkCookies.Clear(ctx, pending);
         Receive(ctx);
         Assert.Null(PendingLinkCookies.Read(Request(), _links));
+    }
+
+    [Fact]
+    public void UpgradedConsoleIdentifiesThePreUpgradeQuestionAcrossRequests()
+    {
+        var original = OpenBeforeUpgrade();
+        var first = Request();
+        var displayed = PendingLinkCookies.DisplayId(first, original);
+        Assert.True(Guid.TryParseExact(displayed, "N", out _));
+        var next = Request();
+        next.Request.Headers["X-Korat-Link-Prompt"] = displayed;
+        Assert.True(PendingLinkCookies.MatchesDisplayedPrompt(next, PendingLinkCookies.Read(next, _links)));
+
+        var other = OpenBeforeUpgrade();
+        var changed = Request();
+        changed.Request.Headers["X-Korat-Link-Prompt"] = displayed;
+        Assert.NotEqual(displayed, PendingLinkCookies.DisplayId(changed, other));
+        Assert.False(PendingLinkCookies.MatchesDisplayedPrompt(changed, PendingLinkCookies.Read(changed, _links)));
+
+        Open("/app/grants", Guid.NewGuid());
+        var current = Request();
+        current.Request.Headers["X-Korat-Link-Prompt"] = displayed;
+        Assert.False(PendingLinkCookies.MatchesDisplayedPrompt(current, PendingLinkCookies.Read(current, _links)));
+    }
+
+    [Fact]
+    public void ADelayedResponseFromBeforeTheUpgradeCannotClearANewQuestion()
+    {
+        var original = OpenBeforeUpgrade();
+        var decision = Request();
+        PendingLinkCookies.Clear(decision, original);
+        var second = Open("/app/servers", Guid.NewGuid(), LoginProvider.Google);
+        Assert.Equal(second, PendingLinkCookies.Read(Request(), _links));
+        Receive(decision);
+        Assert.Equal(second, PendingLinkCookies.Read(Request(), _links));
+    }
+
+    [Fact]
+    public void AQuestionWithTheOriginalPointerNameSurvivesAnUpgrade()
+    {
+        var id = Guid.NewGuid();
+        var link = new PendingLink(new UserId(Guid.NewGuid()), LoginProvider.Google, "example",
+            "user@example.test", null, DateTimeOffset.UtcNow.AddMinutes(10)) { ReturnUrl = "/app/", PromptId = id };
+        const string name = CanonicalSigninHandler.PendingLinkCookieName;
+        _jar.SetCookies(Origin, $"{name}={id:N}; Path=/; Secure; HttpOnly");
+        _jar.SetCookies(Origin, $"{name}_{id:N}={_links.Issue(link)}; Path=/; Secure; HttpOnly");
+        Assert.Equal(link, PendingLinkCookies.Read(Request(), _links));
+        var next = Open("/app/servers", Guid.NewGuid());
+        Assert.Equal(2, _jar.Count);
+        Assert.Equal(next, PendingLinkCookies.Read(Request(), _links));
+    }
+
+    [Fact]
+    public void AnOrdinaryAnswerDoesNotCarryOverToAnApplicationQuestion()
+    {
+        var first = Open("/app/grants", Guid.NewGuid());
+        var application = first with
+        {
+            Provider = LoginProvider.KoratSso,
+            ReturnUrl = null,
+            PromptId = null,
+            WorkAppAttempt = Guid.NewGuid(),
+        };
+        var next = Request();
+        PendingLinkCookies.Issue(next, application, _links.Issue(application));
+        Receive(next);
+        Assert.Null(PendingLinkCookies.Read(Request(), _links));
+        var appRequest = Request();
+        appRequest.Request.Headers["X-Korat-Link-Attempt"] = application.WorkAppAttempt.Value.ToString("N");
+        var shown = PendingLinkCookies.Read(appRequest, _links);
+        Assert.Equal(application, shown);
+        Assert.True(PendingLinkCookies.MatchesDisplayedPrompt(appRequest, shown));
+        appRequest.Request.Headers["X-Korat-Link-Prompt"] = first.PromptId!.Value.ToString("N");
+        Assert.False(PendingLinkCookies.MatchesDisplayedPrompt(appRequest, shown));
+
+        var last = Open("/app/servers", Guid.NewGuid());
+        var previous = Request();
+        previous.Request.Headers["X-Korat-Link-Attempt"] = application.WorkAppAttempt.Value.ToString("N");
+        Assert.Null(PendingLinkCookies.Read(previous, _links));
+        Assert.Equal(last, PendingLinkCookies.Read(Request(), _links));
+    }
+
+    [Fact]
+    public void ConsecutiveQuestionsForTheSamePageHaveIndependentAnswers()
+    {
+        var first = Open("/app/grants", Guid.NewGuid());
+        var second = Open("/app/grants", Guid.NewGuid());
+        var ctx = Request();
+        var current = PendingLinkCookies.Read(ctx, _links);
+        Assert.Equal(second, current);
+        Assert.Equal(2, _jar.Count);
+        Assert.True(PendingLinkCookies.MatchesDisplayedPrompt(ctx, current)); // older console
+        ctx.Request.Headers["X-Korat-Link-Prompt"] = first.PromptId!.Value.ToString("N");
+        Assert.False(PendingLinkCookies.MatchesDisplayedPrompt(ctx, current));
+        ctx.Request.Headers.Append("X-Korat-Link-Prompt", second.PromptId!.Value.ToString("N"));
+        Assert.False(PendingLinkCookies.MatchesDisplayedPrompt(ctx, current));
     }
 }

@@ -80,6 +80,12 @@ public interface IMetadataRepository
 
     Task ClearMcpServerOAuthTokenAsync(McpServerId id, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Stores <paramref name="ciphertext"/>, or removes the sign-in when it is null, but only while
+    /// <paramref name="expected"/> is still what is stored. Returns false and changes nothing otherwise.
+    /// </summary>
+    Task<bool> ReplaceMcpServerOAuthTokenAsync(McpServerId id, string expected, string? ciphertext, CancellationToken cancellationToken = default);
+
     Task UpsertAccessRequestAsync(AccessRequest request, CancellationToken cancellationToken = default);
     Task<AccessRequest?> GetAccessRequestAsync(AccessRequestId id, CancellationToken cancellationToken = default);
     Task<AccessRequest?> GetPendingAccessRequestAsync(SpaceId spaceId, ConsumerId agentClientId, McpServerId mcpServerId, CancellationToken cancellationToken = default);

@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/button'
 import { usePendingLink, useConfirmPendingLink, useCancelPendingLink } from '@/hooks/usePendingLink'
 import { useMessages } from '@/i18n'
@@ -16,6 +16,15 @@ export { LinkConfirmPage }
 
 function isUnavailableLink(code: unknown): boolean {
   return code === 'expired' || code === 'no-pending-link' || code === 'replaced'
+}
+
+type PendingLink = NonNullable<ReturnType<typeof usePendingLink>['data']>
+
+function samePrompt(shown: PendingLink, current: PendingLink): boolean {
+  return (shown.promptId ?? null) === (current.promptId ?? null) &&
+    (shown.returnUrl ?? null) === (current.returnUrl ?? null) &&
+    shown.provider === current.provider && shown.email === current.email &&
+    shown.displayName === current.displayName
 }
 
 function LinkConfirmPage() {
@@ -122,24 +131,36 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
   const pending = usePendingLink(attempt, view)
   const confirm = useConfirmPendingLink(attempt, view, onWorkConfirmed)
   const cancel = useCancelPendingLink(attempt, view)
+  const [ordinaryShown, setOrdinaryShown] = useState<PendingLink>()
+  const [changed, setChanged] = useState(false)
+  const submitting = useRef(false)
+  const replacementVisible = useRef(false)
+
+  // Pending callbacks retain the render which submitted their decision. A later
+  // committed replacement must prevent them from navigating the ordinary view.
+  useLayoutEffect(() => {
+    if (changed) replacementVisible.current = true
+  }, [changed])
+
+  // Subsequent reads can verify the ordinary prompt, but cannot replace it.
+  if (!attempt && pending.isSuccess && !pending.isFetching && !pending.isPaused && pending.data) {
+    if (!ordinaryShown) setOrdinaryShown(pending.data)
+    else if (!changed && !samePrompt(ordinaryShown, pending.data)) setChanged(true)
+  }
+  const shown = attempt ? pending.data : ordinaryShown
 
   const confirmCode = apiErrorCode(confirm.error, 400)
   const cancelCode = apiErrorCode(cancel.error, 400)
   const expiredConfirm = isUnavailableLink(confirmCode)
   const expiredCancel = isUnavailableLink(cancelCode) &&
     (attempt !== null || cancel.variables?.promptId != null || cancelCode === 'replaced')
-  const expired = expiredConfirm || expiredCancel
-  const replaced = (expiredConfirm && confirmCode === 'replaced') || (expiredCancel && cancelCode === 'replaced')
+  const replaced = changed || confirmCode === 'replaced' || cancelCode === 'replaced'
+  const expired = replaced || expiredConfirm || expiredCancel
+  const decisionPending = confirm.isPending || cancel.isPending
+  const busy = decisionPending || confirm.isSuccess || cancel.isSuccess
 
-  const decision = expiredConfirm || confirm.isPending || confirm.isSuccess ? confirm.variables
-    : expiredCancel || cancel.isPending || cancel.isSuccess ? cancel.variables : undefined
-  const promptChanged = !attempt && decision !== undefined && (
-    pending.data?.promptId !== decision.promptId || pending.data?.returnUrl !== decision.returnUrl
-  )
-
-  // A recheck can replace a prompt while a decision is being submitted.
-  // Keep its new details hidden until the old decision has an outcome.
-  if (!expired && (pending.isFetching || promptChanged)) {
+  // During an ordinary decision, a failed or paused recheck cannot restore the form.
+  if (!expired && (pending.isFetching || (!attempt && busy && (!pending.isSuccess || pending.isPaused)))) {
     return (
       <div className="signin-result">
         <p role="status" className="text-muted-foreground text-sm">{t.linkLoading}</p>
@@ -147,16 +168,16 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
     )
   }
 
-  function backToSignIn() {
+  function backToSignIn(returnUrl?: string | null) {
     if (isCurrentLocation()) {
       void navigate({
         to: '/signin',
-        search: { returnUrl: attempt || replaced || promptChanged ? undefined : pending.data?.returnUrl ?? undefined },
+        search: { returnUrl: attempt ? undefined : returnUrl ?? undefined },
       })
     }
   }
 
-  if (!pending.isSuccess || pending.isPaused || !pending.data || expired) {
+  if (!pending.isSuccess || pending.isPaused || !pending.data || !shown || expired) {
     const loadFailed = !expired && (pending.isPaused || (pending.isError &&
       !(pending.error instanceof ApiError && pending.error.status === 404)))
     if (attempt && (expired || !loadFailed)) return <WorkLinkUnavailable />
@@ -165,9 +186,9 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
         <div className="w-full max-w-md text-center space-y-4">
           <h1 className="text-2xl font-semibold">{loadFailed ? t.linkLoadFailed : t.nothingToConfirm}</h1>
           <p role={expired || loadFailed ? 'alert' : undefined} className="text-muted-foreground text-sm">
-            {expired ? t.linkExpired : loadFailed ? t.linkLoadFailedHint : t.noPendingLink}
+            {replaced ? t.linkReplaced : expired ? t.linkExpired : loadFailed ? t.linkLoadFailedHint : t.noPendingLink}
           </p>
-          <Button variant="outline" onClick={backToSignIn}>{t.backToSignIn}</Button>
+          <Button variant="outline" disabled={!attempt && decisionPending} onClick={() => backToSignIn(replaced ? undefined : shown?.returnUrl)}>{t.backToSignIn}</Button>
           {loadFailed && (
             <Button onClick={() => void pending.refetch()} disabled={pending.isFetching}>{t.retry}</Button>
           )}
@@ -176,23 +197,28 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
     )
   }
 
-  const { provider, email, displayName, returnUrl, promptId } = pending.data
+  const { provider, email, displayName, returnUrl, promptId } = shown
   const providerLabel = provider === 'KoratSso' ? t.workAccountProvider : provider === 'MagicLink' ? t.email : provider
-  const busy = confirm.isPending || confirm.isSuccess || cancel.isPending || cancel.isSuccess
 
   function handleConfirm() {
-    if (!isCurrentLocation()) return
+    if (!isCurrentLocation() || (!attempt && (busy || submitting.current || replacementVisible.current))) return
+    if (!attempt) submitting.current = true
     confirm.mutate(attempt ? undefined : { promptId, returnUrl }, {
       onSuccess: () => {
-        if (!attempt && isCurrentLocation()) window.location.replace(returnUrl ?? '/app/')
+        if (!attempt && !replacementVisible.current && isCurrentLocation()) window.location.replace(returnUrl ?? '/app/')
       },
+      onError: () => { submitting.current = false },
     })
   }
 
   function handleCancel() {
-    if (!isCurrentLocation()) return
+    if (!isCurrentLocation() || (!attempt && (busy || submitting.current || replacementVisible.current))) return
+    if (!attempt) submitting.current = true
     cancel.mutate(attempt ? undefined : { promptId, returnUrl }, {
-      onSuccess: backToSignIn,
+      onSuccess: () => {
+        if (!replacementVisible.current) backToSignIn(returnUrl)
+      },
+      onError: () => { submitting.current = false },
     })
   }
 

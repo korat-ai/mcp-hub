@@ -51,7 +51,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const router = useRouter();
   const location = useRouterState({ select: (s) => s.location });
-  const atServerCreate = useRouterState({ select: s => s.matches.some(match => match.routeId === '/servers/new') });
+  const serverFormPath = useRouterState({ select: s => s.matches.find(match =>
+    match.routeId === '/servers/new' || match.routeId === '/servers/$serverId/edit')?.pathname });
   const decisionPage = location.pathname === '/' || location.pathname.startsWith('/approve/');
   const [restoration, setRestoration] = useState<{ pending?: Promise<unknown>; settled?: boolean }>({});
   const restoring = restoration.pending;
@@ -68,7 +69,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     location.pathname === '/signin' || location.pathname.startsWith('/signin/');
   const pending = !!restoring || !!error || isPaused || !profile.isSuccess || profile.isPaused;
   const serverCreateWorkspace = useServerCreateDraftSession({
-    active: atServerCreate && !is401 && !atSignIn,
+    formPath: is401 || atSignIn ? undefined : serverFormPath,
     available: !isPaused && !error && data !== undefined,
     fetching: fetchStatus !== 'idle' || profile.fetchStatus !== 'idle',
     pending, profileFailed: profile.isError, ownerId: userId,

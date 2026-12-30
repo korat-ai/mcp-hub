@@ -305,11 +305,13 @@ describe('Sign-in in English, Russian and Spanish', () => {
     } finally {
       await act(async () => { finish(); });
     }
-    expect(await screen.findByRole('alert')).toHaveTextContent(labels[0].expired);
+    expect(await screen.findByRole('alert')).toHaveTextContent('A different request was opened. Please sign in again.');
     expect(screen.queryByText(initial.email)).toBeNull();
     expect(screen.queryByText(replacement.email)).toBeNull();
     expect(loaded).toEqual([]);
-    await user.click(screen.getByRole('button', { name: labels[0].back }));
+    const back = screen.getByRole('button', { name: labels[0].back });
+    await waitFor(() => expect(back).toBeEnabled());
+    await user.click(back);
     await waitFor(() => expect(history.location.pathname.replace(/\/$/, '')).toBe('/app/signin'));
     expect(history.location.search).toBe('');
     expect(submitted).toEqual([initial.promptId]);

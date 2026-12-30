@@ -203,9 +203,7 @@ export const api = {
     create: (body: CreateHttpMcpServerRequest) =>
       request<CreatedHttpMcpServerDto>('/api/mcp-servers', { method: 'POST', json: body }),
     // Partial update — see PatchHttpMcpServerRequest's partial-update contract (omitted secret
-    // = keep, "" = clear). Not yet driven by any console UI this increment (no edit form) —
-    // added alongside `create` for API-surface parity with inference points; ready for a future
-    // edit form to call.
+    // = keep, "" = clear).
     patch: (id: IdValue | string, body: PatchHttpMcpServerRequest) =>
       request<PatchedHttpMcpServerDto>(`/api/mcp-servers/${encodeURIComponent(getIdValue(id))}`, {
         method: 'PATCH',

@@ -19,6 +19,8 @@
 //   (builder.Services.ConfigureHttpJsonOptions) so all enum fields are serialized
 //   as string names on every HTTP endpoint, not integers.
 
+import type { McpServerAuthMode } from './mcpServers';
+
 /** ASP.NET serializes our readonly record struct ID types as { value: string }. */
 export interface IdValue { value: string; }
 
@@ -93,6 +95,12 @@ export interface McpServerDto {
   publisherNodeStatus: string | null;
   /** Increment 1 (HTTP MCP direct-to-Space, Finding 16 M5): "Stdio" | "http_cloud". */
   transport: string;
+  /** The settings of an `http_cloud` server. The secret itself never comes back, only its ending. */
+  remoteUrl?: string | null;
+  authMode?: McpServerAuthMode | null;
+  authHeaderName?: string | null;
+  hasSecret?: boolean;
+  secretHint?: string | null;
 }
 
 /** Р27: what a server's launch definition was before it most recently changed. */

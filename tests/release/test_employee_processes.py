@@ -73,6 +73,9 @@ def receiver_exit_fixture(pair):
     (pair / "receiver-exit.after").write_bytes(b"completed-once")
     (pair / "receiver-exit.neighbors").write_bytes(b"fresh-replies-original-pending")
     (pair / "receiver-exit.open-index").write_bytes(b"rechecked-closed-index-confirmation-required")
+    for item in pair.glob("receiver-exit.neighbors*"):
+        stage = item.name.removeprefix("receiver-exit.")
+        (pair / f"owner-replies.{stage}").write_bytes(f"{stage}:61626364".encode("ascii"))
 
 
 def discovery_fixture(rounds):
@@ -607,6 +610,29 @@ class EmployeeProcessTests(unittest.TestCase):
                         self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected recovery exit confirmation for {state}$")
                     item.write_bytes(expected)
 
+    def test_owner_requires_four_fresh_replies_in_order(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            receiver_exit_fixture(pair)
+            owners = list(pair.glob("owner-replies.*"))
+            self.assertIn(pair / "owner-replies.neighbors", owners)
+            for owner in owners:
+                stage = owner.name.removeprefix("owner-replies.")
+                expected = owner.read_bytes()
+                owner.unlink()
+                with self.assertRaisesRegex(RuntimeError, f"^Missing owner replies confirmation for {stage}$"):
+                    runner.verify_receiver_exit(pair)
+                wrong = [f"{stage}:{markers}".encode("ascii") for markers in ("616264", "61626264", "61636264")]
+                wrong.append((pair / f"receiver-exit.{stage}").read_bytes())
+                wrong.extend(other.read_bytes() for other in owners if other != owner)
+                for reply in wrong:
+                    with self.subTest(stage=stage, reply=reply):
+                        owner.write_bytes(reply)
+                        with self.assertRaisesRegex(RuntimeError, f"^Unexpected owner replies confirmation for {stage}$"):
+                            runner.verify_receiver_exit(pair)
+                owner.write_bytes(expected)
+            runner.verify_receiver_exit(pair)
+
     def test_each_receiver_exit_stage_requires_its_own_result(self):
         with TemporaryDirectory() as directory:
             pair = Path(directory)
@@ -685,12 +711,19 @@ class EmployeeProcessTests(unittest.TestCase):
                            b"receiver-retry.open-index incomplete unknown",
                            b"writer-exit.pending.off timeout WriterExitChild.cs:47",
                            b"start-exit.running assertion StartExitChild.cs:92",
+                           b"recovery-exit.owner-pending assertion RecoveryExitChild.cs:21",
+                           b"recovery-resume.owner-skipped timeout RecoveryExitChild.cs:82",
                            b"recovery-exit.pending cancelled unknown",
+                           b"recovery-resume.held-pending.restored incomplete unknown",
+                           b"recovery-resume.held-skipped.restored assertion RecoveryExitChild.cs:145",
                            b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
                 path.write_bytes(detail)
                 self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
             for invalid in (b"receiver-retry.before timeout unknown", b"receiver-retry.neighbors timeout unknown",
                             b"receiver-retry.after timeout unknown", b"receiver-retry.other timeout unknown",
+                            b"recovery-exit.held-pending.restored incomplete unknown",
+                            b"recovery-resume.skipped.restored timeout unknown",
+                            b"recovery-resume.held-other.restored timeout unknown",
                             detail + b"\nprivate", b"private " + detail, detail + b"\xff",
                             detail.replace(b"112", b"1" * 100), detail.replace(b"exception", b"private"),
                             detail.replace(b"held-skipped", b"private"), detail.replace(b"Recovery", b"/tmp/Recovery")):
