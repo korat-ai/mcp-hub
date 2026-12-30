@@ -82,6 +82,9 @@ OWNER_REVOCATION_CASES = (
 # workflow selects only a subset of the web class and retains its narrower
 # pilot gate.
 PRODUCT_CASES = {
+    f"{INTEGRATION_PROJECT}.HttpMcpProxyGrainTests": (
+        "EvictAsync_KeepsAChangeAndTheReplyOfTheRunningRequest",
+    ),
     "Korat.Cli.Tests.UnixConnectorOutputTests": (
         ("Nonblocking_output_handles_backpressure_and_reader_disconnect", "closeReader: False"),
         ("Nonblocking_output_handles_backpressure_and_reader_disconnect", "closeReader: True"),
@@ -133,6 +136,18 @@ PRODUCT_CASES = {
         *(("ServiceHttpReplyKeepsItsTurnBehindAnotherSession", f"owner: {owner}, ended: {ended}")
           for owner in (False, True) for ended in (False, True)),
         "ServiceHttpOwnerReceivesFinalReplyDuringNotificationDrain",
+        *(("ServiceHttpEndedRequestTakesBackAChangeThatWaitsForItsTurn", f"owner: {owner}") for owner in (False, True)),
+        *(("ServiceHttpNotificationWaitIsBoundedWhileRepliesKeepTheirTurn", f"post: {post}") for post in (False, True)),
+        *(("ServiceHttpEndedNotificationLetsAStartedChangeFinish", f"owner: {owner}") for owner in (False, True)),
+        "ServiceHttpEndedRequestTakesBackAChangeInsideAPing",
+        *(("ServiceHttpEndedPingLetsAStartedReplyFinish", f"local: {local}") for local in (True, False)),
+        *(("ServiceHttpEndedRequestConfirmsItsStopAfterALatePing", f'outcome: "{value}"')
+          for value in ("answer", "error", "broken", "ended")),
+        "ServiceHttpEndedRequestSendsNoGetWhileItsCancellationStillSpreads",
+        "ServiceHttpEndedRequestDiscardsAnInFlightRenewal",
+        *(("ServiceHttpEndedNotificationClosesTheSessionWithoutAReply", f"draining: {value}") for value in (False, True)),
+        *(("ServiceHttpEndedRequestDropsALateNotificationAndKeepsItsReply", f'late: "{value}"')
+          for value in ("in time", "renewal due", "stream deadline", "own deadline", "withdrawn")),
         "ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream",
         "ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications",
         "ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns",
@@ -595,6 +610,10 @@ PRODUCT_CASES = {
         ("ADecisionInAnOlderTabLeavesTheNewerPageAlone", 'decision: "cancel"'),
         ("ADecisionInAnOlderTabLeavesTheNewerPageAlone", 'decision: "confirm"'),
     ),
+    f"{AUTH_PROJECT}.HttpMcpClientNotificationTests": (
+        *(("Sse_ReportsTransportAndLoopOwnershipIndependently", f'operation: "{operation}", expectedOfLoop: {loop}')
+          for operation, loop in (("get", True), ("loop-ping", True), ("app-ping", False), ("app-read", False))),
+    ),
     f"{AUTH_PROJECT}.MemberToolWorkerTests": (
         "Get_invalidates_siblings_before_delivery",
         "Post_invalidates_siblings_before_delivery",
@@ -954,7 +973,7 @@ SUITES = {
     ),
     INTEGRATION_PROJECT: (
         "SpaceMcpOAuth.KoratAuthorizeConsentPageTests", "Auth.GitHubSigninFlowTests", "Auth.PendingLinkConfirmTests",
-        "SpaceOverviewTests", "Auth.EmailSignInPageTests",
+        "SpaceOverviewTests", "Auth.EmailSignInPageTests", "HttpMcpProxyGrainTests",
     ),
     PERSISTENCE_PROJECT: (
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",

@@ -71,14 +71,13 @@ public sealed partial class HttpMcpProxyGrain
 
     private async Task<bool> RenewNotificationsAsync(ConsumerUpstream consumer, CancellationToken ct)
     {
+        // A callback may delay cancellation of the timer after the session ends.
+        if (consumer.UpstreamEnded) return false;
         var start = new NotificationWindow(NotificationClock);
         // A renewal cannot extend the previous deadline until it has succeeded.
         // The repository also requires a full window of authorization remaining.
-        if (!await CheckEmployeeAsync(consumer, true, consumer.Window ?? start, ct) ||
-            !Current(consumer) || start.Remaining <= TimeSpan.Zero || ct.IsCancellationRequested) return false;
-
-        consumer.Window = start;
-        return true;
+        return await CheckEmployeeAsync(consumer, true, consumer.Window ?? start, ct) &&
+            Attached(consumer) && consumer.TryRenew(start, ct);
     }
 
     private async Task WatchNotificationsAsync(ConsumerUpstream consumer, CancellationToken ct)
@@ -163,13 +162,15 @@ public sealed partial class HttpMcpProxyGrain
         var ping = HttpMcpMessage.Request($"korat-ping-{Guid.NewGuid():N}", "ping");
         try
         {
-            var answer = await SendWithOAuthRetryAsync(consumer, () => consumer.Client.SendAsync(ping, injectAuth,
+            var answer = await SendWithOAuthRetryAsync(consumer, () => consumer.Client.SendFromLoopAsync(ping, injectAuth,
                 PayloadLimitPolicy.DefaultPerMessageBytes, timeout.Token), timeout.Token);
             return answer.Answers(ping);
         }
-        catch (Exception ex) when (ex is not (HttpMcpDispatchDeniedException or HttpMcpSessionEndedException)
-            && !ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is not (HttpMcpDispatchDeniedException or HttpMcpSessionEndedException))
         {
+            // A late transport failure from a cancelled ping must not fault the drain
+            // and prevent confirmation of the original worker's stop.
+            ct.ThrowIfCancellationRequested();
             return false;
         }
     }
@@ -215,7 +216,7 @@ public sealed partial class HttpMcpProxyGrain
     private async Task<PushOutcome> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes,
         MemberToolDispatchStamp? evidence, bool finalReply, CancellationToken notification, bool isReply)
     {
-        // A retiring GET can cancel admission, never the agent's already admitted gRPC write.
+        // A retiring GET or ping can cancel admission, never the already admitted gRPC write.
         var write = consumer.Employee ? consumer.Lifetime.Token : CancellationToken.None;
         var admission = notification.CanBeCanceled ? notification : write;
         var localWrite = new SessionRoutingTable.HttpLocalWrite(write, isReply);
