@@ -515,6 +515,9 @@ PRODUCT_CASES = {
         "ToolObservationReviewAgeRepeatDropsExpiredPreviousWithoutRenewingCurrent",
         "MemberToolPublishedObservationReachesWorkerBeforeNotificationDelivery",
         *(("MemberToolChoiceSurvivesOnlyAnUnchangedQueue", f"change: {change}") for change in (False, True)),
+        *(("ServiceHttpFinalReplyKeepsTheOriginalIdWhenTheToolStampExpires", f"expire: {expire}")
+          for expire in (False, True)),
+        "ServiceHttpRefusalOfChangedLiveToolStillNeedsAValidStream",
         "ToolWitnessContractsPreserveEachIdentityThroughOrleansSerialization",
         "ToolWitnessColdActivationsOnSeparateSilosCannotRestoreProofOrOpenAConnection",
         "ToolWitnessRequiresAFreshPairAfterStreamStartupAndBeforeSiblingDelivery",
