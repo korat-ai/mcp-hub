@@ -181,6 +181,9 @@ public sealed partial class OrganizationPublicationWebTests
             return await ObserveChildAsync(args, () => args[0] == "recovery-exit"
                 ? PrepareRecoveryExitAsync(recovery)
                 : RunRecoveryResumeAsync(recovery));
+        if (args is ["recovery-resume", var restoredName, "restored"] &&
+            RecoveryCases.SingleOrDefault(sample => sample.Name == restoredName) is { Held: true } restored)
+            return await ObserveChildAsync(args, () => RunRecoveryResumeAsync(restored, restored: true));
         if (args is ["start-exit", "running"])
             return await ObserveChildAsync(args, RunInFlightExitChildAsync);
         if (args is ["capacity-exit"]) return await RunCapacityExitChildAsync();

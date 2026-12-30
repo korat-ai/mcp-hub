@@ -135,6 +135,7 @@ def child_failure(env: dict[str, str], method: str) -> str:
     if not re.fullmatch(
         rb"(?:writer-exit\.(?:pending|invoked|returned|confirmed)\.(?:on|off)|start-exit\.(?:reserved|invoked|committed|running)"
         rb"|recovery-(?:exit|resume)\.(?:held-|owner-)?(?:pending|skipped)) "
+        rb"|recovery-resume\.held-(?:pending|skipped)\.restored "
         rb"|receiver-(?:exit|resume)\.(?:before|after|neighbors|open-index) "
         rb"|receiver-retry\.open-index ", checkpoint + separator,
     ) or not re.fullmatch(

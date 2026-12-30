@@ -707,11 +707,16 @@ class EmployeeProcessTests(unittest.TestCase):
                            b"recovery-exit.owner-pending assertion RecoveryExitChild.cs:21",
                            b"recovery-resume.owner-skipped timeout RecoveryExitChild.cs:82",
                            b"recovery-exit.pending cancelled unknown",
+                           b"recovery-resume.held-pending.restored incomplete unknown",
+                           b"recovery-resume.held-skipped.restored assertion RecoveryExitChild.cs:145",
                            b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
                 path.write_bytes(detail)
                 self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
             for invalid in (b"receiver-retry.before timeout unknown", b"receiver-retry.neighbors timeout unknown",
                             b"receiver-retry.after timeout unknown", b"receiver-retry.other timeout unknown",
+                            b"recovery-exit.held-pending.restored incomplete unknown",
+                            b"recovery-resume.skipped.restored timeout unknown",
+                            b"recovery-resume.held-other.restored timeout unknown",
                             detail + b"\nprivate", b"private " + detail, detail + b"\xff",
                             detail.replace(b"112", b"1" * 100), detail.replace(b"exception", b"private"),
                             detail.replace(b"held-skipped", b"private"), detail.replace(b"Recovery", b"/tmp/Recovery")):
