@@ -24,7 +24,7 @@ import { useDeleteServer } from '@/hooks/useDeleteServer';
 import { useReconnectServer } from '@/hooks/useReconnectServer';
 import { useAtChildRoute } from '@/hooks/useAtChildRoute';
 import { getIdValue } from '@/lib/api';
-import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
+import { personalMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 import { shortId } from '@/lib/format';
 import { rowClickProps } from '@/lib/a11y';
 import { computeSkew, deriveServerAvailability } from '@/lib/presence';
@@ -114,7 +114,7 @@ function ServersList({ space, hideRequests, onRetry }: {
     );
   }
 
-  const endpoint = spaceMcpEndpoint(window.location.origin, getIdValue(space.data.id));
+  const endpoint = personalMcpEndpoint(window.location.origin);
   const connectCard = <div className="registry-connect"><AgentConnectCard endpoint={endpoint} /></div>;
 
   if (space.data.mcpServers.length === 0) {

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   createMemoryHistory,
@@ -14,7 +14,12 @@ import { AgentConnectCard } from '@/components/domain/AgentConnectCard';
 // Minimal router harness — AgentConnectCard uses <Link to="/servers/how_to_connect">
 // ---------------------------------------------------------------------------
 
-const endpoint = 'https://hub.korat.ai/mcp/space-1';
+import { setLanguage } from '@/i18n';
+import { serversMessages } from '@/i18n/servers';
+
+const endpoint = location.origin + '/mcp';
+
+afterEach(() => { act(() => setLanguage('auto')); });
 
 function makeRouter() {
   const rootRoute = createRootRoute();
@@ -35,9 +40,11 @@ function makeRouter() {
 }
 
 describe('AgentConnectCard', () => {
-  it('renders the title', async () => {
+  it.each(['en', 'ru', 'es'] as const)('renders the title and copy action in %s', async locale => {
+    setLanguage(locale);
     render(<RouterProvider router={makeRouter()} />);
-    expect(await screen.findByText('Connect an MCP client to this Space')).toBeInTheDocument();
+    expect(await screen.findByText(serversMessages[locale].connectCardTitle)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: serversMessages[locale].copyEndpoint })).toBeInTheDocument();
   });
 
   it('renders the MCP endpoint', async () => {

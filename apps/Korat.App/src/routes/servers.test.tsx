@@ -132,6 +132,7 @@ const SPACE_BASE = {
 // ---------------------------------------------------------------------------
 
 import { Route as ServersFileRoute } from './servers';
+import { serversMessages } from '@/i18n/servers';
 
 function makeQC() {
   return new QueryClient({
@@ -229,13 +230,13 @@ describe('ServersPage — unfiltered list', () => {
     expect(screen.getByText('Data Server')).toBeInTheDocument();
   });
 
-  it('shows the current Space endpoint instead of a local bridge command', async () => {
+  it('shows the common personal endpoint on a populated Space', async () => {
     renderPage();
-    expect(await screen.findByText(`${window.location.origin}/mcp/space-1`)).toBeInTheDocument();
-    expect(screen.queryByText(/--bridge/)).not.toBeInTheDocument();
+    expect(await screen.findByText(`${window.location.origin}/mcp`)).toBeInTheDocument();
+    expect(screen.queryByText(/--bridge|\/mcp\/space-1/)).not.toBeInTheDocument();
   });
 
-  it('copies the current Space endpoint even when no MCP server is registered', async () => {
+  it('copies the common personal endpoint even when no MCP server is registered', async () => {
     mockSpaceGet.mockResolvedValue({ ...SPACE_BASE, mcpServers: [] });
     const writeText = vi.fn().mockResolvedValue(undefined);
     const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
@@ -243,14 +244,30 @@ describe('ServersPage — unfiltered list', () => {
     try {
       renderPage();
       expect(await screen.findByText('No MCP servers')).toBeInTheDocument();
-      const endpoint = `${window.location.origin}/mcp/space-1`;
+      const endpoint = `${window.location.origin}/mcp`;
       expect(screen.getByText(endpoint)).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Copy MCP endpoint' }));
+      expect(screen.queryByText(location.origin + '/mcp/space-1')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: serversMessages.en.copyEndpoint }));
       expect(writeText).toHaveBeenCalledWith(endpoint);
     } finally {
       if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
+  });
+
+  it('keeps the common personal endpoint after switching the active Space', async () => {
+    const { qc } = renderPage();
+    const endpoint = location.origin + '/mcp';
+    expect(await screen.findByText(endpoint)).toBeInTheDocument();
+    expect(screen.getByText('Auth Server')).toBeInTheDocument();
+    mockSpaceGet.mockResolvedValue({
+      ...SPACE_BASE, id: { value: 'space-2' }, mcpServers: [SERVER_2],
+    });
+    await qc.refetchQueries();
+    await waitFor(() => expect(screen.queryByText('Auth Server')).not.toBeInTheDocument());
+    expect(screen.getByText('Data Server')).toBeInTheDocument();
+    expect(screen.getByText(endpoint)).toBeInTheDocument();
+    expect(screen.queryByText(/\/mcp\/space-[12]/)).not.toBeInTheDocument();
   });
 
   it('does not show the filter chip when no filter active', async () => {
