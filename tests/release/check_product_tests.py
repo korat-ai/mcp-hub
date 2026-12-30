@@ -121,6 +121,8 @@ PRODUCT_CASES = {
         "ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns",
         "ServiceHttpReconnectInvalidatesThePreviousToolList",
         "ServiceHttpEndedActionRefusesOnceAndClosesItsOriginalSession",
+        "ServiceHttpEndedRequestKeepsTheLastReplyWhileLinkedCancellationPropagates",
+        "ServiceHttpWithdrawnActionStillClosesItsEndedOriginalSession",
         "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback",
         "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders",
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
