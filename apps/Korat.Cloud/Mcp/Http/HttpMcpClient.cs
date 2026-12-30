@@ -50,8 +50,8 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     private bool _disposed;
     private int _getStarted;
     private readonly Func<CancellationToken, Task<Func<bool>?>>? _checkDispatch;
-    private readonly Func<HttpMcpMessage, HttpMethod, CancellationToken, Task>? _notify =
-        onNotification is null ? null : (message, _, ct) =>
+    private readonly Func<HttpMcpMessage, HttpMethod, bool, CancellationToken, Task>? _notify =
+        onNotification is null ? null : (message, _, _, ct) =>
         {
             ct.ThrowIfCancellationRequested();
             return onNotification(message, ct);
@@ -61,8 +61,10 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     internal IReadOnlyList<string> AnnouncedLists { get; private set; } = [];
     internal bool SupportsToolChanges => AnnouncedLists.Contains("tools");
 
+    // Transport identifies the stream that reported the change. The separate flag
+    // identifies events owned by the notification loop, including its own POSTs.
     internal HttpMcpClient(HttpClient httpClient, string remoteUrl,
-        Func<HttpMcpMessage, HttpMethod, CancellationToken, Task>? notify,
+        Func<HttpMcpMessage, HttpMethod, bool, CancellationToken, Task>? notify,
         Func<CancellationToken, Task<Func<bool>?>> checkDispatch)
         : this(httpClient, remoteUrl)
     {
@@ -106,6 +108,10 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     public Task<HttpMcpMessage> SendAsync(HttpMcpMessage request, Action<HttpRequestMessage>? injectAuth,
         long maxResponseBytes, CancellationToken ct)
         => SendCoreAsync(request, injectAuth, maxResponseBytes, ct);
+
+    internal Task<HttpMcpMessage> SendFromLoopAsync(HttpMcpMessage request, Action<HttpRequestMessage>? injectAuth,
+        long maxResponseBytes, CancellationToken ct)
+        => SendCoreAsync(request, injectAuth, maxResponseBytes, ct, ofLoop: true);
 
     internal Task<HttpMcpMessage> SendWitnessedAsync(HttpMcpMessage request, Action<HttpRequestMessage>? injectAuth,
         long maxResponseBytes, HttpMcpToolWitness witness, CancellationToken ct, MemberActionOffer? action = null)
@@ -154,7 +160,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
 
     private async Task<HttpMcpMessage> SendCoreAsync(HttpMcpMessage message,
         Action<HttpRequestMessage>? injectAuth, long maxResponseBytes, CancellationToken ct,
-        HttpMcpToolWitness? witness = null, MemberActionOffer? action = null)
+        HttpMcpToolWitness? witness = null, MemberActionOffer? action = null, bool ofLoop = false)
     {
         using var linked = LinkLifetime(ct);
         ct = linked.Token;
@@ -166,7 +172,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
             _mcpSessionId = ids.FirstOrDefault();
         if (response.Content.Headers.ContentType?.MediaType == "text/event-stream")
             return await ReadSseAsync(await response.Content.ReadAsStreamAsync(ct), HttpMethod.Post, message.Id,
-                maxResponseBytes, maxResponseBytes, ct)
+                maxResponseBytes, maxResponseBytes, ct, ofLoop)
                 ?? throw new HttpMcpUpstreamException("Upstream SSE stream ended without a matching response.");
 
         var body = await ReadBoundedAsync(await response.Content.ReadAsStreamAsync(ct), maxResponseBytes, ct);
@@ -287,7 +293,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
     }
 
     private async Task<HttpMcpMessage?> ReadSseAsync(Stream stream, HttpMethod source, JsonNode? requestId,
-        long maxMessageBytes, long maxStreamBytes, CancellationToken ct)
+        long maxMessageBytes, long maxStreamBytes, CancellationToken ct, bool ofLoop = false)
     {
         await using (stream)
         using (var bounded = new ByteCappedStream(stream, maxMessageBytes, maxStreamBytes))
@@ -309,7 +315,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
                         && (parsed.Root.ContainsKey("result") || parsed.HasError)
                         && JsonNode.DeepEquals(parsed.Id, requestId))
                         return parsed;
-                    await ObserveNotificationAsync(parsed, source, maxMessageBytes, ct);
+                    await ObserveNotificationAsync(parsed, source, maxMessageBytes, ct, ofLoop);
                     continue;
                 }
                 if (line == "data") data.Add(string.Empty);
@@ -324,7 +330,8 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
         }
     }
 
-    internal Task ObserveNotificationAsync(HttpMcpMessage parsed, HttpMethod source, long maxMessageBytes, CancellationToken ct)
+    internal Task ObserveNotificationAsync(HttpMcpMessage parsed, HttpMethod source, long maxMessageBytes, CancellationToken ct,
+        bool ofLoop = false)
     {
         if (_notify is null || SupportedNotification(parsed) is not { } notification)
             return Task.CompletedTask;
@@ -333,7 +340,7 @@ public sealed class HttpMcpClient(HttpClient httpClient, string remoteUrl,
             throw new HttpMcpUpstreamException("Upstream notification exceeded the per-message size limit.");
         // The worker must see an accepted change even when this POST has just
         // timed out. It invalidates first and checks cancellation before delivery.
-        return _notify(notification, source, ct);
+        return _notify(notification, source, ofLoop || source == HttpMethod.Get, ct);
     }
 
     private static HttpMcpMessage? SupportedNotification(HttpMcpMessage message)

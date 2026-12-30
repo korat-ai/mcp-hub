@@ -267,12 +267,12 @@ class ProductSuiteTests(unittest.TestCase):
             self.results / f"{project}.trx", required, required_cases=PRODUCT_CASES,
         )
 
-    def test_selecting_integration_requires_space_overview_and_signin(self):
+    def test_selecting_integration_requires_space_overview_signin_and_http_delivery(self):
         project = INTEGRATION_PROJECT
         required = {
             f"{project}.SpaceOverviewTests", f"{project}.SpaceMcpOAuth.KoratAuthorizeConsentPageTests",
             f"{project}.Auth.GitHubSigninFlowTests", f"{project}.Auth.PendingLinkConfirmTests",
-            f"{project}.Auth.EmailSignInPageTests",
+            f"{project}.Auth.EmailSignInPageTests", f"{project}.HttpMcpProxyGrainTests",
         }
         with patch("check_product_tests.subprocess.run") as run:
             main(self.results, project=project)
@@ -1065,12 +1065,14 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         migration = f"{AUTH_PROJECT}.MagicLinkReturnPathMigrationTests"
         concurrent = f"{AUTH_PROJECT}.MagicLinkConcurrentIssueTests"
         email = f"{INTEGRATION_PROJECT}.Auth.EmailSignInPageTests"
+        events = f"{AUTH_PROJECT}.HttpMcpClientNotificationTests"
         worker = f"{AUTH_PROJECT}.MemberToolWorkerTests"
         witness = f"{AUTH_PROJECT}.SpaceMcp.MemberToolWitnessTests"
         comparison = f"{AUTH_PROJECT}.SpaceMcp.MemberToolComparisonTests"
         display = f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionComparisonTests"
         fields = f"{AUTH_PROJECT}.SpaceMcp.EmployeeActionFieldsTests"
         overview = f"{INTEGRATION_PROJECT}.SpaceOverviewTests"
+        proxy = f"{INTEGRATION_PROJECT}.HttpMcpProxyGrainTests"
         catalog = f"{AUTH_PROJECT}.SpaceMcp.MemberCatalogTests"
         definitions_class = f"{AUTH_PROJECT}.SpaceMcp.MemberToolDefinitionTests"
         http = f"{AUTH_PROJECT}.HttpDispatchTests"
@@ -1078,9 +1080,10 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         recipient = f"{AUTH_PROJECT}.NatsRecipientIntegrationTests"
         policy = f"{AUTH_PROJECT}.SpaceMcp.MemberActionPolicyTests"
         rules = f"{AUTH_PROJECT}.SpaceMcp.MemberActionRulesTests"
-        required = {web, snapshot, storage, grants, worker, witness, comparison, display, fields, overview,
+        required = {web, snapshot, storage, grants, worker, events, witness, comparison, display, fields, overview, proxy,
                     catalog, http, routing, recipient, policy, rules, definitions_class, migration, concurrent, email, prompts}
         critical = [
+            (proxy, 'EvictAsync_KeepsAChangeAndTheReplyOfTheRunningRequest'),
             (migration, 'ALinkSentBeforeAnUpdateOrARollbackStillWorks'),
             (concurrent, 'ConcurrentRequestsForOneMailboxKeepFirstPageAndReleaseLockBeforeDelivery'),
             (prompts, 'OpeningAnotherPageBeforeOrAfterADecisionKeepsItsOwnPrompt(provider: GitHub)'),
@@ -1571,6 +1574,22 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'ServiceHttpReplyKeepsItsTurnBehindAnotherSession(owner: True, ended: False)'),
             (web, 'ServiceHttpReplyKeepsItsTurnBehindAnotherSession(owner: True, ended: True)'),
             (web, 'ServiceHttpOwnerReceivesFinalReplyDuringNotificationDrain'),
+            *((web, f'ServiceHttpEndedRequestTakesBackAChangeThatWaitsForItsTurn(owner: {value})') for value in (True, False)),
+            *((web, f'ServiceHttpNotificationWaitIsBoundedWhileRepliesKeepTheirTurn(post: {value})') for value in (True, False)),
+            *((web, f'ServiceHttpEndedNotificationLetsAStartedChangeFinish(owner: {value})') for value in (True, False)),
+            (web, "ServiceHttpEndedRequestTakesBackAChangeInsideAPing"),
+            *((web, f'ServiceHttpEndedPingLetsAStartedReplyFinish(local: {value})') for value in (True, False)),
+            *((web, f'ServiceHttpEndedRequestConfirmsItsStopAfterALatePing(outcome: "{outcome}")')
+              for outcome in ("broken", "error", "ended", "answer")),
+            (web, "ServiceHttpEndedRequestSendsNoGetWhileItsCancellationStillSpreads"),
+            (web, "ServiceHttpEndedRequestDiscardsAnInFlightRenewal"),
+            *((web, f'ServiceHttpEndedNotificationClosesTheSessionWithoutAReply(draining: {value})') for value in (True, False)),
+            *((web, f'ServiceHttpEndedRequestDropsALateNotificationAndKeepsItsReply(late: "{late}")')
+              for late in ("withdrawn", "own deadline", "stream deadline", "renewal due", "in time")),
+            (events, 'Sse_ReportsTransportAndLoopOwnershipIndependently(operation: "get", expectedOfLoop: True)'),
+            (events, 'Sse_ReportsTransportAndLoopOwnershipIndependently(operation: "app-read", expectedOfLoop: False)'),
+            (events, 'Sse_ReportsTransportAndLoopOwnershipIndependently(operation: "loop-ping", expectedOfLoop: True)'),
+            (events, 'Sse_ReportsTransportAndLoopOwnershipIndependently(operation: "app-ping", expectedOfLoop: False)'),
             (web, 'ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream'),
             (web, 'ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications'),
             (web, 'ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns'),
