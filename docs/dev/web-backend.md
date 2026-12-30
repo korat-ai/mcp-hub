@@ -151,9 +151,10 @@ Off Fly, Orleans uses localhost clustering. On Fly, `FLY_PRIVATE_IP` enables
 PostgreSQL ADO.NET clustering and shared Data Protection keys. Multi-instance
 relay forwarding uses NATS when `NATS_URL` is configured.
 
-The relay accepts messages up to 16 MB, but a NATS server refuses anything over
-its `max_payload`, 1 MB by default. Set it above the relay limit, or larger
-messages between two instances close their session:
+The relay accepts messages up to 16 MiB. By default, NATS accepts only 1 MiB
+per message. A larger message between two instances can be lost while the
+session stays open. Allow room for the relay payload and 64 KiB of overhead.
+The following settings provide that headroom.
 
 ```
 max_payload: 17MB
