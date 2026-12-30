@@ -97,7 +97,7 @@ internal sealed class Connector(
             {
                 // The first attempt has no limit: its outcome says what the owner has to do.
                 var opened = refusal is null ? await OpenAsync(stop) : await OpenAnsweringAsync(refusal, stop);
-                if (opened is not var (session, lines)) return 0;
+                if (opened is not var (session, lines)) return Closed();
                 await using var _ = session;
                 if (connected) Log("Connected again.");
                 (connected, lost) = (true, null);
@@ -122,9 +122,12 @@ internal sealed class Connector(
 
                 var appIsThere = await PauseAsync(ex.Message, stop);
                 stop.ThrowIfCancellationRequested();
-                if (!appIsThere) return connected ? 0 : 1;
+                if (!appIsThere) return Closed();
             }
         }
+
+        // The app closed its end while there was no session.
+        int Closed() => connected ? 0 : 1;
     }
 
     private async Task<(IServerSession Session, LineReader Lines)?> OpenAsync(CancellationToken ct)

@@ -661,6 +661,21 @@ public sealed class ConnectorTests
     }
 
     [Fact]
+    public async Task An_app_that_closes_during_a_later_attempt_still_learns_that_none_succeeded()
+    {
+        await using var run = new Run(patience: TimeSpan.FromMilliseconds(500), refusal: new("Not allowed"),
+            pauseWhenAsked: TimeSpan.FromMilliseconds(100));
+        await run.LoggedAsync("Not allowed");
+        run.Hold(new TaskCompletionSource().Task); // the next attempt does not end
+        await run.SayAsync(Initialize);
+        await run.AttemptedAsync(2);
+        await run.CloseAppAsync();
+
+        Assert.Contains("Not allowed", await run.HearAsync());
+        Assert.Equal(1, await run.ExitAsync());
+    }
+
+    [Fact]
     public async Task Text_that_is_not_json_is_left_to_the_two_ends()
     {
         await using var run = new Run();
