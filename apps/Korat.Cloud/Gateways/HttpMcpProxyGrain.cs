@@ -320,10 +320,10 @@ public sealed partial class HttpMcpProxyGrain(
                 }
 
                 // Finding 16, B2: null is a notification (no "id") — nothing to push back.
-                // Only this loop learns from a POST that the session ended, so this is the reply to that POST.
+                // Only the POST that observed the end gets a final reply independent of the GET window.
                 if (responseBytes is not null && await PushResponseWithGrainOwnedCapAsync(
                     consumerSessionId, consumer, responseBytes,
-                    consumer.UpstreamEnded ? Output.LastReply : Output.Reply) == PushOutcome.CapExceeded)
+                    consumer.EndedByRequest ? Output.LastReply : Output.Reply) == PushOutcome.CapExceeded)
                 {
                     // Fable gate FIX 2: the session really is closing (CloseForResponsePayloadLimitAsync
                     // already tore down SessionRoutingTable's own route + notified the consumer) —
@@ -435,9 +435,12 @@ public sealed partial class HttpMcpProxyGrain(
         catch (HttpMcpDispatchDeniedException) { }
         catch (HttpMcpSessionEndedException)
         {
-            // The answer to the ping. Unlike a server that is silent for now, there is nothing to wait for.
-            try { await CloseAfterWriteAsync(consumer, "upstream_session_ended", ct, notification: ct); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            // Stop admission before waiting behind a write. A POST that got here first
+            // owns the last reply and will close the session after delivering it.
+            if (!consumer.TryEndUpstream(UpstreamEnd.Ping)) return;
+            var lifetime = consumer.Lifetime.Token;
+            try { await CloseAfterWriteAsync(consumer, "upstream_session_ended", lifetime); }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
             return;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
@@ -687,7 +690,9 @@ public sealed partial class HttpMcpProxyGrain(
         }
         catch (HttpMcpSessionEndedException)
         {
-            consumer.EndUpstream(); // the worker closes the session, after the answer if there is one
+            // An owner being evicted can still finish this POST. Only a terminal ping
+            // that already claimed the close supersedes its error response.
+            if (!consumer.TryEndUpstream(UpstreamEnd.Request) && consumer.UpstreamEnded) return null;
             logger.LogWarning("HttpMcpProxyGrain upstream ended the session serverId={ServerId}", this.GetPrimaryKeyString());
             return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "The MCP server ended this session.").ToUtf8Bytes();
         }
@@ -963,6 +968,8 @@ public sealed partial class HttpMcpProxyGrain(
     /// </summary>
     private enum Output { Reply, LastReply, RequestNotification, LoopNotification }
 
+    private enum UpstreamEnd { None, Request, Ping }
+
     /// <summary>
     /// Finding 16, M3: the AUTHORITATIVE response-leg session-hard-limit (250 MB) check, owned by
     /// THIS grain — reliable regardless of which silo this activation lives on (unlike a
@@ -1006,7 +1013,7 @@ public sealed partial class HttpMcpProxyGrain(
             }
             consumer.BytesPushed = newTotal;
 
-            var delivered = await PushAuthorizedAsync(consumer, responseBytes, kind == Output.LastReply, loop);
+            var delivered = await PushAuthorizedAsync(consumer, responseBytes, kind, loop);
             if (consumer.Lifetime.IsCancellationRequested) return PushOutcome.Undeliverable;
             if (!delivered)
             {
@@ -1076,10 +1083,14 @@ public sealed partial class HttpMcpProxyGrain(
         }
         public bool Initialized { get; set; }
         public bool PastInitializedBarrier { get; set; }
-        private volatile bool _upstreamEnded; // written once by the FIFO worker, before it stops the reader
-        public bool UpstreamEnded => _upstreamEnded;
+        private volatile UpstreamEnd _end;
+        public bool UpstreamEnded => _end != UpstreamEnd.None;
+        public bool EndedByRequest => _end == UpstreamEnd.Request;
         public bool NotificationsStarted { get; set; }
         public Task NotificationTask { get; set; } = Task.CompletedTask;
+        // The permission monitor can finish before its GET has unwound. Only the
+        // serial notification loop starts a monitor and joins it before the next GET.
+        public Task RenewalTask { get; set; } = Task.CompletedTask;
         public CancellationTokenSource Lifetime { get; } = new();
         public CancellationTokenSource NotificationLifetime { get; } = new();
         public SemaphoreSlim PushGate { get; } = new(1, 1);
@@ -1144,14 +1155,28 @@ public sealed partial class HttpMcpProxyGrain(
             }
         }
 
-        // Stop the notification loop as soon as a POST ends the session. Keep the worker
-        // alive until it hands off the last reply, even if the downstream writer is slow.
-        public void EndUpstream()
+        // The first terminal response stops the reader. The worker can still finish a write.
+        public bool TryEndUpstream(UpstreamEnd source)
         {
             lock (_stopLock)
             {
-                _upstreamEnded = true;
-                if (!_disposed) _cancelStream ??= NotificationLifetime.CancelAsync();
+                if (_stopping || UpstreamEnded) return false;
+                _end = source;
+                _cancelStream ??= NotificationLifetime.CancelAsync();
+                return true;
+            }
+        }
+
+        public bool TryRenew(NotificationWindow start, CancellationToken ct)
+        {
+            // A read in flight when the session ended cannot install a new window.
+            lock (_stopLock)
+            {
+                if (_stopping || UpstreamEnded || ct.IsCancellationRequested ||
+                    start.Remaining <= TimeSpan.Zero || (Window is { } old && old.Remaining <= TimeSpan.Zero))
+                    return false;
+                Window = start;
+                return true;
             }
         }
 

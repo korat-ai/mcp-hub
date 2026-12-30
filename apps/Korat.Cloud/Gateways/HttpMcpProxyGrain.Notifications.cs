@@ -69,14 +69,12 @@ public sealed partial class HttpMcpProxyGrain
 
     private async Task<bool> RenewNotificationsAsync(ConsumerUpstream consumer, CancellationToken ct)
     {
+        if (consumer.UpstreamEnded) return false;
         var start = new NotificationWindow(NotificationClock);
         // A renewal cannot extend the previous deadline until it has succeeded.
         // The repository also requires a full window of authorization remaining.
-        if (!await CheckEmployeeAsync(consumer, true, consumer.Window ?? start, ct) ||
-            !Current(consumer) || start.Remaining <= TimeSpan.Zero || ct.IsCancellationRequested) return false;
-
-        consumer.Window = start;
-        return true;
+        return await CheckEmployeeAsync(consumer, true, consumer.Window ?? start, ct)
+            && Current(consumer) && consumer.TryRenew(start, ct);
     }
 
     private async Task WatchNotificationsAsync(ConsumerUpstream consumer, CancellationToken ct)
@@ -106,7 +104,6 @@ public sealed partial class HttpMcpProxyGrain
         // A server with too many streams already keeps this session, and its next try may find a place.
         if (!await _notificationStreams.WaitAsync(0, ct)) return true;
         using var watch = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var renewal = Task.CompletedTask;
         try
         {
             if (consumer.Employee)
@@ -116,7 +113,7 @@ public sealed partial class HttpMcpProxyGrain
                     await RetireTransportAsync(consumer, notification: ct);
                     return false;
                 }
-                renewal = WatchNotificationsAsync(consumer, watch.Token);
+                consumer.RenewalTask = WatchNotificationsAsync(consumer, watch.Token);
             }
             // 405: POST-only is a normal negotiated transport option.
             return await consumer.Client.ListenForNotificationsAsync(injectAuth,
@@ -126,7 +123,8 @@ public sealed partial class HttpMcpProxyGrain
         {
             _notificationStreams.Release();
             await watch.CancelAsync();
-            await renewal;
+            await consumer.RenewalTask;
+            consumer.RenewalTask = Task.CompletedTask;
             // A late 405 or final EOF can win the race against an already due
             // timer. Never turn an expired worker back into a live POST session.
             if (consumer.Window is { } window && window.Remaining <= TimeSpan.Zero)
@@ -173,16 +171,17 @@ public sealed partial class HttpMcpProxyGrain
                 Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""), Output.LoopNotification);
     }
 
-    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, bool lastReply,
+    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, Output kind,
         CancellationToken loop)
     {
         // The end of the loop takes back a message that still waits. It never cancels a write that
         // has begun, because that could end the app's connection with all its other sessions.
         var write = consumer.Employee ? consumer.Lifetime.Token : CancellationToken.None;
         var admission = loop.CanBeCanceled ? loop : write;
+        var localWrite = new SessionRoutingTable.HttpLocalWrite(write, kind is Output.Reply or Output.LastReply);
         if (!consumer.Employee)
             return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-                bytes, admission, null, write)).WaitAsync(consumer.Lifetime.Token);
+                bytes, admission, null, localWrite)).WaitAsync(consumer.Lifetime.Token);
 
         // Authorization happens inside routing after the local writer wait,
         // or immediately before remote publication. Send any terminal notice
@@ -191,13 +190,13 @@ public sealed partial class HttpMcpProxyGrain
         async Task<bool> Authorize(CancellationToken token)
         {
             var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token,
-                lastReply);
+                kind == Output.LastReply);
             denied = !allowed;
             return allowed;
         }
 
         var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-            bytes, admission, token => consumer.Own(Authorize(token)), write)).WaitAsync(consumer.Lifetime.Token);
+            bytes, admission, token => consumer.Own(Authorize(token)), localWrite)).WaitAsync(consumer.Lifetime.Token);
         if (denied) await RetireTransportAsync(consumer, notification: loop);
         return delivered;
     }

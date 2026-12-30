@@ -269,8 +269,10 @@ session, because its requests may still work. This applies to owners too.
   includes one inside the answer to the hub's `ping`. One inside the answer to
   the app's own request belongs to that request. A message that is already being
   written arrives first, also when there is no reply and only the close follows,
-  because a cancelled write can end the app's connection. The reply is an error
-  if the app sent a request, and there is none for a notification. Then the
+  because a cancelled write can end the app's connection. The first terminal
+  POST stops admission before waiting for that write. A late renewal cannot
+  extend the stream. Only an app request that observed the end gets a final
+  error reply. A ping cannot turn a regular reply into that final error. Then the
   session closes with the reason `upstream_session_ended`. A 404 to a GET is
   only a missing stream.
 - **Missed changes.** MCP has no message for "no updates for now". When a stream
@@ -298,6 +300,12 @@ kind of session on its first authorized request.
 3. Check each employee response or notification again after acquiring the
    local writer or just before backplane publication. Propagate cancellation
    into routing and verify the original worker, connection and destination.
+   Two sessions can share one local writer. A normal or final HTTP reply
+   can wait behind the other session until cancellation. Its permission
+   check starts after that wait. An employee notification has one permission
+   window to acquire the shared writer. Earlier waits in the session's own
+   queue are outside this limit. A replacement connection cannot receive a
+   waiting frame. Waiting for the writer does not repeat the upstream request.
    A temporary delivery failure alone leaves the subscription in place.
 4. On loss of authority, stop admission and signal both lifetimes before
    waiting for persistence or the terminal notice. Keep the closed inbox
@@ -323,6 +331,11 @@ expiring permission, cancellation and failed checks with a recording handler.
 [Notification tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpNotifications.cs)
 inject failures while completing the handshake, opening a stream and reconnecting.
 They require a close notice, a sealed session and uninterrupted owner requests.
+[Shared writer tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpWriter.cs)
+hold a different session in a write beyond the permission window and check the
+request IDs and order for owners and employees. [Routing tests](../../tests/Korat.Auth.Tests/SessionRoutingTableTests.HttpWriter.cs)
+check withdrawal, replacement, cancellation and a notification timeout while
+a reply waits. These tests do not measure a real client's delivery time.
 [Quiet stream tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpIdle.cs)
 hold a read or output in flight during withdrawal and exercise a failed or
 stalled renewal. A deliberately slow reader observes cancellation but holds

@@ -10,11 +10,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import Mock, patch
 
 import yaml
 
-from check_product_tests import AUTH_PROJECT, CASES, SUITES, check_trx, main
+from check_product_tests import AUTH_PROJECT, CASES, INTEGRATION_PROJECT, SUITES, check_trx, main
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/publish-image.yml"
@@ -66,7 +67,7 @@ class ProductSuiteTests(unittest.TestCase):
             self.assertEqual(os.environ["KORAT_TEST_POSTGRES"], "caller-fixture")
             if project == AUTH_PROJECT:
                 self.auth_env = env
-                for name in ("NatsUrlTests", "HttpDispatchTests", "OrganizationPublicationWebTests"):
+                for name in ("NatsUrlTests", "HttpDispatchTests", "OrganizationPublicationWebTests", "HttpMcpClientNotificationTests"):
                     self.assertIn(f"FullyQualifiedName~{AUTH_PROJECT}.{name}.", command[4].split("|"))
             else:
                 self.assertIsNone(env)
@@ -93,6 +94,7 @@ class ProductSuiteTests(unittest.TestCase):
             "Korat.Protocol.Tests", "check Korat.Protocol.Tests",
             "Korat.Cloud.ContractTests", "check Korat.Cloud.ContractTests",
             "Korat.Persistence.Tests", "check Korat.Persistence.Tests",
+            INTEGRATION_PROJECT, f"check {INTEGRATION_PROJECT}",
         ])
         self.assertEqual(self.auth_env, {
             **os.environ,
@@ -137,6 +139,20 @@ class ProductSuiteTests(unittest.TestCase):
             "--logger", f"trx;LogFileName={project}.trx", "--results-directory", str(self.results),
         ], check=True, env=None)
         self.check_report.assert_called_once_with(self.results / f"{project}.trx", required)
+
+    def test_selecting_integration_runs_only_the_http_eviction_method(self):
+        project = INTEGRATION_PROJECT
+        with patch("check_product_tests.subprocess.run") as run:
+            main(self.results, project=project)
+        self.spawn.assert_not_called()
+        run.assert_called_once_with([
+            "dotnet", "test", f"tests/{project}/{project}.csproj", "--filter",
+            f"FullyQualifiedName={project}.HttpMcpProxyGrainTests.EvictAsync_KeepsTheRunningRequestsResultOrTerminalError",
+            "--logger", f"trx;LogFileName={project}.trx", "--results-directory", str(self.results),
+        ], check=True, env=None)
+        self.check_report.assert_called_once_with(
+            self.results / f"{project}.trx", {f"{project}.HttpMcpProxyGrainTests"},
+        )
 
     def test_failed_auth_stops_database_and_blocks_remaining_suites(self):
         self.fail_command = "dotnet"
@@ -356,8 +372,9 @@ esac""")
     def test_each_connector_output_case_is_required_once(self):
         report = self.root / "suite.trx"
         required = {f"Korat.Cli.Tests.{name}" for name in ("ConnectorOutputTests", "UnixConnectorOutputTests")}
-        self.assertEqual({method.rpartition(".")[0] for method in CASES}, required)
-        titles = [f"{method}({values})" for method in CASES for values in ("closeReader: False", "closeReader: True")]
+        methods = [method for method in CASES if method.startswith("Korat.Cli.Tests.")]
+        self.assertEqual({method.rpartition(".")[0] for method in methods}, required)
+        titles = [f"{method}({values})" for method in methods for values in ("closeReader: False", "closeReader: True")]
 
         def check(rows, required=required):
             definitions = "".join(
@@ -394,6 +411,131 @@ esac""")
                 "another class ran": others + [(f"{other_class}.{method.rpartition('.')[2]}", title, title)],
             }.items():
                 with self.subTest(title=title, rows=name), self.assertRaises(ValueError):
+                    check(rows)
+
+    def test_each_http_queue_and_ended_session_case_is_required_once(self):
+        report = self.root / "auth.trx"
+        publication = f"{AUTH_PROJECT}.OrganizationPublicationWebTests"
+        routing = f"{AUTH_PROJECT}.SessionRoutingTableTests"
+        notification = f"{AUTH_PROJECT}.HttpMcpClientNotificationTests"
+        integration = f"{INTEGRATION_PROJECT}.HttpMcpProxyGrainTests"
+        required = {publication, routing, notification, integration}
+        # Derive the expected rows independently of the gate's CASES table.
+        methods = {
+            f"{publication}.ServiceHttpReplyKeepsItsTurnBehindAnotherSession": (
+                "owner: False, ended: False", "owner: False, ended: True",
+                "owner: True, ended: False", "owner: True, ended: True",
+            ),
+            f"{publication}.ServiceHttpNotificationWaitIsBoundedWhileRepliesKeepTheirTurn": (
+                "post: False", "post: True",
+            ),
+            f"{publication}.ServiceHttpReplyDistinguishesExpiredLiveStreamFromEndedStream": (
+                "ended: False", "ended: True",
+            ),
+            f"{publication}.ServiceHttpEndedRequestDiscardsAnInFlightRenewal": (None,),
+            f"{publication}.ServiceHttpEndedPingLetsAStartedReplyFinish": ("local: False", "local: True"),
+            f"{publication}.ServiceHttpEndedRequestConfirmsItsStopAfterALatePing": (
+                'outcome: "answer"', 'outcome: "error"', 'outcome: "broken"', 'outcome: "ended"',
+            ),
+            f"{publication}.ServiceHttpEndedRequestTakesBackAChangeInsideAPing": (None,),
+            f"{publication}.ServiceHttpEndedRequestDoesNotWaitForThePermissionOfAChange": (None,),
+            f"{publication}.ServiceHttpEndedRequestTakesBackAChangeThatWaitsForItsTurn": (
+                "owner: False", "owner: True",
+            ),
+            f"{publication}.ServiceHttpEndedRequestLetsAStartedChangeFinish": (
+                'owner: False, endedOn: "tools/list"', 'owner: True, endedOn: "tools/list"',
+                'owner: False, endedOn: "notifications/roots/list_changed"',
+                'owner: True, endedOn: "notifications/roots/list_changed"',
+            ),
+            f"{publication}.ServiceHttpNotificationsClosesOnlyTheSessionDeniedAtDispatch": (
+                'stage: "notifications/initialized"', 'stage: "GET"', 'stage: "reconnect"',
+            ),
+            f"{publication}.ServiceHttpWithoutAStreamKeepsWorkingUntilAccessIsWithdrawn": (
+                'withdrawn: "during the pause"', 'withdrawn: "before the ping"',
+            ),
+            f"{publication}.ServiceHttpSessionEndedByTheServerSendsNothingMore": (
+                'endedOn: "notifications/initialized"', 'endedOn: "tools/list"', 'endedOn: "ping"',
+            ),
+            f"{publication}.ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns": (None,),
+            f"{publication}.ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications": (None,),
+            f"{publication}.ServiceHttpEndedRequestSendsNoGetWhileItsCancellationStillSpreads": (None,),
+            f"{publication}.ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream": (
+                "draining: False", "draining: True",
+            ),
+            f"{publication}.ServiceHttpEndedRequestStillNeedsAPermissionInTimeForItsReply": (
+                "draining: False", "draining: True",
+            ),
+            f"{publication}.ServiceHttpEndedRequestKeepsItsReplyFromAnEmployeeWhoLostAccess": (
+                "draining: False", "draining: True",
+            ),
+            f"{publication}.ServiceHttpEndedNotificationClosesTheSessionWithoutAReply": (
+                "draining: False", "draining: True",
+            ),
+            f"{publication}.ServiceHttpEndedRequestDropsALateNotificationAndKeepsItsReply": (
+                'late: "in time"', 'late: "renewal due"', 'late: "stream deadline"', 'late: "own deadline"',
+                'late: "withdrawn"',
+            ),
+            f"{publication}.ServiceHttpEndedRequestOfAnOwnerIsAnsweredWhileItsStreamStillDrains": (None,),
+            f"{notification}.Sse_SeparatesTheLoopPingFromAnAppPing": (
+                'operation: "get", expectedOfLoop: True', 'operation: "loop-ping", expectedOfLoop: True',
+                'operation: "app-ping", expectedOfLoop: False', 'operation: "app-read", expectedOfLoop: False',
+            ),
+            f"{integration}.EvictAsync_KeepsTheRunningRequestsResultOrTerminalError": ("ended: False", "ended: True"),
+            f"{routing}.HttpReplyWaitingForASiblingStaysWithItsOriginalReceiver": (
+                'outcome: "withdraw"', 'outcome: "replace"', 'outcome: "stop"', 'outcome: "allow"',
+            ),
+        }
+        self.assertEqual({
+            method for method in CASES if method.startswith((f"{AUTH_PROJECT}.", f"{INTEGRATION_PROJECT}."))
+        }, set(methods))
+        self.assertTrue(required.issubset({
+            f"{project}.{name}" for project in (AUTH_PROJECT, INTEGRATION_PROJECT) for name in SUITES[project]
+        }))
+        complete = []
+        for method, arguments in methods.items():
+            self.assertEqual(set(CASES[method]), set(arguments))
+            for values in arguments:
+                title = method if values is None else f"{method}({values})"
+                complete.append((method, title, title, "Passed"))
+
+        def check(rows, required=required):
+            root = ET.Element("TestRun", xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010")
+            definitions = ET.SubElement(root, "TestDefinitions")
+            results = ET.SubElement(root, "Results")
+            for number, (method, defined, reported, outcome) in enumerate(rows):
+                test = ET.SubElement(definitions, "UnitTest", id=str(number), name=defined)
+                class_name, _, name = method.rpartition(".")
+                ET.SubElement(test, "TestMethod", className=f"{class_name}, {AUTH_PROJECT}", name=name)
+                ET.SubElement(results, "UnitTestResult", testId=str(number), testName=reported, outcome=outcome)
+            ET.ElementTree(root).write(report, encoding="utf-8")
+            check_trx(report, required)
+
+        # Each class can be checked independently, and unrelated passing rows still count.
+        for class_name in required:
+            check([row for row in complete if row[0].rpartition(".")[0] == class_name], {class_name})
+        unrelated = f"{publication}.SomeOtherPassingTest"
+        complete.append((unrelated, unrelated, unrelated, "Passed"))
+        check(complete)
+
+        for number, (method, title, _, _) in enumerate(complete[:-1]):
+            others = complete[:number] + complete[number + 1:]
+            changed_title = title + "_changed"
+            wrong_method = method + "_changed"
+            wrong_class = f"{routing if method.startswith(publication) else publication}.{method.rpartition('.')[2]}"
+            for name, rows in {
+                "missing": others,
+                "skipped": others + [(method, title, title, "NotExecuted")],
+                "failed": others + [(method, title, title, "Failed")],
+                "duplicate": complete + [(method, title, title, "Passed")],
+                "definition changed": others + [(method, changed_title, title, "Passed")],
+                "result changed": others + [(method, title, changed_title, "Passed")],
+                "both titles changed": others + [(method, changed_title, changed_title, "Passed")],
+                "method changed": others + [(wrong_method, title, title, "Passed")],
+                "class changed": others + [(wrong_class, title, title, "Passed")],
+                "extra case of method": complete + [(method, changed_title, changed_title, "Passed")],
+                "extra conflicting definition": complete + [(wrong_method, title, title, "Passed")],
+            }.items():
+                with self.subTest(title=title, change=name), self.assertRaises(ValueError):
                     check(rows)
 
     def test_transfer(self):

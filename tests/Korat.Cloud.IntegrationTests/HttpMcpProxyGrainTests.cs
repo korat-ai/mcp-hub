@@ -951,10 +951,12 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
         Assert.Equal("sse-ok", responseJson.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
     }
 
-    // Eviction stops the notification stream at once and lets a running request finish. A change
-    // inside that request belongs to the request, so both still reach the app.
-    [Fact]
-    public async Task EvictAsync_KeepsAChangeAndTheReplyOfTheRunningRequest()
+    // Eviction lets a running request finish. The change inside its POST belongs to
+    // the request, so both the change and the reply still reach the app.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EvictAsync_KeepsTheRunningRequestsResultOrTerminalError(bool ended)
     {
         var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -963,6 +965,7 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
             var request = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
             if (request.GetProperty("method").GetString() == "initialize")
             {
+                ctx.Response.Headers["Mcp-Session-Id"] = "upstream";
                 ctx.Response.ContentType = "application/json";
                 await ctx.Response.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}""");
                 return;
@@ -973,26 +976,47 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
                 return;
             }
             Assert.Equal("tools/call", request.GetProperty("method").GetString());
+            Assert.Equal("read_runbook", request.GetProperty("params").GetProperty("name").GetString());
+            Assert.Equal("upstream", ctx.Request.Headers["Mcp-Session-Id"]);
             called.TrySetResult();
             await answer.Task.WaitAsync(ctx.RequestAborted);
+            if (ended)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
             ctx.Response.ContentType = "text/event-stream";
             await ctx.Response.WriteAsync("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n" +
-                "data: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}\n\n");
+                "data: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Synthetic rollback runbook\"}]}}\n\n");
         });
-        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, secret: null);
+        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, null);
         var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+        try
+        {
+            await proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes(
+                """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_runbook","arguments":{}}}"""),
+                connection, session, default);
+            await called.Task.WaitAsync(PushTimeout);
+            await proxy.EvictAsync();
+            answer.TrySetResult();
 
-        await proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"""),
-            connection, session, default);
-        await called.Task.WaitAsync(PushTimeout);
-        await proxy.EvictAsync();
-        answer.TrySetResult();
-
-        var change = JsonSerializer.Deserialize<JsonElement>((await writer.ReadNextAsync(PushTimeout)).Frame.Ciphertext.ToByteArray());
-        Assert.Equal("notifications/tools/list_changed", change.GetProperty("method").GetString());
-        var reply = JsonSerializer.Deserialize<JsonElement>((await writer.ReadNextAsync(PushTimeout)).Frame.Ciphertext.ToByteArray());
-        Assert.Equal(3, reply.GetProperty("id").GetInt32());
-        Assert.True(reply.TryGetProperty("result", out _));
+            if (!ended)
+            {
+                var change = JsonSerializer.Deserialize<JsonElement>((await writer.ReadNextAsync(PushTimeout)).Frame.Ciphertext.ToByteArray());
+                Assert.Equal("notifications/tools/list_changed", change.GetProperty("method").GetString());
+            }
+            var reply = JsonSerializer.Deserialize<JsonElement>((await writer.ReadNextAsync(PushTimeout)).Frame.Ciphertext.ToByteArray());
+            Assert.Equal(3, reply.GetProperty("id").GetInt32());
+            if (ended)
+                Assert.Equal("The MCP server ended this session.", reply.GetProperty("error").GetProperty("message").GetString());
+            else
+                Assert.Equal("Synthetic rollback runbook", reply.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
+        }
+        finally
+        {
+            answer.TrySetResult();
+            await proxy.CloseConsumerSessionAsync(session);
+        }
     }
 
     /// <summary>
