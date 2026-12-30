@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -236,13 +237,24 @@ class ProductSuiteTests(unittest.TestCase):
 
     def test_selecting_cli_runs_only_cli_and_requires_all_publisher_classes(self):
         project = "Korat.Cli.Tests"
+        self.assertCountEqual(PRODUCT_CASES[f"{project}.ConnectorOutputTests"], (
+            ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: True"),
+            ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: False"),
+        ))
+        self.assertCountEqual(PRODUCT_CASES[f"{project}.UnixConnectorOutputTests"], (
+            ("Nonblocking_output_handles_backpressure_and_reader_disconnect", "closeReader: True"),
+            ("Nonblocking_output_handles_backpressure_and_reader_disconnect", "closeReader: False"),
+        ))
         required = {
             f"{project}.MemberPublisherDispatchTests",
             f"{project}.SessionBridgeRoutingTests",
             f"{project}.ResolvedSpaceIdTests",
             f"{project}.PublisherProcessExitTests",
+            f"{project}.ConnectorOutputTests",
             f"{project}.ToolMetadataTests",
         }
+        if sys.platform in ("linux", "darwin"):
+            required.add(f"{project}.UnixConnectorOutputTests")
         with patch("check_product_tests.subprocess.run") as run:
             main(self.results, project=project, persistence_postgres_bin=self.pg_bin)
         self.spawn.assert_not_called()
@@ -260,6 +272,7 @@ class ProductSuiteTests(unittest.TestCase):
         required = {
             f"{project}.SpaceOverviewTests", f"{project}.SpaceMcpOAuth.KoratAuthorizeConsentPageTests",
             f"{project}.Auth.GitHubSigninFlowTests", f"{project}.Auth.PendingLinkConfirmTests",
+            f"{project}.Auth.EmailSignInPageTests",
         }
         with patch("check_product_tests.subprocess.run") as run:
             main(self.results, project=project)
@@ -477,6 +490,9 @@ esac""")
         self.assertIn("SpaceMcp.EmployeeActionFieldsTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberToolWitnessTests", SUITES[AUTH_PROJECT])
         self.assertIn("MemberToolWorkerTests", SUITES[AUTH_PROJECT])
+        self.assertIn("MagicLinkReturnPathMigrationTests", SUITES[AUTH_PROJECT])
+        self.assertIn("MagicLinkConcurrentIssueTests", SUITES[AUTH_PROJECT])
+        self.assertIn("PendingLinkBrowserTests", SUITES[AUTH_PROJECT])
         self.assertIn("SpaceMcp.MemberCatalogTests", SUITES[AUTH_PROJECT])
         self.assertIn("ToolMetadataTests", SUITES["Korat.Cli.Tests"])
 
@@ -1045,6 +1061,10 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         snapshot = f"{AUTH_PROJECT}.SpaceMcp.MemberToolSnapshotTests"
         storage = f"{PERSISTENCE_PROJECT}.MemberActivationStorageTests"
         grants = f"{PERSISTENCE_PROJECT}.GrantRepositoryTests"
+        prompts = f"{AUTH_PROJECT}.PendingLinkBrowserTests"
+        migration = f"{AUTH_PROJECT}.MagicLinkReturnPathMigrationTests"
+        concurrent = f"{AUTH_PROJECT}.MagicLinkConcurrentIssueTests"
+        email = f"{INTEGRATION_PROJECT}.Auth.EmailSignInPageTests"
         worker = f"{AUTH_PROJECT}.MemberToolWorkerTests"
         witness = f"{AUTH_PROJECT}.SpaceMcp.MemberToolWitnessTests"
         comparison = f"{AUTH_PROJECT}.SpaceMcp.MemberToolComparisonTests"
@@ -1059,8 +1079,29 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         policy = f"{AUTH_PROJECT}.SpaceMcp.MemberActionPolicyTests"
         rules = f"{AUTH_PROJECT}.SpaceMcp.MemberActionRulesTests"
         required = {web, snapshot, storage, grants, worker, witness, comparison, display, fields, overview,
-                    catalog, http, routing, recipient, policy, rules, definitions_class}
+                    catalog, http, routing, recipient, policy, rules, definitions_class, migration, concurrent, email, prompts}
         critical = [
+            (migration, 'ALinkSentBeforeAnUpdateOrARollbackStillWorks'),
+            (concurrent, 'ConcurrentRequestsForOneMailboxKeepFirstPageAndReleaseLockBeforeDelivery'),
+            (prompts, 'OpeningAnotherPageBeforeOrAfterADecisionKeepsItsOwnPrompt(provider: GitHub)'),
+            (prompts, 'OpeningAnotherPageBeforeOrAfterADecisionKeepsItsOwnPrompt(provider: KoratSso)'),
+            (prompts, 'AnExistingOrdinaryPromptStillOpensAndCanBeDismissed'),
+            (email, 'TheLinkOpensThePageInAnotherBrowser'),
+            (email, 'AnyOtherAddressLeadsToTheOverview(page: null)'),
+            (email, 'AnyOtherAddressLeadsToTheOverview(page: "https://evil.example/app/")'),
+            (email, 'AnyOtherAddressLeadsToTheOverview(page: "/connect/authorize?client_id=somebody-elses-app")'),
+            (email, 'AProviderSignInKeepsThePageThroughThatStepToo(provider: GitHub, page: "/app/approve/r1", expected: "/app/approve/r1")'),
+            (email, 'AProviderSignInKeepsThePageThroughThatStepToo(provider: Google, page: "/app/approve/r1", expected: "/app/approve/r1")'),
+            (email, 'AProviderSignInKeepsThePageThroughThatStepToo(provider: GitHub, page: "/connect/authorize?client_id=app", expected: "/connect/authorize?client_id=app")'),
+            (email, 'AProviderSignInKeepsThePageThroughThatStepToo(provider: Google, page: "/connect/authorize?client_id=app", expected: "/connect/authorize?client_id=app")'),
+            (email, 'AProviderSignInKeepsThePageThroughThatStepToo(provider: GitHub, page: "https://evil.example/app/", expected: "/app/")'),
+            (email, 'ALateDecisionResponseKeepsTheNewerPage(decision: "confirm")'),
+            (email, 'ALateDecisionResponseKeepsTheNewerPage(decision: "cancel")'),
+            (email, 'ThePageSurvivesTheStepThatLinksTwoAccounts'),
+            (email, 'RefusingThatStepLinksNothing_AndTheNextLetterOpensItsOwnPage'),
+            (email, 'APageTooLongForTheCookieIsDroppedAndTheStepStillWorks'),
+            (email, 'ADecisionInAnOlderTabLeavesTheNewerPageAlone(decision: "cancel")'),
+            (email, 'ADecisionInAnOlderTabLeavesTheNewerPageAlone(decision: "confirm")'),
             (web, 'RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody(telemetry: False, afterUpdate: False, transient: False)'),
             (web, 'RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody(telemetry: False, afterUpdate: True, transient: False)'),
             (web, 'RegisteredActionHttpLostConfirmationNeverRepeatsSourceOrBody(telemetry: True, afterUpdate: False, transient: False)'),
@@ -1182,6 +1223,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'ActionHttpRpcHiddenAndUnknownAreIdenticalAndNotificationHasNoWrite'),
             (grants, "ApproveAccessRequest_ReplacesAGrantOfAnotherDefinition_InPostgres"),
             (storage, 'MemberCombinedLatestMigrationTargetMatchesSnapshot'),
+            (storage, 'MagicLinkReturnPathPreservesEmployeeActionAndTransferHistory'),
             (storage, 'MemberCombinedUpgradePreservesActionHistoryAndSupportsBothFlags'),
             (storage, 'MemberCombinedUpgradeAcceptsOldAndNewPublisherRows'),
             (storage, 'MemberCombinedUpgradePreservesExistingOwnerFlagsWhenAddingEarlierEmployeeMigrations'),
@@ -1534,6 +1576,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns'),
             (web, 'ServiceHttpReconnectInvalidatesThePreviousToolList'),
             (web, 'ServiceHttpEndedActionRefusesOnceAndClosesItsOriginalSession'),
+            (web, 'ServiceHttpEndedRequestKeepsTheLastReplyWhileLinkedCancellationPropagates'),
+            (web, 'ServiceHttpWithdrawnActionStillClosesItsEndedOriginalSession'),
             (web, "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback"),
             (web, "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders"),
             (web, "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed"),
@@ -1703,6 +1747,9 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "MemberToolPublishedObservationReachesWorkerBeforeNotificationDelivery"),
             (web, "MemberToolChoiceSurvivesOnlyAnUnchangedQueue(change: False)"),
             (web, "MemberToolChoiceSurvivesOnlyAnUnchangedQueue(change: True)"),
+            (web, "ServiceHttpFinalReplyKeepsTheOriginalIdWhenTheToolStampExpires(expire: False)"),
+            (web, "ServiceHttpFinalReplyKeepsTheOriginalIdWhenTheToolStampExpires(expire: True)"),
+            (web, "ServiceHttpRefusalOfChangedLiveToolStillNeedsAValidStream"),
             (worker, "WitnessRequiresExactBindingAndLiveWorker"),
             (worker, "WitnessedPostsIsolateChangesBetweenGrants"),
             (definitions_class, "MemberActionHandoffRequiresTheExactActionAndChecksLocalStateLast"),

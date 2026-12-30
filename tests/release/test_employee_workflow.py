@@ -23,6 +23,7 @@ INTEGRATION_SUITES = {
     "SpaceMcpOAuth.KoratAuthorizeConsentPageTests",
     "Auth.GitHubSigninFlowTests",
     "Auth.PendingLinkConfirmTests",
+    "Auth.EmailSignInPageTests",
     "SpaceOverviewTests",
 }
 
@@ -107,6 +108,9 @@ class EmployeeWorkflowTests(unittest.TestCase):
             "tests/Korat.Cloud.IntegrationTests/SpaceMcpOAuth/KoratAuthorizeConsentPageTests.cs",
             "tests/Korat.Cloud.IntegrationTests/Auth/GitHubSigninFlowTests.cs",
             "tests/Korat.Cloud.IntegrationTests/Auth/PendingLinkConfirmTests.cs",
+            "tests/Korat.Cloud.IntegrationTests/Auth/EmailSignInPageTests.cs",
+            "tests/Korat.Auth.Tests/MagicLinkReturnPathMigrationTests.cs",
+            "tests/Korat.Auth.Tests/MagicLinkConcurrentIssueTests.cs",
             "tests/Korat.Cloud.IntegrationTests/SpaceOverviewTests.cs",
             "tests/Korat.Cloud.IntegrationTests/Korat.Cloud.IntegrationTests.csproj",
             "tests/release/check_product_tests.py",

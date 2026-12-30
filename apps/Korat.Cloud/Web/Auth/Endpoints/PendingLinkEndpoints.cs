@@ -14,7 +14,18 @@ public static class PendingLinkEndpoints
             ctx.Response.Headers.CacheControl = "private, no-store";
             var link = PendingLinkCookies.Read(ctx, pending);
             if (link is null) return Results.NotFound();
-            return Results.Ok(new { provider = link.Provider.ToString(), email = link.Email, displayName = link.DisplayName });
+            var provider = link.Provider.ToString();
+            if (link.WorkAppAttempt is not null)
+                return Results.Ok(new { provider, email = link.Email, displayName = link.DisplayName });
+            var promptId = link.PromptId?.ToString("N");
+            if (link.Provider == LoginProvider.KoratSso)
+                return Results.Ok(new { provider, email = link.Email, displayName = link.DisplayName, promptId });
+            return Results.Ok(new
+            {
+                provider, email = link.Email, displayName = link.DisplayName,
+                promptId,
+                returnUrl = IsSafeReturnUrl.Check(link.ReturnUrl) ? link.ReturnUrl : "/app/",
+            });
         }).RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy);
 
         app.MapPost("/api/auth/pending-link/confirm",
@@ -25,6 +36,8 @@ public static class PendingLinkEndpoints
                 return Results.BadRequest(new { error = "no-pending-link" });
             var link = PendingLinkCookies.Read(ctx, pending);
             if (link is null) return Results.BadRequest(new { error = "expired" });
+            if (!PendingLinkCookies.MatchesDisplayedPrompt(ctx, link))
+                return Results.BadRequest(new { error = "replaced" });
 
             var primaryEmail = await db.Users
                 .Where(u => u.Id == link.ExistingUserId && u.Status == UserStatus.Active)
@@ -97,6 +110,8 @@ public static class PendingLinkEndpoints
         app.MapPost("/api/auth/pending-link/cancel", async (HttpContext ctx, IPendingLinkService pending, CancellationToken ct) =>
         {
             var link = PendingLinkCookies.Read(ctx, pending);
+            if (!PendingLinkCookies.MatchesDisplayedPrompt(ctx, link))
+                return Results.BadRequest(new { error = link is null ? "expired" : "replaced" });
             if (link is null && PendingLinkCookies.HasWorkPrompt(ctx)) return Results.BadRequest(new { error = "expired" });
             if (link?.WorkAppAttempt is Guid attempt && ctx.RequestServices.GetService<WorkAppReturn>() is { } continuation)
                 await continuation.ForgetAsync(attempt, ct);

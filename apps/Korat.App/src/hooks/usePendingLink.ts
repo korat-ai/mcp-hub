@@ -4,6 +4,7 @@ import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queryKeys'
 
 type PendingLinkView = ReturnType<typeof queryKeys.pendingLink.view>
+type PendingLinkDecision = { promptId?: string | null; returnUrl?: string | null }
 
 export function usePendingLink(attempt: string | null, view: PendingLinkView) {
   return useQuery({
@@ -25,24 +26,20 @@ export function useConfirmPendingLink(
     ...immediateWrite,
     mutationKey: [...view, 'confirm'],
     gcTime: 0,
-    mutationFn: async () => {
-      const result = await api.auth.pendingLink.confirm(attempt)
+    mutationFn: async (decision?: PendingLinkDecision) => {
+      const result = await api.auth.pendingLink.confirm(attempt, decision?.promptId)
       // The continuation is ephemeral UI state, never mutation-cache data.
       if (attempt) onWorkConfirmed(result?.workReturnUrl)
     },
     // The confirmation page presents a localized error inline.
     onError: () => undefined,
     onSuccess: () => {
-      // After confirm the pending cookie is gone server-side: removeQueries (not
-      // invalidate) so an unmounting LinkConfirmPage doesn't trigger a guaranteed
-      // 404 refetch.
-      qc.removeQueries({ queryKey: view, exact: true })
-      // Reset (not invalidate) the space cache: if the user reached this page via
-      // an unauthenticated IdP redirect, the cache holds ApiError(401). Confirm
-      // issues a fresh session cookie, but AuthGate's useEffect would still see
-      // the stale error and bounce back to /signin. Reset clears the error so the
-      // next /api/space fetch fires fresh.
-      qc.resetQueries({ queryKey: queryKeys.space.all })
+      // An ordinary confirmation loads a new document, discarding the old cache.
+      // A work confirmation stays on the page to offer another sign-in.
+      if (attempt) {
+        qc.removeQueries({ queryKey: view, exact: true })
+        qc.resetQueries({ queryKey: queryKeys.space.all })
+      }
     },
   })
 }
@@ -53,7 +50,7 @@ export function useCancelPendingLink(attempt: string | null, view: PendingLinkVi
     ...immediateWrite,
     mutationKey: [...view, 'cancel'],
     gcTime: 0,
-    mutationFn: () => api.auth.pendingLink.cancel(attempt),
+    mutationFn: (decision?: PendingLinkDecision) => api.auth.pendingLink.cancel(attempt, decision?.promptId),
     // The confirmation page presents a localized error inline.
     onError: () => undefined,
     onSuccess: () => {

@@ -65,7 +65,11 @@ function SignInPage() {
   const [submittedEmail, setSubmittedEmail] = useState<string>()
 
   const errorMessage = getErrorMessage(error, t)
-  const hasReturnPage = Boolean(returnUrl) && returnUrl !== '/app/' && returnUrl !== '/app'
+  // Only a console path may be opened by an email link. Keep application consent
+  // requests and any query or fragment out of the email request.
+  const returnPath = returnUrl?.split(/[?#]/u, 1)[0]
+  const emailReturnPath = returnPath?.startsWith('/app/') ? returnPath : undefined
+  const emailLosesPage = Boolean(returnUrl) && returnPath !== '/app' && emailReturnPath === undefined
 
   const magicLink = useMagicLinkRequest()
   const signinOptions = useQuery({
@@ -87,7 +91,7 @@ function SignInPage() {
     // failures. Show the generic copy only when the request actually reached
     // the server; surface a retry hint on transport failure instead.
     magicLink.mutate(
-      { email },
+      { email, returnUrl: emailReturnPath },
       { onSuccess: () => setSubmittedEmail(email) },
     )
   }
@@ -111,7 +115,7 @@ function SignInPage() {
             </li>
             <li>{t.spamBefore}{' '}<span className="font-medium text-foreground">{t.spamAction}</span>{t.spamAfter}</li>
             <li>{t.wrongAddress}</li>
-            {hasReturnPage && <li>{t.returnFromEmail}</li>}
+            {emailLosesPage && <li>{t.returnFromEmail}</li>}
           </ul>
           <button
             type="button"
@@ -232,7 +236,7 @@ function SignInPage() {
           )}
         </form>
 
-        {hasReturnPage && (
+        {emailLosesPage && (
           <p className="signin-return">
             {showWorkSignIn ? t.returnAfterWithWorkSignIn : t.returnAfter}{' '}
             <Link to="/" className="underline underline-offset-2 hover:text-foreground">

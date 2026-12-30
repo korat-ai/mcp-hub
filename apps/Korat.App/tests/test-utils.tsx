@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { onTestFinished, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 /**
@@ -13,4 +14,15 @@ export function withQueryClient(children: ReactNode) {
     },
   });
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+}
+
+/** jsdom cannot load another page. Return the destinations requested by the browser instead. */
+export function catchPageLoads() {
+  const original = window.location;
+  const replace = vi.fn<(url: string) => void>();
+  const set = (value: unknown) =>
+    Object.defineProperty(window, 'location', { configurable: true, writable: true, value });
+  set({ ...original, replace });
+  onTestFinished(() => { set(original); });
+  return replace.mock.calls;
 }

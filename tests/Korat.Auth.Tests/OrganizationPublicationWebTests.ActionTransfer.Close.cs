@@ -3,6 +3,7 @@ using Grpc.Core;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
+using Korat.Domain.Persistence;
 using Korat.Persistence;
 using Korat.Relay.V1;
 using Microsoft.EntityFrameworkCore;
@@ -13,9 +14,13 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [SkippableFact]
     public Task ActionTransferWithdrawInsideCallbackDrainsOnlyOriginalRegistration() =>
+        CheckCallbackWithdrawalAsync(new IdleNotificationClock(DateTimeOffset.UtcNow));
+
+    private static Task CheckCallbackWithdrawalAsync(IdleNotificationClock clock) =>
         WithActionTransferAsync(async (source, queue, wire) =>
         {
             var ct = source.Token;
+            await clock.WaitForTimerAsync(MemberDispatchProtocol.RenewAfter, ct);
             var offer = QueuedOffer(await QueuedTicketAsync(source), 561);
             var original = Assert.IsType<SessionRoutingTable.AgentStreamRegistration>(queue.ReplyRegistration);
             var beforeWithdrawal = NewStopSignal();
@@ -106,13 +111,42 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Empty(replacementWriter.Typed);
                 Assert.Empty(replacementWriter.Ordinary);
                 queue.AssertNoOrdinaryReply();
+
+                // The replay above deliberately reused the old session id to
+                // isolate receiver identity. A new backend has its own id.
+                replacement.UnbindBackend(offer.Evidence.SessionId);
+                var next = SessionId.New();
+                Assert.True(replacement.TryBindBackend(next.Value));
+                var notice = new TaskCompletionSource<GatewayToNodeMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+                await using var observation = await wire.Observer.SubscribeConnectionAsync(address, (message, _) =>
+                {
+                    notice.TrySetResult(message);
+                    return Task.CompletedTask;
+                }, ct);
+                clock.Advance(MemberDispatchProtocol.RenewAfter);
+                var close = Assert.IsType<CloseSession>((await notice.Task.WaitAsync(ct)).CloseSession);
+                Assert.Equal(offer.Evidence.SessionId, close.SessionId);
+                Assert.Equal("upstream_notifications_unavailable", close.Reason);
+
+                // Same sender, subject and ordered reader. Wait for the actual
+                // write, so broker receipt alone cannot satisfy the assertion.
+                var marker = new GatewayToNodeMessage
+                {
+                    PayloadLimitExceeded = new PayloadLimitExceeded { SessionId = next.Value, LimitName = "per_message_limit" }
+                };
+                Assert.True(await wire.Sender.SendToConnectionAsync(address, marker, ct));
+                await replacementWriter.Written.Task.WaitAsync(ct);
+                Assert.Equal(marker, Assert.Single(replacementWriter.Ordinary));
+                Assert.Empty(replacementWriter.Typed);
+                Assert.True(replacement.IsActive);
+                queue.AssertNoOrdinaryReply();
             }
             finally
             {
                 replacement.Close();
                 await replacement.Cleanup.WaitAsync(ct);
             }
-        });
+        }, notificationClock: clock);
 
     [Fact]
     public Task ActionTransferLocalCallbackUnregisterDoesNotCloseReplacement() =>
@@ -336,6 +370,7 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed class ReplacementActionWriter : IAsyncStreamWriter<GatewayToNodeMessage>, IMemberActionReplyWriter
     {
         internal ConcurrentQueue<MemberActionReply> Typed { get; } = new();
+        internal TaskCompletionSource Written { get; } = NewStopSignal();
         internal ConcurrentQueue<GatewayToNodeMessage> Ordinary { get; } = new();
         public WriteOptions? WriteOptions { get; set; }
 
@@ -344,6 +379,7 @@ public sealed partial class OrganizationPublicationWebTests
         public Task WriteAsync(GatewayToNodeMessage message, CancellationToken ct)
         {
             Ordinary.Enqueue(message);
+            Written.TrySetResult();
             return Task.CompletedTask;
         }
 
