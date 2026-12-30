@@ -130,6 +130,13 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   wait for each other in PostgreSQL. [Migration tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverMigration.cs)
   exercise concurrent reservations, older snapshots, incomplete schema and
   refusal to lose history.
+- [Registration during removal](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverRegistration.cs)
+  holds the original subscription while the employee withdraws or loses an
+  assignment. When registration is cancelled before the transport returns,
+  the late subscription is disposed once. The receiver still needs its own
+  confirmation after recovery. Replies to a colleague and a newly approved
+  connection cannot settle that earlier registration. This test uses
+  PostgreSQL and a controlled transport in one process.
 - [Recovery tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverRecovery.cs)
   separate a missing start reply from a lost confirmation before or after commit.
   [Retry tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverRetry.cs)
@@ -150,8 +157,17 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   A fresh worker with an empty registry gets a matching close from the simulated
   peer in both cases. Without the receipt, the owner still sees a pending
   confirmation with a scheduled retry. With it, exactly one completion event
-  is recorded. These checks
-  do not cover broker delivery, an installed client or a database outage.
+  is recorded.
+- The [live receiver test](../../tests/release/EmployeeProcesses/ReceiverExitNeighbors.cs)
+  keeps two routes in the supervising process. The owner revokes the first
+  approval and issues a new one to the same employee. The colleague and
+  the newly approved employee receive distinct replies before the original
+  receiver exits. Its index is closed, its local subscription is still
+  active and there is no receipt. Another receiver on the new
+  approval then closes and records its own receipt. After recovery, the same
+  two routes receive fresh replies and the original removal still needs
+  confirmation. These process checks use a synthetic transport and recording
+  writers. They do not cover broker delivery, an installed client or a database outage.
 - [The broker exercise](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverBroker.cs)
   uses a real broker with three connections and local routing tables. The
   [two web hosts](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.CrossHostResponse.cs)

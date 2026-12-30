@@ -1,6 +1,7 @@
 import { createFileRoute, Outlet, Link, useNavigate } from '@tanstack/react-router';
 import { formatMessage, useLocale } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
+import { accessMessages } from '@/i18n/access';
 import { registryMessages } from '@/i18n/registry';
 import { statusMessages } from '@/i18n/status';
 import { useContext, useMemo } from 'react';
@@ -24,7 +25,7 @@ import { useDeleteServer } from '@/hooks/useDeleteServer';
 import { useReconnectServer } from '@/hooks/useReconnectServer';
 import { useAtChildRoute } from '@/hooks/useAtChildRoute';
 import { getIdValue } from '@/lib/api';
-import { spaceMcpEndpoint } from '@/lib/spaceMcpEndpoint';
+import { personalMcpEndpoint } from '@/lib/spaceMcpEndpoint';
 import { shortId } from '@/lib/format';
 import { rowClickProps } from '@/lib/a11y';
 import { computeSkew, deriveServerAvailability } from '@/lib/presence';
@@ -114,7 +115,7 @@ function ServersList({ space, hideRequests, onRetry }: {
     );
   }
 
-  const endpoint = spaceMcpEndpoint(window.location.origin, getIdValue(space.data.id));
+  const endpoint = personalMcpEndpoint(window.location.origin);
   const connectCard = <div className="registry-connect"><AgentConnectCard endpoint={endpoint} /></div>;
 
   if (space.data.mcpServers.length === 0) {
@@ -219,12 +220,17 @@ function ServersList({ space, hideRequests, onRetry }: {
                               search={{ server: serverId }} className="registry-entity-name" />
                           </span>
                           <div className="registry-meta">
-                            {cloud ? <>{m.transport === 'http_cloud' && <><span>HTTP</span> · </>}<span title={t.cloudTerminatedHint}>{t.cloudTerminated}</span></>
+                            {cloud ? <>{m.transport === 'http_cloud' && <><span>HTTP</span> · </>}<span title={accessMessages[locale].cloudSessionHint}>{t.cloudTerminated}</span></>
                               : <>{m.transport && <><span>{m.transport === 'Stdio' ? 'stdio' : m.transport}</span> · </>}<span onClick={(e) => e.stopPropagation()}>
                                 <EntityLink name={m.publisherNodeName ?? undefined} rawId={publisherNodeId}
                                   to="/nodes/$name" params={{ name: publisherNodeId }} />
                               </span></>}
                           </div>
+                          {typeof m.encryptedOnly === 'boolean' && (
+                            <div className="registry-meta">
+                              {m.encryptedOnly ? t.encryptionRequired : t.encryptionNotRequired}
+                            </div>
+                          )}
                         </div>
                       </div>
                       {pending.map((request) => {

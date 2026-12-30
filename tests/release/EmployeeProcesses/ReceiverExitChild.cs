@@ -12,49 +12,98 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    // Only the synthetic opening identity crosses this private handshake.
+    private sealed record ReceiverNeighborPlan(string Database, DateTimeOffset Now, MemberServicePin Pin, string Consumer);
+
     private static async Task<int> PrepareReceiverExitAsync(string stage)
     {
+        if (stage == "neighbors")
+        {
+            var plan = JsonSerializer.Deserialize<ReceiverNeighborPlan>(await AwaitSignalAsync("neighbors.plan"))!;
+            Assert.Matches("^korat_orleans_[0-9a-f]{32}$", plan.Database);
+            var address = new NpgsqlConnectionStringBuilder(RequireProcessFixture()) { Database = plan.Database, Pooling = false };
+            var clock = new ReviewClock { Now = plan.Now };
+            await using var host = BuildActivationProvider(address.ConnectionString, clock);
+            var databases = host.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+            var policy = new MemberServicePolicy(host.GetRequiredService<IServiceScopeFactory>(), clock);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var receiver = Assert.IsType<MemberReceiverReservation>(await policy.ReserveReceiverAsync(
+                plan.Pin, new(plan.Consumer), MintIntentHandle(), deadline.Token));
+            await HoldReceiverExitAsync(stage, receiver, databases, databases, plan.Pin.ActivationId, async () =>
+            {
+                Signal("neighbors.registered", "active");
+                Assert.Equal("revoked", await AwaitSignalAsync("neighbors.close", 45));
+            }, deadline.Token);
+            return 5;
+        }
+
         await WithApprovedOpeningAsync(async opening =>
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            var ct = deadline.Token;
-            var handle = MintIntentHandle();
-            var receiver = await ReserveReceiverAsync(opening, handle, ct);
-            Assert.True(await receiver.StartAsync(ct));
-            var target = Assert.IsType<MemberTransferTarget>(receiver.TransferTarget);
-            var reached = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
-            async Task PauseAsync(CancellationToken token)
-            {
-                // Both callbacks have seen the original subscription return. Only one
-                // has saved the receipt. Hold the callback past the router's own wait.
-                if (stage == "after") await receiver.ConfirmAsync(token);
-                reached.SetResult(token);
-                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-            }
+            var receiver = await ReserveReceiverAsync(opening, MintIntentHandle(), deadline.Token);
+            await HoldReceiverExitAsync(stage, receiver, opening.ReceiverDatabases, opening.Databases,
+                opening.Pin.ActivationId, opening.Withdraw, deadline.Token);
+        });
+        return 5;
+    }
 
-            var inspector = new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance);
-            await using var routes = new SessionRoutingTable(new NullRelayBackplane(), null!, inspector,
-                _ => throw new NotSupportedException(), _ => throw new NotSupportedException(),
-                NullLogger<SessionRoutingTable>.Instance, new MemberTransferStore(opening.ReceiverDatabases));
-            var original = routes.BeginMemberStreamRegistration(SpaceMcpConsumerIdentity.SyntheticConnectionId(handle),
-                new NatsRecipientIntegrationTests.RecordingWriter(), ct, receiver with { ConfirmAsync = PauseAsync });
-            await original.Registered.WaitAsync(ct);
+    private static SessionRoutingTable ReceiverExitRoutes(IDbContextFactory<KoratDbContext> databases)
+    {
+        var inspector = new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance);
+        return new SessionRoutingTable(new NullRelayBackplane(), null!, inspector,
+            _ => throw new NotSupportedException(), _ => throw new NotSupportedException(),
+            NullLogger<SessionRoutingTable>.Instance, new MemberTransferStore(databases));
+    }
+
+    private static async Task HoldReceiverExitAsync(string stage, MemberReceiverReservation receiver,
+        IDbContextFactory<KoratDbContext> routesDb, IDbContextFactory<KoratDbContext> witness, Guid activation,
+        Func<Task> withdraw, CancellationToken ct)
+    {
+        Assert.True(await receiver.StartAsync(ct));
+        var target = Assert.IsType<MemberTransferTarget>(receiver.TransferTarget);
+        var reached = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task PauseAsync(CancellationToken token)
+        {
+            // Both cleanup cases have seen the original subscription return. Only one
+            // has saved the receipt. Hold the callback past the router's own wait.
+            if (stage == "after") await receiver.ConfirmAsync(token);
+            reached.SetResult(token);
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        }
+
+        await using var routes = ReceiverExitRoutes(routesDb);
+        // For the active-route case, only the supervisor can end this subscription.
+        // A setup deadline firing during its database read must not trigger disposal.
+        var live = stage == "neighbors";
+        var lifetime = live ? CancellationToken.None : ct;
+        var original = routes.BeginMemberStreamRegistration(SpaceMcpConsumerIdentity.SyntheticConnectionId(target.Handle),
+            new NatsRecipientIntegrationTests.RecordingWriter(), lifetime,
+            live ? receiver : receiver with { ConfirmAsync = PauseAsync });
+        await original.Registered.WaitAsync(ct);
+        Assert.True(original.IsActive);
+        await withdraw();
+        await receiver.CloseIndexAsync(ct);
+        if (live)
+        {
+            // The index is closed. Lose the process with the local subscription still present.
             Assert.True(original.IsActive);
-            await opening.Withdraw();
-            await receiver.CloseIndexAsync(ct);
+            Assert.False(original.Cleanup.IsCompleted);
+        }
+        else
+        {
             original.Close();
             var budget = await reached.Task.WaitAsync(ct);
             await original.Cleanup.WaitAsync(ct);
             Assert.True(budget.IsCancellationRequested);
             Assert.False(original.IsActive);
-            var work = await ReadOpeningEvidenceProgressAsync(opening, ct);
-            await using var db = await opening.Databases.CreateDbContextAsync(ct);
-            var ready = new ReceiverExitReady(Environment.ProcessId, db.Database.GetDbConnection().Database,
-                work.OrganizationId, opening.Pin.ActivationId, handle, target.ReceiverId);
-            Signal(ReceiverReadyFile(stage), JsonSerializer.Serialize(ready));
-            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
-        });
-        return 5;
+        }
+        await using var db = await witness.CreateDbContextAsync(ct);
+        var work = await db.Set<MemberInvalidationProgress>().AsNoTracking().SingleAsync(p => p.ActivationId == activation, ct);
+        var ready = new ReceiverExitReady(Environment.ProcessId, db.Database.GetDbConnection().Database,
+            work.OrganizationId, activation, target.Handle, target.ReceiverId);
+        if (live) Assert.True(original.IsActive && !original.Cleanup.IsCompleted);
+        Signal(ReceiverReadyFile(stage), JsonSerializer.Serialize(ready));
+        await Task.Delay(Timeout.InfiniteTimeSpan, lifetime);
     }
 
     private static async Task<int> ResumeReceiverExitAsync(string stage)
@@ -93,6 +142,10 @@ public sealed partial class OrganizationPublicationWebTests
             var turn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));
             Assert.True(turn.Saved);
             Assert.Equal((ready.Organization, ready.Activation), (turn.OrganizationId, turn.ActivationId));
+            // The runner catches failed close calls. Do not let an unexpected
+            // call against a live neighbor disappear into a pending result.
+            Assert.Equal(0, turn.Page.Unknown);
+            Assert.Equal(0, turn.Page.BackendAttempts);
             pending += turn.Page.PendingReceivers;
             drained += turn.Page.DrainedReceivers;
             if (!turn.PassEnded) continue;

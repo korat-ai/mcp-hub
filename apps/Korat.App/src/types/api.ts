@@ -74,6 +74,8 @@ export interface McpServerDto {
   id: IdValue;
   displayName: string;
   status: McpServerStatus;
+  /** Publisher requirement only. Older Hubs may omit this field. */
+  encryptedOnly?: boolean | null;
   /**
    * Increment 1 (HTTP MCP direct-to-Space): null for an `http_cloud` server — it has no
    * publisher node at all (PublisherNodeId is "" server-side by design, projected as null).
@@ -660,6 +662,8 @@ export interface CliTokenDto {
 
 export interface SessionDto {
   id: IdValue;
+  /** End-to-end mode reported for this session, independent of the server requirement. */
+  encrypted?: boolean | null;
   /** Raw agent-client id (Agent-DX: id-based cross-nav to /grants?agent=). */
   consumerId: string;
   /** Resolved agent display name. Fall back to short session id if absent. */

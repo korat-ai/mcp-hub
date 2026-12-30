@@ -161,7 +161,8 @@ PRODUCT_CASES = {
         "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
         "ReceiverFrameOwnerRemovalWithholdsQueuedDataWhilePeerContinuesOverNats",
         *(("ReceiverRegistrationKeepsRemovalPendingUntilTheOriginalInboxReturns", f'self: {self_removal}, setup: "{setup}"')
-          for self_removal in (False, True) for setup in ("before stop", "after stop", "failed unsubscribe")),
+          for self_removal in (False, True)
+          for setup in ("before stop", "after stop", "failed unsubscribe", "cancelled registration")),
         "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet",
         "EmployeeGrantReviewKeepsIndependentAppsWithoutAnOpenSessionAndClosesExactOldCards",
         "EmployeeGrantReviewRequiresTheExactRegisteredPilotScope",
