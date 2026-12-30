@@ -1,0 +1,35 @@
+name: Try what holds the file of an update
+on:
+  push:
+    branches: [claude/try-update-in-use]
+permissions:
+  contents: read
+jobs:
+  try:
+    name: ${{ matrix.what }} ${{ matrix.copy }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [loop, upgrade]
+        copy: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+      - shell: pwsh
+        run: Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled, OnAccessProtectionEnabled, IoavProtectionEnabled | Format-List; Get-MpPreference | Select-Object ExclusionPath, DisableRealtimeMonitoring | Format-List
+      - shell: bash
+        env:
+          WHAT: ${{ matrix.what }}
+        run: |
+          export "DOTNET_ROOT_$RUNNER_ARCH=$DOTNET_ROOT"
+          if [ "$WHAT" = loop ]; then export FILTER='FullyQualifiedName~ExchangeLoop' REPEAT=1; else export FILTER='FullyQualifiedName~Without_a_service_it_creates' REPEAT=60; fi
+          tests/update/check_update.sh || echo "something failed"
+          cat "$RUNNER_TEMP/exchange.txt" || echo "nothing was refused"

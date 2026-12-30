@@ -29,8 +29,8 @@ internal static partial class ProgramExchange
                 file.Flush(flushToDisk: true);
             }
             // Windows only takes the name from a program that runs when it has another one.
-            if (!CreateHardLinkW(previous, program, 0)) throw new Win32Exception();
-            Rename(next, program);
+            Measure("link", () => { if (!CreateHardLinkW(previous, program, 0)) throw new Win32Exception(); }, next, program);
+            Measure("rename", () => Rename(next, program), next, program);
         }
         catch
         {
@@ -39,6 +39,77 @@ internal static partial class ProgramExchange
             throw;
         }
     }
+
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<string> Seen = new();
+
+    private static void Measure(string step, Action action, string next, string program)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                action();
+                if (attempt > 1) Say($"{step} worked at attempt {attempt} after {clock.ElapsedMilliseconds} ms");
+                return;
+            }
+            catch (Win32Exception ex)
+            {
+                if (attempt == 1 || attempt % 50 == 0)
+                    Say($"{step} attempt {attempt} at {clock.ElapsedMilliseconds} ms: {ex.NativeErrorCode} at {_where}; new: {Holders(next)}; program: {Holders(program)}");
+                if (clock.ElapsedMilliseconds > 20000) throw;
+                Thread.Sleep(10);
+            }
+        }
+    }
+
+    private static void Say(string line)
+    {
+        Seen.Enqueue(line);
+        Console.Error.WriteLine("EXCHANGE " + line);
+        try { File.AppendAllText(Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP") ?? Path.GetTempPath(), "exchange.txt"), $"{DateTime.UtcNow:O} {line}\n"); } catch (IOException) { }
+    }
+
+    private static string _where = "";
+
+    private static string Holders(string file)
+    {
+        var key = new StringBuilder(64);
+        if (RmStartSession(out var session, 0, key) != 0) return "?";
+        try
+        {
+            if (RmRegisterResources(session, 1, [file], 0, 0, 0, 0) != 0) return "?";
+            uint count = 0, reasons = 0;
+            var code = RmGetList(session, out var needed, ref count, null, ref reasons);
+            if (needed == 0) return $"nobody ({code})";
+            var found = new ProcessInfo[needed];
+            count = needed;
+            code = RmGetList(session, out needed, ref count, found, ref reasons);
+            return code + ": " + string.Join(", ", found.Take((int)count).Select(p => $"{p.Id} {p.App}"));
+        }
+        finally { RmEndSession(session); }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessInfo
+    {
+        public uint Id;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Started;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string App;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+        public int Type;
+        public uint Status, Session;
+        [MarshalAs(UnmanagedType.Bool)] public bool Restartable;
+    }
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    private static extern int RmStartSession(out uint session, int flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll")]
+    private static extern int RmEndSession(uint session);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    private static extern int RmRegisterResources(uint session, uint files, string[] names, uint apps, nint ids, uint services, nint serviceNames);
+    [DllImport("rstrtmgr.dll")]
+    private static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] ProcessInfo[]? found, ref uint reasons);
 
     /// <summary>Removes what earlier updates have left. A program that still runs cannot be removed yet.</summary>
     public static void RemoveLeftovers(string program)
@@ -73,7 +144,10 @@ internal static partial class ProgramExchange
         name.CopyTo(info, length + sizeof(int));
 
         using var file = CreateFileW(from, delete, shareAll, 0, openExisting, 0, 0);
-        if (file.IsInvalid || !SetFileInformationByHandle(file, fileRenameInfoEx, info, info.Length)) throw new Win32Exception();
+        _where = "open new";
+        if (file.IsInvalid) throw new Win32Exception();
+        _where = "replace";
+        if (!SetFileInformationByHandle(file, fileRenameInfoEx, info, info.Length)) throw new Win32Exception();
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
