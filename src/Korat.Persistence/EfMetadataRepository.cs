@@ -2,6 +2,7 @@ using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Korat.Persistence;
 
@@ -79,7 +80,13 @@ public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContex
             // reasoning as EncryptedSecret immediately above) — guard it the same way.
             db.Entry(existing).Property(x => x.EncryptedOAuthToken).IsModified = false;
         }
-        await db.SaveChangesAsync(cancellationToken);
+        try { await db.SaveChangesAsync(cancellationToken); }
+        // Two servers can get the same name at once. Each has looked for the other one before.
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_McpServers_SpaceId_DisplayName" })
+        {
+            throw new KoratDomainException(KoratErrorCode.DuplicateServerName);
+        }
     }
 
     public async Task<McpServer?> GetMcpServerAsync(McpServerId serverId, CancellationToken cancellationToken = default)
@@ -276,6 +283,21 @@ public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContex
             return;
         record.EncryptedOAuthToken = null;
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<bool> ReplaceMcpServerOAuthTokenAsync(McpServerId id, string expected, string? ciphertext, CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+        var rows = db.McpServers.Where(s => s.Id == id.Value && s.EncryptedOAuthToken == expected);
+        if (db.Database.IsRelational())
+            return await rows.ExecuteUpdateAsync(set => set.SetProperty(s => s.EncryptedOAuthToken, ciphertext), cancellationToken) == 1;
+
+        var record = await rows.SingleOrDefaultAsync(cancellationToken);
+        if (record is null)
+            return false;
+        record.EncryptedOAuthToken = ciphertext;
+        await db.SaveChangesAsync(cancellationToken);
+        return true;
     }
 
     public async Task AddTombstoneAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, Korat.Domain.Auth.UserId userId, CancellationToken cancellationToken = default)

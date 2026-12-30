@@ -1,7 +1,9 @@
 import { createContext, useCallback, useEffect, useLayoutEffect, useState } from 'react';
-import { matchQuery, useQueryClient, type QueryState } from '@tanstack/react-query';
-import { ApiError } from '@/lib/api';
+import { matchQuery, useQueryClient, type QueryState, type QueryClient } from '@tanstack/react-query';
+import { ApiError, getIdValue } from '@/lib/api';
 import { queryKeys } from '@/lib/queryKeys';
+import type { MeDto, SpaceDto } from '@/types/api';
+import type { PersonalRevokeReceiptGate } from '@/hooks/personalWorkspace';
 
 export const ServerCreateWorkspace = createContext<{
   available: boolean;
@@ -21,7 +23,38 @@ export const ServerCreateWorkspace = createContext<{
   formResetCount: 0, displayName: '', setDisplayName: () => undefined,
 });
 
+/** Write results belong to the authenticated viewer and Space that submitted them. */
+export function isCurrentServerWorkspace(client: QueryClient, scope?: string): boolean {
+  const me = client.getQueryState<MeDto>(queryKeys.auth.me());
+  const space = client.getQueryState<SpaceDto>(queryKeys.space.all);
+  if (!scope || me?.status !== 'success' || space?.status !== 'success' || !me.data || !space.data) return false;
+  if (space.data.viewerId !== undefined && space.data.viewerId !== me.data.userId) return false;
+  return scope === JSON.stringify([me.data.userId, getIdValue(space.data.id)]);
+}
+
+/**
+ * During a paired recheck both old query values can still look successful. Deliver
+ * an edit result only after the shell has confirmed that pair, and only to its owner.
+ */
+export function deliverServerResult(
+  gate: PersonalRevokeReceiptGate | null, isCurrent: () => boolean, deliver: () => void, unavailable?: () => void,
+): () => void {
+  if (gate?.availability === 'restoring') {
+    const unsubscribe = gate.subscribe((availability) => {
+      if (availability === 'restoring') return;
+      unsubscribe();
+      if (availability === 'ready' && isCurrent()) deliver();
+      else unavailable?.();
+    });
+    return unsubscribe;
+  }
+  if (gate?.availability === 'ready' && isCurrent()) deliver();
+  else unavailable?.();
+  return () => {};
+}
+
 type DraftSession = {
+  formPath: string;
   lifetime: symbol;
   shellKey?: string;
   scope?: string;
@@ -43,11 +76,11 @@ function refreshed(before: QueryState | undefined, after: QueryState | undefined
 }
 
 /** Keeps the display name and its revalidation together across changes to
- * the shell's viewer key. Only the committed new-server route owns a draft. */
+ * the shell's viewer key. Only a committed server form route owns a draft. */
 export function useServerCreateDraftSession({
-  active, available, fetching, pending, profileFailed, ownerId, spaceId, viewerId, refetch,
+  formPath, available, fetching, pending, profileFailed, ownerId, spaceId, viewerId, refetch,
 }: {
-  active: boolean;
+  formPath?: string;
   available: boolean;
   fetching: boolean;
   pending: boolean;
@@ -58,11 +91,12 @@ export function useServerCreateDraftSession({
   refetch: () => Promise<unknown>;
 }) {
   const client = useQueryClient();
+  const active = !!formPath;
   const [session, setSession] = useState<DraftSession>();
   const scope = ownerId && spaceId && (viewerId === undefined || viewerId === ownerId)
     ? JSON.stringify([ownerId, spaceId]) : undefined;
   const shellKey = viewerId ?? spaceId;
-  const displayName = active && session?.scope === scope ? session?.displayName ?? '' : '';
+  const displayName = active && session?.formPath === formPath && session.scope === scope ? session.displayName : '';
   const outage = session?.outage;
   const lifetime = session?.lifetime;
   const retrying = !!session?.request;
@@ -71,8 +105,8 @@ export function useServerCreateDraftSession({
 
   if (!active) {
     if (session) setSession(undefined);
-  } else if (!session) {
-    setSession({ lifetime: Symbol(), shellKey, scope, displayName: '', formResetCount: 0, confirmedReads: 0 });
+  } else if (session?.formPath !== formPath) {
+    setSession({ formPath, lifetime: Symbol(), shellKey, scope, displayName: '', formResetCount: 0, confirmedReads: 0 });
   } else {
     let nextOutage = outage;
     if (!available && (spaceId !== undefined || outage) && outage?.available !== false) {

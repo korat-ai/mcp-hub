@@ -153,6 +153,69 @@ public sealed class PublicationSourceRevisionTests
             Assert.Equal(rotatedCiphertext, savedCiphertext);
         });
 
+    [Fact]
+    public Task HttpCloudRename_NeedsAFreshPublicationEvenWhenTheNameComesBack() =>
+        WithRepositoryAsync(async (repository, db) =>
+        {
+            var server = NewHttpServer(SpaceId.New(), "Synthetic HTTP tool");
+            await repository.UpsertMcpServerAsync(server);
+            var original = await ReadPublishedAsync(db, server);
+
+            server.DisplayName = "Renamed HTTP tool";
+            await repository.UpsertMcpServerAsync(server);
+            var renamed = await ReadPublishedAsync(db, server);
+            Assert.Equal("Renamed HTTP tool", renamed.Server.DisplayName);
+            Assert.NotEqual(original.Revision, renamed.Revision);
+
+            server.DisplayName = original.Server.DisplayName;
+            await repository.UpsertMcpServerAsync(server);
+            var restored = await ReadPublishedAsync(db, server);
+            Assert.NotEqual(renamed.Revision, restored.Revision);
+            Assert.NotEqual(original.Revision, restored.Revision);
+        });
+
+    [Fact]
+    public Task ARefusedHttpEdit_KeepsThePublicationUntilTheRetrySucceeds() =>
+        WithRepositoryAsync(async (repository, db) =>
+        {
+            var server = NewHttpServer(SpaceId.New(), "Reports");
+            var other = NewHttpServer(server.SpaceId, "Notes");
+            await repository.UpsertMcpServerAsync(server);
+            await repository.UpsertMcpServerAsync(other);
+            var original = await ReadPublishedAsync(db, server);
+            var neighbor = await ReadPublishedAsync(db, other);
+
+            var edit = server.Copy();
+            edit.DisplayName = other.DisplayName;
+            edit.AuthMode = McpServerAuthModes.Bearer;
+            var error = await Assert.ThrowsAsync<KoratDomainException>(() => repository.UpsertMcpServerAsync(edit));
+            Assert.Equal(KoratErrorCode.DuplicateServerName, error.Code);
+            var refused = await ReadPublishedAsync(db, server);
+            Assert.Equal(original.Revision, refused.Revision);
+            Assert.Equal(server.DisplayName, refused.Server.DisplayName);
+            Assert.Equal(McpServerAuthModes.None, refused.Server.AuthMode);
+
+            edit.DisplayName = server.DisplayName;
+            await repository.UpsertMcpServerAsync(edit);
+            var changed = await ReadPublishedAsync(db, server);
+            Assert.NotEqual(original.Revision, changed.Revision);
+            Assert.Equal(McpServerAuthModes.Bearer, changed.Server.AuthMode);
+            Assert.Equal(neighbor.Revision, (await ReadPublishedAsync(db, other)).Revision);
+        });
+
+    private static McpServer NewHttpServer(SpaceId spaceId, string name) => new()
+    {
+        Id = McpServerId.New(),
+        SpaceId = spaceId,
+        PublisherNodeId = new NodeId(string.Empty),
+        DisplayName = name,
+        Transport = McpServerTransports.HttpCloud,
+        RemoteUrl = "https://fixture.invalid/mcp",
+        AuthMode = McpServerAuthModes.None,
+        CreatedAt = PublishedAt,
+        UpdatedAt = PublishedAt,
+    };
+
     private static McpServer NewStdioServer() => new()
     {
         Id = McpServerId.New(),
