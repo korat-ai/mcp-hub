@@ -213,14 +213,15 @@ public sealed partial class HttpMcpProxyGrain
     }
 
     private async Task<PushOutcome> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes,
-        MemberToolDispatchStamp? evidence, bool finalReply, CancellationToken notification)
+        MemberToolDispatchStamp? evidence, bool finalReply, CancellationToken notification, bool isReply)
     {
         // A retiring GET can cancel admission, never the agent's already admitted gRPC write.
         var write = consumer.Employee ? consumer.Lifetime.Token : CancellationToken.None;
         var admission = notification.CanBeCanceled ? notification : write;
+        var localWrite = new SessionRoutingTable.HttpLocalWrite(write, isReply);
         if (!consumer.Employee)
             return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-                bytes, admission, null, localWriteToken: write)).WaitAsync(consumer.Lifetime.Token)
+                bytes, admission, null, localWrite: localWrite)).WaitAsync(consumer.Lifetime.Token)
                 ? PushOutcome.Delivered : PushOutcome.Undeliverable;
 
         // Authorization happens inside routing after the local writer wait,
@@ -237,7 +238,7 @@ public sealed partial class HttpMcpProxyGrain
         }
 
         var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-            bytes, admission, token => consumer.Own(Authorize(token)), localWriteToken: write))
+            bytes, admission, token => consumer.Own(Authorize(token)), localWrite: localWrite))
             .WaitAsync(consumer.Lifetime.Token);
         if (denied) await RetireTransportAsync(consumer, notification: notification);
         if (changed) return PushOutcome.WitnessChanged;

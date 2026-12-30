@@ -343,8 +343,7 @@ public sealed partial class HttpMcpProxyGrain(
                         // A POST can end this session while the GET is waiting for a writer or
                         // an output check. Observe the reader lifetime even before linked callbacks run.
                         delivered = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!,
-                            notification.ToUtf8Bytes(), notification: source == HttpMethod.Get
-                                ? consumer!.NotificationLifetime.Token : default) == PushOutcome.Delivered;
+                            notification.ToUtf8Bytes(), notificationSource: source) == PushOutcome.Delivered;
                     }
                     finally
                     {
@@ -1189,8 +1188,10 @@ public sealed partial class HttpMcpProxyGrain(
     /// </summary>
     private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId,
         ConsumerUpstream consumer, WorkerResponse response, QueuedFrame? frame = null,
-        CancellationToken notification = default)
+        HttpMethod? notificationSource = null)
     {
+        // Notifications inside a POST and on a GET are both distinct from the worker's reply.
+        var notification = notificationSource == HttpMethod.Get ? consumer.NotificationLifetime.Token : default;
         // GET and POST may now push concurrently. Serialize both accounting and delivery so
         // neither can undercount the shared budget or race the connection's stream writer.
         var pushToken = notification.CanBeCanceled ? notification
@@ -1231,7 +1232,8 @@ public sealed partial class HttpMcpProxyGrain(
                 if (newTotal <= PayloadLimitPolicy.DefaultSessionHardLimitBytes)
                 {
                     consumer.BytesPushed = newTotal;
-                    outcome = await PushAuthorizedAsync(consumer, responseBytes, evidence, response.EndsSession, notification);
+                    outcome = await PushAuthorizedAsync(consumer, responseBytes, evidence, response.EndsSession,
+                        notification, isReply: notificationSource is null);
                     if (outcome == PushOutcome.WitnessChanged) consumer.BytesPushed -= wireBytes;
                 }
             }

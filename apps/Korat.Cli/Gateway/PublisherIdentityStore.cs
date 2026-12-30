@@ -23,7 +23,14 @@ internal static class PublisherIdentityStore
     {
         var path = FilePath(dir);
         string pem;
-        try { pem = File.ReadAllText(path); }
+        try
+        {
+            // Windows moves the finished key into place with an open handle. Only a reader that
+            // allows writing and renaming can open the file at that moment.
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            pem = reader.ReadToEnd();
+        }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -41,13 +48,22 @@ internal static class PublisherIdentityStore
 
     public static E2ePublisherIdentity LoadOrCreate(string? dir = null)
     {
-        if (Load(dir) is { } existing) return existing;
-
         var path = FilePath(dir);
-        KoratConfigPaths.EnsureDirSecure(Path.GetDirectoryName(path)!);
+        InvalidOperationException? unreadable = null;
+        try
+        {
+            if (Load(dir) is { } existing) return existing;
+            KoratConfigPaths.EnsureDirSecure(Path.GetDirectoryName(path)!);
+        }
+        catch (InvalidOperationException ex) when (ex.InnerException is IOException or UnauthorizedAccessException)
+        {
+            // Perhaps only for a moment, because another program is creating it. After its turn the
+            // key can be read. One that still cannot be read then stops this program.
+            unreadable = ex;
+        }
         // `korat up` and the service can start at the same moment, and both must use one key.
         // File.Move cannot decide it: on Unix it may replace a file even when told not to.
-        using var turn = WaitForTurn(path + ".lock");
+        using var turn = WaitForTurn(path + ".lock", unreadable);
         if (Load(dir) is { } first) return first;
 
         var created = E2ePublisherIdentity.Create();
@@ -55,7 +71,7 @@ internal static class PublisherIdentityStore
         return created;
     }
 
-    private static FileStream WaitForTurn(string path)
+    private static FileStream WaitForTurn(string path, InvalidOperationException? unreadable)
     {
         for (var waited = Stopwatch.StartNew(); ;)
         {
@@ -67,7 +83,7 @@ internal static class PublisherIdentityStore
             {
                 // Another process needs a moment. A folder that cannot be written stays that way.
                 if (waited.Elapsed > TimeSpan.FromSeconds(5))
-                    throw new InvalidOperationException($"Cannot create the publisher key: {ex.Message}", ex);
+                    throw unreadable ?? new InvalidOperationException($"Cannot create the publisher key: {ex.Message}", ex);
                 Thread.Sleep(20);
             }
         }
