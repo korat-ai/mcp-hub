@@ -939,6 +939,7 @@ public sealed partial class HttpMcpProxyGrain(
     private async Task<bool> LoadAgainAsync()
     {
         if (!_evicted) await grainFactory.GetGrain<IHttpMcpProxyGrain>(this.GetPrimaryKeyString()).EvictAsync();
+        logger.LogInformation("HttpMcpProxyGrain: oauth refresh result dropped, the sign-in was replaced serverId={ServerId}", this.GetPrimaryKeyString());
         return false;
     }
 

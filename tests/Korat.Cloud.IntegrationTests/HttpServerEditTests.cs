@@ -229,14 +229,17 @@ public sealed class HttpServerEditTests(KoratIntegrationFixture fixture) : IClas
         var chosen = await StoredSignInAsync(id);
         Assert.Equal(choice == "another client", chosen is not null);
 
+        // The proxy is done with the old renewal: it has compared the sign-ins and dealt with the result.
+        // The call that waited for it could also end for another reason, so it is checked apart.
+        var dropped = DroppedRenewals.NextOf(id.Value);
         answer.SetResult(renewed);
-        await Record.ExceptionAsync(() => waiting.WaitAsync(TimeSpan.FromSeconds(20)));
-        for (var i = 0; i < 20; i++)
-        {
-            Assert.Equal(chosen, await StoredSignInAsync(id));
-            Assert.Equal(McpServerStatus.Published, (await SavedAsync(id)).Server.Status);
-            await Task.Delay(50);
-        }
+        await dropped.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(chosen, await StoredSignInAsync(id));
+        Assert.Equal(McpServerStatus.Published, (await SavedAsync(id)).Server.Status);
+        Assert.Equal(McpServerStatus.Published, (await fixture.ClusterClient.GetGrain<IMcpServerGrain>(id.Value).GetAsync()).Status);
+
+        var error = await Record.ExceptionAsync(() => waiting).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.IsType<InvalidOperationException>(error);
         if (choice == "another client")
             Assert.Equal("Bearer token-of-second-client", await provider.SeenAsync(() => app.CallAsync(tool)));
     }
