@@ -161,7 +161,13 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         var next = _state.Copy();
         var changed = StateTransitions.EnableMcpServer(next, DateTimeOffset.UtcNow, hasUsableOAuthToken);
         if (changed)
+        {
             await SaveAsync(next);
+            // The proxy may have started again while the server was disabled, because a session was
+            // closed or an app sent something. It would go on refusing with the status it read then.
+            if (Korat.Domain.McpServerTransports.IsHttpCloud(_state.Transport))
+                await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
+        }
         return changed;
     }
 
