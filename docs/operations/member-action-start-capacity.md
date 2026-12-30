@@ -69,6 +69,32 @@ for individual outstanding calls.
 The release checker requires the `MemberActionCapacity` storage tests and
 both telemetry modes of `RegisteredActionHttpFullHistoryKeepsTheAdmittedReplyAndRefusesTheNextStart`.
 They exercise the original approval, revocation, competing grants, rollback
-and the registered HTTP route with synthetic data. An operator-facing method
-for assigning limits, throughput under sustained load, and a trial with
-different released applications remain open in [#349](https://github.com/korat-ai/mcp-hub/issues/349).
+and the registered HTTP route with synthetic data.
+
+### Repeated contention between two organizations
+
+Run `dotnet test tests/Korat.Persistence.Tests --filter FullyQualifiedName~MemberActionCapacityKeepsAnotherOrganizationMovingUnderRepeatedContention`
+with the disposable PostgreSQL 16 fixture. Require one passing case and zero
+skips. Never point the fixture at a working installation.
+
+In each of 24 rounds the test locks one organization's counter. Two different
+grants submit the same request number in their own sessions. PostgreSQL must
+show that both writers are waiting for the holder, directly or through the
+other writer. Before releasing the lock, the holder must see a committed start
+from another organization on a separate connection. That writer uses a
+two-second database lock timeout.
+
+The busy organization admits 25 of 48 starts, including exactly one winner
+for the last slot. The other commits all 24, including 11 after the first
+organization has filled its allowance. The test checks the exact reason for
+each refusal, retries the first request identities at storage level only,
+compares the retained rows field by field and reconciles both counters.
+
+For a longer local rehearsal in a disposable checkout, change only the even
+`rounds` constant in `MemberActionCapacityContentionTests.cs` (for example,
+to 32768) and run the same test. For N rounds expect N + 1 admitted starts,
+N − 1 refusals and N independent commits. Record the run duration separately.
+The fixture deliberately controls lock order. Its elapsed time cannot predict
+HTTP throughput, disk usage or capacity for real customers. Operator controls,
+end-to-end load and a trial with released applications remain open in
+[#349](https://github.com/korat-ai/mcp-hub/issues/349).

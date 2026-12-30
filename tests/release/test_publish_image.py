@@ -1357,6 +1357,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (storage, "MemberActionStartUpgradeAndEmptyRollbackPreserveExistingApprovals"),
             (storage, "MemberActionStartRequiresOriginalExecutionAndSingleUseReservation"),
             (storage, "MemberActionCapacitySeedsRetainedStartsAndPreservesPriorGrant"),
+            (storage, "MemberActionCapacityKeepsAnotherOrganizationMovingUnderRepeatedContention"),
             (storage, "MemberActionCapacityKeepsPriorRepliesAndRejectsUnsafeRollback"),
             (storage, "MemberActionCapacityIncludesWritersAroundUpgradeAndRejectsStaleSnapshots"),
             (storage, "MemberActionCapacityOrdersTwoGrantsWithoutDelayingAnotherOrganization(commit: True)"),
