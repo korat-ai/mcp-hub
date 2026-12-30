@@ -56,10 +56,18 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         foreach (var process in _byHand)
         {
             process.Kill();
+            await process.WaitForExitAsync();
             process.Dispose();
         }
-        foreach (var runtime in await RuntimesAsync())
-            try { Process.GetProcessById(runtime).Kill(); } catch (ArgumentException) { /* gone */ }
+        foreach (var id in await RuntimesAsync())
+            try
+            {
+                using var runtime = Process.GetProcessById(id);
+                runtime.Kill();
+                // Until then it can still have its files open.
+                await runtime.WaitForExitAsync();
+            }
+            catch (ArgumentException) { /* gone */ }
         OwnFiles.Delete();
         if (File.Exists(Log)) File.Delete(Log);
         await _hub.DisposeAsync();

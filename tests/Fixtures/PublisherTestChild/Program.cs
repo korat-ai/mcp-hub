@@ -37,6 +37,15 @@ if (args is ["print-arguments", .. var arguments])
     return 0;
 }
 
+// Until the test stops this process in the middle of it.
+if (args is ["write-private-file", var file])
+{
+    var content = new string('x', 20_000_000);
+    for (var running = Stopwatch.StartNew(); running.Elapsed < TimeSpan.FromSeconds(30);)
+        Korat.Cli.Util.PrivateFile.Write(file, content);
+    return 24;
+}
+
 if (args is not (["eof", _] or ["ignore-stdin"] or ["echo"]))
     return 2;
 

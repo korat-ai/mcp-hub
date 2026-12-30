@@ -200,13 +200,14 @@ public sealed class CredentialStore
         return null;
     }
 
-    /// <summary>Удаляет файл с учётными данными, если он есть.</summary>
+    /// <summary>Removes the sign-in, and copies of it that an interrupted program has left.</summary>
     public async Task DeleteAsync()
     {
-        if (!File.Exists(FilePath))
+        if (!File.Exists(FilePath) && PrivateFile.Leftovers(FilePath).Length == 0)
             return;
         using var change = await HoldFileAsync();
         File.Delete(FilePath);
+        PrivateFile.DeleteLeftovers(FilePath);
     }
 
     /// <summary>Истёк ли пропуск — с запасом, чтобы команда не осталась без него на середине.</summary>
