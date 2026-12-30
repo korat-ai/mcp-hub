@@ -126,7 +126,7 @@ public sealed class CredentialStore
     /// <summary>The same for a token that has to last for at least <paramref name="validFor"/>.</summary>
     public async Task<CliCredentials?> LoadAsync(TimeSpan validFor, CancellationToken ct = default)
     {
-        var stored = await ReadAsync(ct);
+        var stored = await ReadForUseAsync(ct);
         if (stored is null)
             return null;
 
@@ -145,7 +145,7 @@ public sealed class CredentialStore
         using var turn = await LockAsync(FilePath + ".lock", TurnLimit, TimeSpan.FromMilliseconds(100));
         if (turn is null)
             return stored;
-        stored = await ReadAsync(default);
+        stored = await ReadForUseAsync(default);
         if (stored is null || !CanRefresh(stored, validFor))
             return stored;
 
@@ -170,6 +170,39 @@ public sealed class CredentialStore
                 "Run `korat login` if the hub refuses this computer.");
             return stored;
         }
+    }
+
+    // Even a delete-sharing handle may keep Windows from replacing an open destination.
+    // Leave a gap for a writer that has already taken its short change lock. Probe only:
+    // holding a shared lock throughout the read could starve the writer one step earlier.
+    // The writer's own final comparison uses ReadAsync directly, as does logout.
+    private async Task<CliCredentials?> ReadForUseAsync(CancellationToken ct)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var path = FilePath + ".write.lock";
+            var started = Stopwatch.GetTimestamp();
+            while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromMilliseconds(1250))
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    using var probe = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                    break;
+                }
+                catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020))
+                {
+                    await Task.Delay(10, ct);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // No lock yet, or a read-only installation. The data file decides.
+                    break;
+                }
+            }
+        }
+        return await ReadAsync(ct);
     }
 
     private bool CanRefresh(CliCredentials creds, TimeSpan validFor) =>

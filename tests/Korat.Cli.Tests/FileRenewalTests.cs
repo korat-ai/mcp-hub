@@ -196,6 +196,31 @@ public sealed class FileRenewalTests : IDisposable
         }
     }
 
+    [SkippableFact]
+    public async Task A_new_reader_yields_to_the_writer_and_can_cancel_its_own_wait()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows file sharing");
+        var store = new CredentialStore(_directory, NeverRefresh);
+        await store.SaveAsync(Credentials("before"));
+        var path = Path.Combine(_directory, "credentials");
+        var renewed = Credentials("after");
+        Task<CliCredentials?> reader;
+        using (new FileStream(path + ".write.lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            using var cancel = new CancellationTokenSource();
+            var other = store.LoadAsync(cancel.Token);
+            reader = store.LoadAsync();
+            await Task.Delay(80);
+            Assert.False(reader.IsCompleted);
+            Assert.False(other.IsCompleted);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => other);
+            PrivateFile.Write(path, System.Text.Json.JsonSerializer.Serialize(renewed,
+                KoratCliJsonContext.Default.CliCredentials));
+        }
+        Assert.Equal(renewed, await reader.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     private const int Updates = 32;
 
     // Readers and writer use the production API. Wait for every reader to attempt a read before

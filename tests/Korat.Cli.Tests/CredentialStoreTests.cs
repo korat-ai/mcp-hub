@@ -293,15 +293,21 @@ public class CredentialStoreTests : IDisposable
     public async Task LoadAsync_does_not_undo_what_the_user_did_right_before_the_new_token_is_saved(string command)
     {
         var another = Fresh(accessToken: "eyJhbG.another.account", refreshToken: "refresh-of-another");
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<CliCredentials?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var store = BuildStore((_, _) =>
-            Task.FromResult<CliCredentials?>(Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2")));
+        {
+            asked.SetResult();
+            return answer.Task;
+        });
         await store.SaveAsync(Expired());
         var before = await File.ReadAllTextAsync(CredentialsFile);
-        Task<CliCredentials?> renewal;
+        var renewal = store.LoadAsync();
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(5));
         using (Change())
         {
-            // The provider has answered, and the login or logout below is already at work.
-            renewal = store.LoadAsync();
+            // The change starts after the first read, before the provider returns.
+            answer.SetResult(Fresh(accessToken: "eyJhbG.renewed.sig", refreshToken: "refresh-2"));
             await Task.Delay(300);
             Assert.False(renewal.IsCompleted);
             Assert.Equal(before, await File.ReadAllTextAsync(CredentialsFile));
