@@ -89,9 +89,11 @@ normal read/write boundary for control-plane behavior:
   If the restart fails, disabling goes on, and enabling leaves the server disabled.
 - `AgentClientGrain` owns the durable consumer-to-runtime binding.
 - `SessionGrain` owns lifecycle, route participants, and byte counters. When it
-  restarts, it closes its session and tells nobody. The instances can go on using
-  that route until their next check, so disabling a server and revoking a
-  permission also end the sessions that were closed this way a short while ago.
+  restarts, it closes its session and tells nobody, and so does the reaper of
+  abandoned sessions. The instances go on using that route until their next check,
+  however late it is. So disabling a server and revoking a permission also end the
+  sessions that were closed this way since the oldest running instance started.
+  Routes are kept only in memory, so no instance can know an earlier one.
 
 Do not add a direct repository read in a web/gateway path when the relevant
 grain contract already provides the scoped operation.

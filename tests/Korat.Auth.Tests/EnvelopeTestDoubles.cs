@@ -105,6 +105,7 @@ public static class EnvelopeSecurityAcceptanceTests
         public Task UpsertSessionAsync(Korat.Domain.Entities.RelaySession s, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Korat.Domain.Entities.RelaySession?> GetSessionAsync(SessionId id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<Korat.Domain.Entities.RelaySession>> ListSessionsAsync(SpaceId s, bool inc = true, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<Korat.Domain.Entities.RelaySession>> ListRoutableSessionsAsync(SpaceId spaceId, DateTimeOffset oldestHubStarted, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<ReapableSession>> ListReapableSessionsAsync(DateTimeOffset d, DateTimeOffset sentinelSessionAgeCutoff, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<(Korat.Domain.Entities.AccessRequest, Korat.Domain.Entities.Grant)> ApproveAccessRequestAsync(Korat.Domain.Entities.AccessRequest r, Korat.Domain.Entities.Grant g, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<Korat.Domain.Auth.UserId>> ListUserIdsWithOnlineServerAsync(DateTimeOffset d, CancellationToken ct = default) => throw new NotSupportedException();

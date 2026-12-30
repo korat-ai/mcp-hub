@@ -71,6 +71,7 @@ public class SessionTerminatorTests
         public Task<Consumer?> GetAgentClientAsync(ConsumerId id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpsertSessionAsync(RelaySession session, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<RelaySession>> ListSessionsAsync(SpaceId spaceId, bool includeClosed = true, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<RelaySession>> ListRoutableSessionsAsync(SpaceId spaceId, DateTimeOffset oldestHubStarted, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<(AccessRequest Request, Grant Grant)> ApproveAccessRequestAsync(AccessRequest request, Grant grant, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task AddTombstoneAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, Korat.Domain.Auth.UserId userId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<bool> TombstoneExistsAsync(SpaceId spaceId, NodeId publisherNodeId, string displayName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -245,16 +246,18 @@ public class SessionTerminatorTests
         Assert.Null(table.GetParticipants(RelaySession));
     }
 
-    /// <summary>The session's grain has restarted and closed the session. Nobody has told the ends.</summary>
-    [Fact]
-    public async Task Terminate_a_session_that_its_own_restart_closed_tells_both_ends()
+    /// <summary>The session's grain has restarted, or the reaper gave the session up. Nobody has told the ends.</summary>
+    [Theory]
+    [InlineData(SessionCloseReason.ServiceRestart)]
+    [InlineData(SessionCloseReason.Abandoned)]
+    public async Task Terminate_a_session_that_was_closed_silently_tells_both_ends(SessionCloseReason closed)
     {
         var session = new RelaySession
         {
             Id = RelaySession, SpaceId = Space, GrantId = GrantId.New(),
             ConsumerId = ConsumerId.New(), McpServerId = Server,
             ClientNodeId = Agent, PublisherNodeId = Publisher,
-            HomeGatewayId = new GatewayId("gw"), Status = SessionStatus.Closed, CloseReason = SessionCloseReason.ServiceRestart,
+            HomeGatewayId = new GatewayId("gw"), Status = SessionStatus.Closed, CloseReason = closed,
             StartedAt = DateTimeOffset.UtcNow, AgentConnectionId = AgentConn,
         };
         var backplane = new FakeBackplaneForTerminator();

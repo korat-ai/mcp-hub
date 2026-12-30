@@ -511,6 +511,7 @@ public sealed class KoratIntegrationFixture : IAsyncLifetime
             siloBuilder.AddIncomingGrainCallFilter<SpaceMcpConsumerSessionsFaultInjector.Filter>();
             siloBuilder.AddIncomingGrainCallFilter<SpaceMcpDiscoveryProbe.Filter>();
             siloBuilder.AddIncomingGrainCallFilter<HttpMcpProxyFailure.Filter>();
+            siloBuilder.AddIncomingGrainCallFilter<OtherHub.Filter>();
             siloBuilder.ConfigureServices(services =>
             {
                 services.AddSerializer(serializerBuilder =>

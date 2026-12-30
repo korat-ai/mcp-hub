@@ -479,15 +479,18 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
     }
 
     /// <summary>
-    /// The grain of a session has restarted. It has closed the session in the database and told nobody, so
-    /// both hubs still carry it. It has to end all the same, and the app's other session has to go on.
+    /// The grain of a session has restarted, or the reaper has given the session up. It is closed in the
+    /// database and nobody was told. The check of the hubs is three hours late, so both still carry the
+    /// session. It has to end all the same, and the app's other session has to go on.
     /// </summary>
     [Theory]
-    [InlineData(PublisherHub, "disable")]
-    [InlineData(AppHub, "disable")]
-    [InlineData(PublisherHub, "revoke")]
-    [InlineData(AppHub, "revoke")]
-    public async Task ASessionWhoseGrainHasRestarted_EndsWithTheServerOrThePermission(string hub, string action)
+    [InlineData(PublisherHub, "disable", SessionCloseReason.ServiceRestart)]
+    [InlineData(AppHub, "disable", SessionCloseReason.ServiceRestart)]
+    [InlineData(PublisherHub, "revoke", SessionCloseReason.ServiceRestart)]
+    [InlineData(AppHub, "revoke", SessionCloseReason.ServiceRestart)]
+    [InlineData(PublisherHub, "disable", SessionCloseReason.Abandoned)]
+    [InlineData(AppHub, "revoke", SessionCloseReason.Abandoned)]
+    public async Task ASessionThatWasClosedSilently_EndsWithTheServerOrThePermission(string hub, string action, SessionCloseReason closed)
     {
         var people = await ConnectBothAsync(DateTimeOffset.UtcNow.AddHours(1));
         var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(people.Space.Value);
@@ -498,13 +501,25 @@ public sealed class TwoHubsTests(KoratIntegrationFixture fixture) : IClassFixtur
         using var session = await OpenAsync(people);
         using var neighbour = await OpenAsync(people with { Server = other.Id });
         var grain = fixture.ClusterClient.GetGrain<ISessionGrain>(session.Id);
-        await RestartAsync(grain);
-        Assert.Equal(SessionCloseReason.ServiceRestart, (await grain.GetAsync()).CloseReason);
+        if (closed is SessionCloseReason.ServiceRestart) await RestartAsync(grain);
+        else await grain.CloseAsync(closed);
+        Assert.Equal(closed, (await grain.GetAsync()).CloseReason);
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+            (await db.Sessions.FindAsync(session.Id))!.EndedAt = DateTimeOffset.UtcNow.AddHours(-3);
+            await db.SaveChangesAsync();
+        }
         await session.CallAsync("still carried");
         using var owner = await OwnerAsync(people, hub);
 
-        if (action == "disable") await SwitchAsync(owner, people, action);
-        else (await owner.PostAsync($"/api/grants/{grant.Id.Value}/revoke", null)).EnsureSuccessStatusCode();
+        OtherHub.Entry = () => OtherHub.Running(since: TimeSpan.FromDays(1));
+        try
+        {
+            if (action == "disable") await SwitchAsync(owner, people, action);
+            else (await owner.PostAsync($"/api/grants/{grant.Id.Value}/revoke", null)).EnsureSuccessStatusCode();
+        }
+        finally { OtherHub.Entry = null; }
 
         foreach (var peer in new[] { people.App, people.Publisher })
             await AssertClosesAsync(peer, session.Id);

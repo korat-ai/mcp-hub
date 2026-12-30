@@ -131,6 +131,7 @@ public partial class SessionAdmissionCharacterizationTests
         public Task UpsertSessionAsync(RelaySession session, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<RelaySession?> GetSessionAsync(SessionId id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<RelaySession>> ListSessionsAsync(SpaceId spaceId, bool includeClosed = true, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<RelaySession>> ListRoutableSessionsAsync(SpaceId spaceId, DateTimeOffset oldestHubStarted, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<ReapableSession>> ListReapableSessionsAsync(DateTimeOffset cutoff, DateTimeOffset sentinelSessionAgeCutoff, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<(AccessRequest Request, Grant Grant)> ApproveAccessRequestAsync(AccessRequest request, Grant grant, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<Korat.Domain.Auth.UserId>> ListUserIdsWithOnlineServerAsync(DateTimeOffset staleCutoff, CancellationToken cancellationToken = default) => throw new NotSupportedException();

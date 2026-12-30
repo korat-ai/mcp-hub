@@ -95,12 +95,16 @@ public interface IMetadataRepository
 
     Task UpsertSessionAsync(RelaySession session, CancellationToken cancellationToken = default);
     Task<RelaySession?> GetSessionAsync(SessionId id, CancellationToken cancellationToken = default);
-    /// <summary>
-    /// Without <paramref name="includeClosed"/>: the sessions that may still carry messages. Those are the
-    /// open ones and the ones that their restarted grain has closed a short while ago. It tells nobody, so a
-    /// hub that already knows the way of such a session goes on using it until its next check.
-    /// </summary>
     Task<IReadOnlyList<RelaySession>> ListSessionsAsync(SpaceId spaceId, bool includeClosed = true, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The sessions that may still carry messages: the open ones, and those that were closed without telling
+    /// the hubs. That is what a restarted session grain and the reaper of abandoned sessions do. A hub that
+    /// already knows the way of such a session goes on using it until its next check, however late that is.
+    /// </summary>
+    /// <param name="oldestHubStarted">Hubs keep the ways of sessions only in memory, so none that runs now
+    /// knows a session that was closed before this.</param>
+    Task<IReadOnlyList<RelaySession>> ListRoutableSessionsAsync(SpaceId spaceId, DateTimeOffset oldestHubStarted, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Step-C session reaper: cross-space query of Active/Opening sessions whose client OR publisher

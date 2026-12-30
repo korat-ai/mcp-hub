@@ -35,27 +35,34 @@ public sealed class SessionRepositoryTests
         Assert.Single(listed);
     }
 
-    /// <summary>A restarted grain closes its session silently, so the hubs still carry it for a while.</summary>
+    /// <summary>A hub that runs since then still knows the way of a session that was closed silently.</summary>
     [Fact]
-    public async Task ListSessions_WithoutClosedOnes_KeepsThoseThatWereJustClosedSilently()
+    public async Task ListRoutableSessions_HasThoseThatWereClosedSilentlySinceTheOldestHubStarted()
     {
         var repository = _fixture.CreateRepository();
         var spaceId = SpaceId.New();
-        var open = await SaveAsync(null, 0);
-        var silent = await SaveAsync(SessionCloseReason.ServiceRestart, 1);
-        await SaveAsync(SessionCloseReason.ServiceRestart, 60);
+        var started = DateTimeOffset.UtcNow.AddDays(-3);
+        string[] expected =
+        [
+            await SaveAsync(null, -1),
+            await SaveAsync(SessionCloseReason.ServiceRestart, 1),
+            await SaveAsync(SessionCloseReason.Abandoned, 1)
+        ];
+        await SaveAsync(SessionCloseReason.ServiceRestart, -1);
+        await SaveAsync(SessionCloseReason.Abandoned, -1);
         await SaveAsync(SessionCloseReason.Completed, 1);
 
-        var listed = await repository.ListSessionsAsync(spaceId, includeClosed: false);
+        var listed = await repository.ListRoutableSessionsAsync(spaceId, started);
 
-        Assert.Equal(new[] { open, silent }.Order(), listed.Select(s => s.Id.Value).Order());
+        Assert.Equal(expected.Order(), listed.Select(s => s.Id.Value).Order());
+        Assert.Equal(expected[0], Assert.Single(await repository.ListSessionsAsync(spaceId, includeClosed: false)).Id.Value);
 
-        async Task<string> SaveAsync(SessionCloseReason? reason, int minutesAgo)
+        async Task<string> SaveAsync(SessionCloseReason? reason, int minutesLater)
         {
             var session = CreateSession(spaceId);
             if (reason is not null)
                 (session.Status, session.CloseReason, session.EndedAt) =
-                    (SessionStatus.Closed, reason, DateTimeOffset.UtcNow.AddMinutes(-minutesAgo));
+                    (SessionStatus.Closed, reason, started.AddMinutes(minutesLater));
             await repository.UpsertSessionAsync(session);
             return session.Id.Value;
         }

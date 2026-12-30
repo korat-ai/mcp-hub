@@ -3,6 +3,8 @@ using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
 using Korat.Domain.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Orleans.Runtime;
 using UserId = Korat.Domain.Auth.UserId;
 
 namespace Korat.Grains;
@@ -25,7 +27,7 @@ namespace Korat.Grains;
 ///     владельцем статуса (Published/Disabled); фан-аут через McpServerGrain гарантирует
 ///     что DisableAsync всегда отражается в ответе.
 /// </summary>
-public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGrain
+public sealed class SpaceGrain(IMetadataRepository repository, ILogger<SpaceGrain> logger) : Grain, ISpaceGrain
 {
     private bool _hydrated;
     private readonly List<AccessRequest> _accessRequests = [];
@@ -620,7 +622,28 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         // (byte counters, open/close transitions). Always read through the repository
         // but scoped to this grain's SpaceId so the grain key IS the isolation boundary.
         var spaceId = new SpaceId(this.GetPrimaryKeyString());
-        return await repository.ListSessionsAsync(spaceId, includeClosed, CancellationToken.None);
+        return includeClosed
+            ? await repository.ListSessionsAsync(spaceId, cancellationToken: CancellationToken.None)
+            : await repository.ListRoutableSessionsAsync(spaceId, await OldestHubStartedAsync(), CancellationToken.None);
+    }
+
+    /// <summary>When the oldest hub that may still be running was started. If in doubt, long ago.</summary>
+    private async Task<DateTimeOffset> OldestHubStartedAsync()
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            return (await GrainFactory.GetGrain<IManagementGrain>(0).GetDetailedHosts())
+                // The cluster can give up on a hub that does not know this yet and goes on for a moment.
+                .Where(hub => hub.Status != SiloStatus.Dead || now - hub.IAmAliveTime < TimeSpan.FromMinutes(10))
+                // The clocks of two computers are never quite the same.
+                .Min(hub => new DateTimeOffset(DateTime.SpecifyKind(hub.StartTime, DateTimeKind.Utc))) - TimeSpan.FromMinutes(5);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("The hubs of the cluster could not be listed errorType={ErrorType}", ex.GetType().Name);
+            return DateTimeOffset.MinValue;
+        }
     }
 
     public Task InvalidateCacheAsync()
@@ -831,8 +854,7 @@ public sealed class SpaceGrain(IMetadataRepository repository) : Grain, ISpaceGr
         if (grantIds.Count == 0)
             return [];
 
-        var spaceId = new SpaceId(this.GetPrimaryKeyString());
-        var sessions = await repository.ListSessionsAsync(spaceId, includeClosed: false, CancellationToken.None);
+        var sessions = await ListSessionsAsync(includeClosed: false);
         return sessions
             .Where(s => grantIds.Contains(s.GrantId))
             .Select(s => s.Id)
