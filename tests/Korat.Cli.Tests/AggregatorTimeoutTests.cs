@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
@@ -57,31 +59,37 @@ public class AggregatorTimeoutTests
     /// Gateway that:
     ///   - for serverId == SilentServerId: grants session, then never replies to any frame
     ///   - for everything else: grants session AND auto-replies to JSON-RPC requests
+    /// A send ends when the manager has taken the answer in. Its limit begins after that, so a slow
+    /// computer does not use it up, and only the server without an answer reaches it.
     /// </summary>
     private sealed class MixedGatewayConnection : IGatewayConnection
     {
         public const string SilentServerId = "silent-server";
 
-        private readonly Channel<GatewayToNodeMessage> _in = Channel.CreateUnbounded<GatewayToNodeMessage>();
-        public ChannelReader<GatewayToNodeMessage> IncomingMessages => _in.Reader;
+        private readonly AnswersReader _in = new();
+        public ChannelReader<GatewayToNodeMessage> IncomingMessages => _in;
+
+        /// <summary>What the manager did, in this order.</summary>
+        public ConcurrentQueue<string> Steps { get; } = new();
 
         public Task SendRequestSessionAsync(string requestId, string agentClientId, string mcpServerId, CancellationToken ct = default)
         {
-            _in.Writer.TryWrite(new GatewayToNodeMessage
+            Steps.Enqueue($"open {mcpServerId}");
+            return _in.AnswerAsync(new GatewayToNodeMessage
             {
                 SessionOpened = new SessionOpened { RequestId = requestId, SessionId = $"sess-{mcpServerId}" }
-            });
-            return Task.CompletedTask;
+            }, ct);
         }
 
         public Task SendFrameAsync(string sessionId, ReadOnlyMemory<byte> ciphertext, ulong seq, string direction, CancellationToken ct = default)
         {
+            var text = Encoding.UTF8.GetString(ciphertext.Span).TrimEnd('\n');
+            var node = JsonNode.Parse(text)!.AsObject();
+            Steps.Enqueue($"{node["method"]} {sessionId["sess-".Length..]}");
             // If the session belongs to the silent server, drop the frame.
             if (sessionId == $"sess-{SilentServerId}")
                 return Task.CompletedTask;
 
-            var text = Encoding.UTF8.GetString(ciphertext.Span).TrimEnd('\n');
-            var node = JsonNode.Parse(text)!.AsObject();
             if (node.TryGetPropertyValue("id", out var idNode) && idNode is not null &&
                 node.TryGetPropertyValue("method", out var mNode))
             {
@@ -99,14 +107,14 @@ public class AggregatorTimeoutTests
                     }
                     : new JsonObject { ["ok"] = true };
                 var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = idNode.DeepClone(), ["result"] = result };
-                _in.Writer.TryWrite(new GatewayToNodeMessage
+                return _in.AnswerAsync(new GatewayToNodeMessage
                 {
                     Frame = new RelayFrame
                     {
                         SessionId = sessionId,
                         Ciphertext = ByteString.CopyFrom(Encoding.UTF8.GetBytes(reply.ToJsonString() + "\n")),
                     }
-                });
+                }, ct);
             }
             return Task.CompletedTask;
         }
@@ -117,17 +125,42 @@ public class AggregatorTimeoutTests
         public Task SendE2eFrameAsync(string sessionId, ReadOnlyMemory<byte> wirePayload, ulong sequenceNumber, string direction, Korat.Relay.V1.FrameMetadata meta, CancellationToken ct = default)
             => Task.CompletedTask;
         public Task SendE2eKeyOfferAsync(string sessionId, uint version, string curve, byte[] pubKey, byte[] salt, CancellationToken ct = default)
-        {
-            _in.Writer.TryWrite(new GatewayToNodeMessage
+            => _in.AnswerAsync(new GatewayToNodeMessage
             {
                 E2ENotSupported = new E2eNotSupported { SessionId = sessionId, Reason = "test-mixed" }
-            });
-            return Task.CompletedTask;
-        }
+            }, ct);
         public Task SendE2eKeyConfirmAsync(string sessionId, byte[] confirmTag, CancellationToken ct = default)
             => Task.CompletedTask;
         public Task SendCloseSessionAsync(string sessionId, string reason, CancellationToken ct = default)
-            => Task.CompletedTask;
+        {
+            Steps.Enqueue($"close {sessionId["sess-".Length..]}: {reason}");
+            return Task.CompletedTask;
+        }
+
+        /// <summary>The manager reads on only when it has handled a message, and that ends the wait of its sender.</summary>
+        private sealed class AnswersReader : ChannelReader<GatewayToNodeMessage>
+        {
+            private readonly Channel<(GatewayToNodeMessage Message, TaskCompletionSource Handled)> _answers =
+                Channel.CreateUnbounded<(GatewayToNodeMessage, TaskCompletionSource)>();
+            private TaskCompletionSource? _last;
+
+            public Task AnswerAsync(GatewayToNodeMessage message, CancellationToken ct)
+            {
+                var handled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _answers.Writer.TryWrite((message, handled));
+                return handled.Task.WaitAsync(ct);
+            }
+
+            public override bool TryRead([MaybeNullWhen(false)] out GatewayToNodeMessage item)
+            {
+                _last?.TrySetResult();
+                var read = _answers.Reader.TryRead(out var next);
+                (item, _last) = next;
+                return read;
+            }
+
+            public override ValueTask<bool> WaitToReadAsync(CancellationToken ct = default) => _answers.Reader.WaitToReadAsync(ct);
+        }
     }
 
     // ── Fix 1: tools/call timeout ─────────────────────────────────────────────
@@ -296,9 +329,16 @@ public class AggregatorTimeoutTests
             new[] { silentServer, respondingServer },
             Array.Empty<ServerDescriptor>());
 
-        // ReconcileAsync must complete in a reasonable time — guard at 5s.
         // The silent server times out after 100ms handshake; the good server opens fine.
-        var changed = await watcher.ReconcileAsync(cur, default).WaitAsync(TimeSpan.FromSeconds(5));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var changed = await watcher.ReconcileAsync(cur, default).WaitAsync(Korat.Cli.Tests.FakeHub.Deadline);
+        sw.Stop();
+
+        // The silent one came first, was asked, and was given up at the injected limit, not at the longer usual one.
+        Assert.Equal("open silent-server", conn.Steps.First());
+        Assert.Contains("initialize silent-server", conn.Steps);
+        Assert.Contains("close silent-server: handshake-failed", conn.Steps);
+        Assert.True(sw.Elapsed < BackendSession.HandshakeTimeout, $"It took {sw.Elapsed}.");
 
         // The catalog should have been changed by the good server opening.
         Assert.True(changed, "catalog must have changed because good-server opened");
