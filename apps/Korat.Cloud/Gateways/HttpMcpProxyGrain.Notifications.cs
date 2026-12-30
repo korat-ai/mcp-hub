@@ -30,22 +30,22 @@ public sealed partial class HttpMcpProxyGrain
 
     // The window belongs to the notification stream. After the server ended the session, that stream
     // may still be finishing. It must not decide about the last reply, which has its own fresh check.
-    private bool Current(ConsumerUpstream consumer) =>
+    private bool Current(ConsumerUpstream consumer, bool lastReply = false) =>
         !consumer.Stopping && _consumers.TryGetValue(consumer.SessionId.Value, out var current)
         && ReferenceEquals(current, consumer)
-        && (consumer.UpstreamEnded || consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
+        && (lastReply || consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
 
     private async Task<Func<bool>?> CheckRequestAsync(ConsumerUpstream consumer, CancellationToken ct)
     {
         var permission = await consumer.ReadPermission(false, ct);
         if (permission is null || !consumer.PinKind(permission.Employee)) return null;
-        return () => !consumer.UpstreamEnded && (!permission.Employee || Current(consumer)) && permission.CanSend();
+        return () => (!permission.Employee || Current(consumer)) && permission.CanSend();
     }
 
     private async Task<bool> CheckEmployeeAsync(ConsumerUpstream consumer, bool reserve,
-        NotificationWindow deadline, CancellationToken ct)
+        NotificationWindow deadline, CancellationToken ct, bool lastReply = false)
     {
-        if (!Current(consumer) || ct.IsCancellationRequested) return false;
+        if (!Current(consumer, lastReply) || ct.IsCancellationRequested) return false;
 
         // Bound both synchronous and asynchronous policy work. The detached
         // read has no side effects on the consumer, even if it ignores cancellation.
@@ -61,7 +61,7 @@ public sealed partial class HttpMcpProxyGrain
             if (remaining <= TimeSpan.Zero) return false;
             var result = await consumer.Own(Task.Run(ReadAsync, ct)).WaitAsync(remaining, NotificationClock, ct);
             return result is { Employee: true } && result.CanSend() && !ct.IsCancellationRequested &&
-                deadline.Remaining > TimeSpan.Zero && Current(consumer);
+                deadline.Remaining > TimeSpan.Zero && Current(consumer, lastReply);
         }
         catch (Exception) { return false; }
     }
@@ -167,11 +167,13 @@ public sealed partial class HttpMcpProxyGrain
     {
         foreach (var list in consumer.Client.AnnouncedLists)
             await PushResponseWithGrainOwnedCapAsync(consumer.SessionId, consumer,
-                Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""));
+                Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""), notification: true);
     }
 
-    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes)
+    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, bool notification)
     {
+        // Only the worker answers a POST, and nothing follows its answer to the one that ended the session.
+        var lastReply = !notification && consumer.UpstreamEnded;
         var ct = consumer.Lifetime.Token;
         if (!consumer.Employee)
             return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
@@ -183,14 +185,17 @@ public sealed partial class HttpMcpProxyGrain
         var denied = false;
         async Task<bool> Authorize(CancellationToken token)
         {
-            var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token);
+            var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token,
+                lastReply);
             denied = !allowed;
             return allowed;
         }
 
         var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
             bytes, ct, token => consumer.Own(Authorize(token)))).WaitAsync(ct);
-        if (denied) await RetireTransportAsync(consumer);
+        // After the end of the session a refused notification is only dropped. The reply is still to come.
+        if (denied) await RetireTransportAsync(consumer,
+            notification: notification ? consumer.NotificationLifetime.Token : default);
         return delivered;
     }
 

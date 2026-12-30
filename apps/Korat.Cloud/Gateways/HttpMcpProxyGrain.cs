@@ -254,7 +254,7 @@ public sealed partial class HttpMcpProxyGrain(
                 async (notification, ct) =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes());
+                    await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes(), notification: true);
                 },
                 ct => CheckRequestAsync(consumer!, ct)),
             consumerConnectionId, consumerSessionId, ReadPermission);
@@ -953,7 +953,8 @@ public sealed partial class HttpMcpProxyGrain(
     /// both collapsed into a single `false`, and the caller treated ANY `false` as "session was
     /// torn down" — which is only true for the former.
     /// </summary>
-    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer, byte[] responseBytes)
+    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer,
+        byte[] responseBytes, bool notification = false)
     {
         // GET and POST may now push concurrently. Serialize both accounting and delivery so
         // neither can undercount the shared budget or race the connection's stream writer.
@@ -978,7 +979,7 @@ public sealed partial class HttpMcpProxyGrain(
             }
             consumer.BytesPushed = newTotal;
 
-            var delivered = await PushAuthorizedAsync(consumer, responseBytes);
+            var delivered = await PushAuthorizedAsync(consumer, responseBytes, notification);
             if (consumer.Lifetime.IsCancellationRequested) return PushOutcome.Undeliverable;
             if (!delivered)
             {

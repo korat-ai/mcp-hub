@@ -1,5 +1,7 @@
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
@@ -299,21 +301,18 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(false)]
     [InlineData(true)]
     public Task ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream(bool draining) =>
-        WithEndedRequestAsync(draining, async (opening, session, clock, authority, probe) =>
+        WithEndedRequestAsync(draining, async e =>
         {
             var elapsed = MemberDispatchProtocol.RenewAfter / 2;
-            clock.Advance(elapsed);
-            probe.ListTools(session, 11);
-            await authority.Held.Task.WaitAsync(probe.Token);
+            e.Clock.Advance(elapsed);
+            e.Probe.ListTools(e.Session, 11);
+            await e.Authority.Held.Task.WaitAsync(e.Probe.Token);
             return async () =>
             {
                 // Past the former stream's deadline, still inside the reply's own window.
-                clock.Advance(MemberDispatchProtocol.Lifetime - elapsed / 2);
-                authority.Resume.TrySetResult();
-                var last = await probe.ReadFrame(session);
-                Assert.Equal(11, last["id"]!.GetValue<int>());
-                Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
-                await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
+                e.Clock.Advance(MemberDispatchProtocol.Lifetime - elapsed / 2);
+                e.Authority.Resume.TrySetResult();
+                await e.ExpectLastReplyAsync();
             };
         }, holdReply: true);
 
@@ -321,15 +320,15 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(false)]
     [InlineData(true)]
     public Task ServiceHttpEndedRequestStillNeedsAPermissionInTimeForItsReply(bool draining) =>
-        WithEndedRequestAsync(draining, async (opening, session, clock, authority, probe) =>
+        WithEndedRequestAsync(draining, async e =>
         {
-            probe.ListTools(session, 11);
-            await authority.Held.Task.WaitAsync(probe.Token);
+            e.Probe.ListTools(e.Session, 11);
+            await e.Authority.Held.Task.WaitAsync(e.Probe.Token);
             return async () =>
             {
-                clock.Advance(MemberDispatchProtocol.Lifetime);
-                authority.Resume.TrySetResult();
-                await probe.ExpectClosedAsync(opening, session);
+                e.Clock.Advance(MemberDispatchProtocol.Lifetime);
+                e.Authority.Resume.TrySetResult();
+                await e.Probe.ExpectClosedAsync(e.Opening, e.Session);
             };
         }, holdReply: true);
 
@@ -340,13 +339,13 @@ public sealed partial class OrganizationPublicationWebTests
     {
         var answering = NewStopSignal();
         var answer = NewStopSignal();
-        return WithEndedRequestAsync(draining, async (opening, session, _, _, probe) =>
+        return WithEndedRequestAsync(draining, async e =>
         {
-            probe.ListTools(session, 11);
-            await answering.Task.WaitAsync(probe.Token);
-            await opening.Withdraw();
+            e.Probe.ListTools(e.Session, 11);
+            await answering.Task.WaitAsync(e.Probe.Token);
+            await e.Opening.Withdraw();
             answer.TrySetResult();
-            return () => probe.ExpectClosedAsync(opening, session);
+            return () => e.Probe.ExpectClosedAsync(e.Opening, e.Session);
         }, beforePostResponse: async (id, ct) =>
         {
             if (id != 11) return;
@@ -359,11 +358,38 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(false)]
     [InlineData(true)]
     public Task ServiceHttpEndedNotificationClosesTheSessionWithoutAReply(bool draining) =>
-        WithEndedRequestAsync(draining, (opening, session, _, _, probe) =>
+        WithEndedRequestAsync(draining, e =>
         {
-            probe.Notify(session, "notifications/roots/list_changed");
-            return Task.FromResult<Func<Task>>(() => probe.ExpectClosedAsync(opening, session, "upstream_session_ended"));
+            e.Probe.Notify(e.Session, "notifications/roots/list_changed");
+            return Task.FromResult<Func<Task>>(() =>
+                e.Probe.ExpectClosedAsync(e.Opening, e.Session, "upstream_session_ended"));
         }, endedOn: "notifications/roots/list_changed");
+
+    // The server sent a change before it ended the session, and its permission is still being read.
+    // Too late for the stream or for itself, the change is dropped. It takes nothing from the reply.
+    [Theory]
+    [InlineData("stream deadline")]
+    [InlineData("own deadline")]
+    [InlineData("withdrawn")]
+    public Task ServiceHttpEndedRequestDropsALateNotificationAndKeepsItsReply(string late) =>
+        WithEndedRequestAsync(draining: false, async e =>
+        {
+            var elapsed = MemberDispatchProtocol.RenewAfter / 2;
+            e.Clock.Advance(elapsed);
+            e.Authority.Hold = () => true;
+            Assert.True(e.Stream.SendChange());
+            await e.Authority.Held.Task.WaitAsync(e.Probe.Token);
+            var ended = NewStopSignal();
+            using var registration = NotificationLifetime(e.Probe, e.Session).Register(() => ended.TrySetResult());
+            e.Probe.ListTools(e.Session, 11);
+            await ended.Task.WaitAsync(e.Probe.Token);
+            if (late == "withdrawn") await e.Opening.Withdraw();
+            e.Clock.Advance(MemberDispatchProtocol.Lifetime - (late == "stream deadline" ? elapsed / 2 : TimeSpan.Zero));
+            e.Authority.Resume.TrySetResult();
+            return () => late == "withdrawn"
+                ? e.Probe.ExpectClosedAsync(e.Opening, e.Session)
+                : e.ExpectLastReplyAsync();
+        });
 
     [Fact]
     public Task ServiceHttpEndedRequestOfAnOwnerIsAnsweredWhileItsStreamStillDrains() =>
@@ -406,13 +432,25 @@ public sealed partial class OrganizationPublicationWebTests
             }, beforePublish: HoldReplyAsync);
         });
 
+    private sealed record EndedRequest(ApprovedOpening Opening, RelaySession Session, IdleNotificationClock Clock,
+        IdleNotificationStream Stream, HeldOutputAuthority Authority, NotificationProbe Probe)
+    {
+        public async Task ExpectLastReplyAsync()
+        {
+            var last = await Probe.ReadFrame(Session);
+            Assert.Equal(11, last["id"]?.GetValue<int>());
+            Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+            await Probe.ExpectClosedAsync(Opening, Session, "upstream_session_ended");
+        }
+    }
+
     /// <summary>
     /// Ends the session of an employee with an open stream. The scenario sends the last message and
     /// returns what to check once the stream is being stopped, and still drains if asked to.
     /// </summary>
-    private static Task WithEndedRequestAsync(bool draining, Func<ApprovedOpening, RelaySession, IdleNotificationClock,
-            HeldOutputAuthority, NotificationProbe, Task<Func<Task>>> run, string endedOn = "tools/list",
-        Func<int?, CancellationToken, Task>? beforePostResponse = null, bool holdReply = false) =>
+    private static Task WithEndedRequestAsync(bool draining, Func<EndedRequest, Task<Func<Task>>> run,
+        string endedOn = "tools/list", Func<int?, CancellationToken, Task>? beforePostResponse = null,
+        bool holdReply = false) =>
         WithApprovedOpeningAsync(async opening =>
         {
             var session = await OpenHttpDispatchSessionAsync(opening);
@@ -433,7 +471,7 @@ public sealed partial class OrganizationPublicationWebTests
                 var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
                 try
                 {
-                    var check = await run(opening, session, clock, authority, probe);
+                    var check = await run(new(opening, session, clock, stream, authority, probe));
                     await stream.Cancelled.Task.WaitAsync(probe.Token);
                     if (!draining) await stopped.WaitAsync(probe.Token);
                     await check();
@@ -451,6 +489,14 @@ public sealed partial class OrganizationPublicationWebTests
                 probe.AssertEmpty();
             });
         });
+
+    private static CancellationToken NotificationLifetime(NotificationProbe probe, RelaySession session)
+    {
+        var field = typeof(HttpMcpProxyGrain).GetField("_consumers", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var worker = Assert.IsAssignableFrom<IDictionary>(field.GetValue(probe.Proxy))[session.Id.Value]!;
+        return Assert.IsType<CancellationTokenSource>(
+            worker.GetType().GetProperty("NotificationLifetime")!.GetValue(worker)).Token;
+    }
 
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
         NotificationsHttpTransport transport, TimeProvider clock, Func<NotificationProbe, Task> run,
