@@ -1,0 +1,112 @@
+using System.Text.Json;
+using Korat.Cloud.Mcp.Space;
+using Korat.Domain;
+using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Broker = Korat.Auth.Tests.NatsRecipientIntegrationTests;
+
+namespace Korat.Auth.Tests;
+
+public sealed partial class OrganizationPublicationWebTests
+{
+    private static Task CheckReceiverNeighborsAsync() =>
+        WithRegisteredEntryAsync(async (writer, reader, _, clock) =>
+        {
+            using var owner = await SignInAsync(writer, "owner");
+            using var reviewer = await SignInAsync(writer, "reviewer");
+            using var employee = await SignInAsync(writer, "employee");
+            using var colleague = await SignInAsync(writer, "colleague");
+            using var client = CreateRenewalClient(reader);
+            var accounts = await OpenQueuedRemovalAccountsAsync(writer, reader, client, owner, reviewer,
+                employee, colleague, clock, RemovalScope.OwnerRevocation);
+            var old = accounts.Member.Opening;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+            var ct = deadline.Token;
+            await using var routes = ReceiverExitRoutes(old.ReceiverDatabases);
+
+            // Keep the same writer, route and bound session in the supervisor across both child processes.
+            async Task<Func<byte, Task>> OpenNeighborAsync(ApprovedOpening opening, Broker.RecordingWriter output)
+            {
+                var handle = MintIntentHandle();
+                var address = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle);
+                var receiver = await ReserveReceiverAsync(opening, handle, ct);
+                Assert.True(await receiver.StartAsync(ct));
+                var route = routes.BeginMemberStreamRegistration(address, output, ct, receiver);
+                await route.Registered.WaitAsync(ct);
+                var session = SessionId.New();
+                Assert.True(await opening.BackendAsync(handle, session, ct));
+                await ReceiveAsync(Receiver(opening, session), ReceiverRequest(opening, handle, session));
+                Assert.True(route.TryBindBackend(session.Value));
+                return async marker =>
+                {
+                    Assert.True(route.IsActive);
+                    Assert.True(await receiver.IsIndexedAsync(ct));
+                    var reply = TransferFrame(session, marker);
+                    Assert.True(await routes.SendToConnectionAsync(address, reply, ct));
+                    Assert.Equal(reply, await output.ReadAsync(ct));
+                };
+            }
+
+            await using var db = Database(reader);
+            var plan = new ReceiverNeighborPlan(db.Database.GetDbConnection().Database, clock.Now,
+                old.Pin, old.Consumer.Value);
+            Signal("neighbors.plan", JsonSerializer.Serialize(plan));
+            var peerOutput = new Broker.RecordingWriter();
+            var freshOutput = new Broker.RecordingWriter();
+            var peerReply = await OpenNeighborAsync(accounts.Peer.Opening, peerOutput);
+            Func<byte, Task>? freshReply = null;
+            RegisteredRunbookApproval? fresh = null;
+            async Task BeforeExitAsync(Task exit)
+            {
+                Assert.Equal("active", await AwaitSignalAsync("neighbors.registered", 45, exit));
+                await accounts.Revoke();
+                fresh = await accounts.Reapprove();
+                freshReply = await OpenNeighborAsync(fresh.Opening, freshOutput);
+                await peerReply(0x21);
+                await freshReply(0x31);
+                Assert.False(peerOutput.HasPendingMessages);
+                Assert.False(freshOutput.HasPendingMessages);
+                Signal("neighbors.close", "revoked");
+            }
+
+            const string stage = "neighbors";
+            var (ready, original) = await CheckProcessExitAsync<ReceiverExitReady, (DateTimeOffset, DateTimeOffset?)>(
+                ReceiverReadyFile(stage), ["receiver-exit", stage],
+                (item, snapshot, _, token) => ReadReceiverExitAsync(item, snapshot, confirmed: false,
+                    resumed: false, token, neighbors: true), prepare: BeforeExitAsync);
+            Assert.Equal((plan.Database, accounts.Organization, old.Pin.ActivationId),
+                (ready.Database, ready.Organization, ready.Activation));
+            Assert.NotNull(fresh);
+            Assert.NotNull(freshReply);
+
+            // An actual receipt from another opening of the new approval must not settle the lost one.
+            var other = MintIntentHandle();
+            var replacement = await ReserveReceiverAsync(fresh.Opening, other, ct);
+            Assert.True(await replacement.StartAsync(ct));
+            var stopped = routes.BeginMemberStreamRegistration(SpaceMcpConsumerIdentity.SyntheticConnectionId(other),
+                new Broker.RecordingWriter(), ct, replacement);
+            await stopped.Registered.WaitAsync(ct);
+            await replacement.CloseIndexAsync(ct);
+            stopped.Close();
+            await stopped.Cleanup.WaitAsync(ct);
+            var target = Assert.IsType<MemberTransferTarget>(replacement.TransferTarget);
+            Assert.NotEqual(ready.Receiver, target.ReceiverId);
+            Assert.Equal(fresh.Opening.Pin.ActivationId, await db.Set<MemberHandleIntent>()
+                .Where(h => h.Handle == other).Select(h => h.ActivationId).SingleAsync(ct));
+            var receipt = await db.Set<MemberReceiverStop>().AsNoTracking()
+                .SingleAsync(s => s.Handle == other && s.ReceiverId == target.ReceiverId, ct);
+            Assert.NotNull(receipt.DrainedAt);
+
+            await CheckReceiverResumeAsync(ready, stage);
+            await freshReply(0x32);
+            await peerReply(0x22);
+            Assert.False(peerOutput.HasPendingMessages);
+            Assert.False(freshOutput.HasPendingMessages);
+            await accounts.CheckReapproved();
+            Assert.True(await fresh.Principal.CanDeliverAsync(ct));
+            Assert.False(await accounts.Member.Principal.CanDeliverAsync(ct));
+            var after = await ReadExitSnapshotAsync(ready, (item, snapshot, _, token) =>
+                ReadReceiverExitAsync(item, snapshot, confirmed: false, resumed: true, token, neighbors: true));
+            Assert.Equal(original, after);
+        });
+}

@@ -157,8 +157,17 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   A fresh worker with an empty registry gets a matching close from the simulated
   peer in both cases. Without the receipt, the owner still sees a pending
   confirmation with a scheduled retry. With it, exactly one completion event
-  is recorded. These checks
-  do not cover broker delivery, an installed client or a database outage.
+  is recorded.
+- The [live receiver test](../../tests/release/EmployeeProcesses/ReceiverExitNeighbors.cs)
+  keeps two routes in the supervising process. The owner revokes the first
+  approval and issues a new one to the same employee. The colleague and
+  the newly approved employee receive distinct replies before the original
+  receiver exits. Its index is closed, its local subscription is still
+  active and there is no receipt. Another receiver on the new
+  approval then closes and records its own receipt. After recovery, the same
+  two routes receive fresh replies and the original removal still needs
+  confirmation. These process checks use a synthetic transport and recording
+  writers. They do not cover broker delivery, an installed client or a database outage.
 - [The broker exercise](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverBroker.cs)
   uses a real broker with three connections and local routing tables. The
   [two web hosts](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.CrossHostResponse.cs)

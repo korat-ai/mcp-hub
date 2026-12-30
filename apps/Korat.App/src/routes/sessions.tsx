@@ -80,6 +80,9 @@ function SessionRow({ session: s, showClientId }: { session: SessionDto; showCli
               {showClientId && label !== agentId && (
                 <div className="registry-meta">{t.consumerId} <bdi className="registry-client-id">{agentId}</bdi></div>
               )}
+              {typeof s.encrypted === 'boolean' && (
+                <div className="registry-meta">{s.encrypted ? history.encrypted : history.notEncrypted}</div>
+              )}
               <time className="registry-started" dateTime={s.startedAt}>{formatTimestamp(s.startedAt)}</time>
             </div>
           </div>
