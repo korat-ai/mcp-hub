@@ -41,7 +41,7 @@ internal sealed class AppProfileStore(string? directory = null)
         var path = FilePath(app);
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllText(path), KoratCliJsonContext.Default.AppProfile);
+            return JsonSerializer.Deserialize(PrivateFile.ReadAllText(path), KoratCliJsonContext.Default.AppProfile);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -57,7 +57,8 @@ internal sealed class AppProfileStore(string? directory = null)
     public void Save(string app, AppProfile profile)
     {
         KoratConfigPaths.EnsureDirSecure(_directory);
-        PrivateFile.Write(FilePath(app), JsonSerializer.Serialize(profile, KoratCliJsonContext.Default.AppProfile));
+        PrivateFile.Write(FilePath(app), JsonSerializer.Serialize(profile, KoratCliJsonContext.Default.AppProfile),
+            retryReplacement: true);
     }
 
     /// <summary>

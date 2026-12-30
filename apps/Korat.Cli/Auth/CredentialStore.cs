@@ -97,7 +97,7 @@ public sealed class CredentialStore
     }
 
     private void Write(CliCredentials creds) => PrivateFile.Write(FilePath,
-        JsonSerializer.Serialize(creds, KoratCliJsonContext.Default.CliCredentials));
+        JsonSerializer.Serialize(creds, KoratCliJsonContext.Default.CliCredentials), retryReplacement: true);
 
     /// <summary>
     /// For the moment of a change, and never while the provider is asked. A renewal compares and
@@ -230,7 +230,7 @@ public sealed class CredentialStore
         try
         {
             creds = JsonSerializer.Deserialize(
-                await File.ReadAllTextAsync(FilePath, ct),
+                await PrivateFile.ReadAllTextAsync(FilePath, ct),
                 KoratCliJsonContext.Default.CliCredentials);
         }
         catch (JsonException)
