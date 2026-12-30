@@ -208,6 +208,7 @@ internal sealed class CreateHttpMcpServerRequest
 
 internal sealed class PatchHttpMcpServerRequest
 {
+    public string? DisplayName { get; set; }
     public string? RemoteUrl { get; set; }
     public string? AuthMode { get; set; }
     public string? AuthHeaderName { get; set; }
@@ -373,6 +374,8 @@ public static class McpServerEndpoints
             if (!Korat.Domain.McpServerTransports.IsHttpCloud(server.Transport))
                 return Results.Json(new { error = "Only http_cloud servers can be patched via this endpoint." }, statusCode: 400);
 
+            if (body.DisplayName is not null && string.IsNullOrWhiteSpace(body.DisplayName))
+                return Results.Json(new { error = "displayName must not be empty." }, statusCode: 400);
             if (body.RemoteUrl is not null)
             {
                 var ssrfError = SsrfGuard.ValidateUrl(body.RemoteUrl);
@@ -451,71 +454,90 @@ public static class McpServerEndpoints
 
             // Everything above only validates. From here on the server changes step by step, and a
             // closed browser tab must not stop half-way through.
-            // On a move to another host the old secret goes first and the new one comes last, so
-            // that no intermediate state pairs a secret with the wrong host.
-            if (clearSecretHint || originChanging)
-                await repository.ClearMcpServerSecretAsync(mcpServerId, CancellationToken.None);
-            if (newSecret is not null && !originChanging)
-                await repository.SetMcpServerSecretAsync(mcpServerId, newSecret, hint!, CancellationToken.None);
-
-            // Increment 2 (oauth edit-path invalidation, spec §"Edit path"): a token minted with
-            // resource=<old RemoteUrl> must never be dialed against a new host — and switching
-            // AWAY from oauth must destroy the stored token/DCR-client ciphertext, not leave it as
-            // dead storage a future switch-back-to-oauth could accidentally resurrect.
-            if (wasOAuth && (remoteUrlChanging || (body.AuthMode is not null && !willBeOAuth)))
-                await repository.ClearMcpServerOAuthTokenAsync(mcpServerId, CancellationToken.None);
-
+            // The name comes first, because it can still be refused. Then nothing has changed.
             var serverGrain = clusterClient.GetGrain<IMcpServerGrain>(serverId);
-            var updated = await serverGrain.UpdateHttpCloudConfigAsync(
-                body.RemoteUrl, body.AuthMode, body.AuthHeaderName, hint,
-                clearAuthHeaderName: body.ClearAuthHeaderName, clearSecretHint: clearSecretHint);
-            if (newSecret is not null && originChanging)
-                await repository.SetMcpServerSecretAsync(mcpServerId, newSecret, hint!, CancellationToken.None);
+            var updated = server;
+            if (body.DisplayName is not null)
+            {
+                try { updated = await serverGrain.RenameAsync(body.DisplayName); }
+                catch (KoratDomainException ex) when (ex.Code == KoratErrorCode.DuplicateServerName)
+                {
+                    return Results.Json(new { error = ex.Message }, statusCode: 409);
+                }
+            }
 
-            // Switching TO oauth, or an oauth server's RemoteUrl just changed: (re-)establish
-            // consent — the row must not keep serving a token minted for a different host/mode.
+            // Without any of these the connection stays as it is, and so do the open sessions.
+            var connectionSent = body.RemoteUrl is not null || body.AuthMode is not null || body.AuthHeaderName is not null
+                || body.ClearAuthHeaderName || secretChanged;
             var needsConsent = willBeOAuth && (!wasOAuth || remoteUrlChanging);
-            if (needsConsent)
+            var (terminated, unconfirmed) = (0, 0);
+            if (connectionSent)
             {
-                updated = await serverGrain.MarkNeedsReauthAsync();
-            }
-            else if (wasOAuth && !willBeOAuth && updated.Status == McpServerStatus.NeedsReauth)
-            {
-                // Finding 1 (Task 4 review, SHOULD-FIX): a freshly-created oauth server starts
-                // NeedsReauth. If the owner PATCHes authMode away from oauth (none/bearer/header)
-                // BEFORE completing consent, UpdateHttpCloudConfigAsync above already updated
-                // AuthMode but never touches Status — the server would otherwise be permanently
-                // stuck NeedsReauth (both HttpMcpProxyGrain's Status!=Published dispatch gate and
-                // NodeGatewayService's session-open ServerNeedsReauth gate reject it forever; only
-                // a disable→enable round-trip recovered it before this fix, a re-PATCH did not).
-                // EnableAsync is the correct recovery entry point, not a hand-rolled Status flip:
-                // for a NON-oauth AuthMode (guaranteed here — willBeOAuth is false, and _state.AuthMode
-                // was already mutated to the new value by UpdateHttpCloudConfigAsync above, same grain
-                // activation), StateTransitions.EnableMcpServer's target status is unconditionally
-                // Published — the hasUsableOAuthToken branch only ever applies when
-                // McpServerAuthModes.IsOAuth(server.AuthMode) is true. EnableAsync mutates the
-                // grain's OWN _state and returns only a bool (the idempotency flag, not the
-                // record), so re-fetch via GetAsync() to reflect the new Published status in
-                // `updated` (returned to the caller) instead of the stale NeedsReauth snapshot
-                // already captured above.
-                await serverGrain.EnableAsync(userId);
-                updated = await serverGrain.GetAsync();
-            }
+                // On a move to another host the old secret goes first and the new one comes last, so
+                // that no intermediate state pairs a secret with the wrong host.
+                if (clearSecretHint || originChanging)
+                    await repository.ClearMcpServerSecretAsync(mcpServerId, CancellationToken.None);
+                if (newSecret is not null && !originChanging)
+                    await repository.SetMcpServerSecretAsync(mcpServerId, newSecret, hint!, CancellationToken.None);
 
-            // Finding 16, M2: evict the proxy grain's cached RemoteUrl/AuthMode/AuthHeaderName/
-            // decrypted secret (loaded ONCE at OnActivateAsync, never reloaded) so the NEXT
-            // consumer frame re-activates against the freshly-updated config — otherwise a URL
-            // fix, an auth-mode switch, or a leaked-secret rotation would keep being served from
-            // the stale activation indefinitely. Applied to every successful PATCH, not just a
-            // secret change, since a stale cached RemoteUrl is the identical staleness bug.
-            await clusterClient.GetGrain<IHttpMcpProxyGrain>(serverId).EvictAsync();
+                // Increment 2 (oauth edit-path invalidation, spec §"Edit path"): a token minted with
+                // resource=<old RemoteUrl> must never be dialed against a new host — and switching
+                // AWAY from oauth must destroy the stored token/DCR-client ciphertext, not leave it as
+                // dead storage a future switch-back-to-oauth could accidentally resurrect.
+                if (wasOAuth && (remoteUrlChanging || (body.AuthMode is not null && !willBeOAuth)))
+                    await repository.ClearMcpServerOAuthTokenAsync(mcpServerId, CancellationToken.None);
 
-            // Р26: permissions were given for the previous URL and auth settings. Admission refuses
-            // them from now on; suspend them so consumers ask again and the owner can approve, and
-            // stop the sessions still running under them.
-            var affected = await clusterClient.GetGrain<ISpaceGrain>(spaceId.Value.Value)
-                .SuspendOutdatedGrantsAsync(mcpServerId);
-            var unconfirmed = await terminator.TerminateSessionsAsync(affected, SessionCloseReason.Revoked);
+                updated = await serverGrain.UpdateHttpCloudConfigAsync(
+                    body.RemoteUrl, body.AuthMode, body.AuthHeaderName, hint,
+                    clearAuthHeaderName: body.ClearAuthHeaderName, clearSecretHint: clearSecretHint);
+                if (newSecret is not null && originChanging)
+                    await repository.SetMcpServerSecretAsync(mcpServerId, newSecret, hint!, CancellationToken.None);
+
+                // Switching TO oauth, or an oauth server's RemoteUrl just changed: (re-)establish
+                // consent — the row must not keep serving a token minted for a different host/mode.
+                if (needsConsent)
+                {
+                    updated = await serverGrain.MarkNeedsReauthAsync();
+                }
+                else if (!willBeOAuth && updated.Status == McpServerStatus.NeedsReauth)
+                {
+                    // Finding 1 (Task 4 review, SHOULD-FIX): a freshly-created oauth server starts
+                    // NeedsReauth. If the owner PATCHes authMode away from oauth (none/bearer/header)
+                    // BEFORE completing consent, UpdateHttpCloudConfigAsync above already updated
+                    // AuthMode but never touches Status — the server would otherwise be permanently
+                    // stuck NeedsReauth (both HttpMcpProxyGrain's Status!=Published dispatch gate and
+                    // NodeGatewayService's session-open ServerNeedsReauth gate reject it forever; only
+                    // a disable→enable round-trip recovered it before this fix, a re-PATCH did not).
+                    // EnableAsync is the correct recovery entry point, not a hand-rolled Status flip:
+                    // for a NON-oauth AuthMode (guaranteed here — willBeOAuth is false, and _state.AuthMode
+                    // was already mutated to the new value by UpdateHttpCloudConfigAsync above, same grain
+                    // activation), StateTransitions.EnableMcpServer's target status is unconditionally
+                    // Published — the hasUsableOAuthToken branch only ever applies when
+                    // McpServerAuthModes.IsOAuth(server.AuthMode) is true. EnableAsync mutates the
+                    // grain's OWN _state and returns only a bool (the idempotency flag, not the
+                    // record), so re-fetch via GetAsync() to reflect the new Published status in
+                    // `updated` (returned to the caller) instead of the stale NeedsReauth snapshot
+                    // already captured above.
+                    await serverGrain.EnableAsync(userId);
+                    updated = await serverGrain.GetAsync();
+                }
+
+                // Finding 16, M2: evict the proxy grain's cached RemoteUrl/AuthMode/AuthHeaderName/
+                // decrypted secret (loaded ONCE at OnActivateAsync, never reloaded) so the NEXT
+                // consumer frame re-activates against the freshly-updated config — otherwise a URL
+                // fix, an auth-mode switch, or a leaked-secret rotation would keep being served from
+                // the stale activation indefinitely. Applied to every change of the connection, not just
+                // a secret change, since a stale cached RemoteUrl is the identical staleness bug.
+                await clusterClient.GetGrain<IHttpMcpProxyGrain>(serverId).EvictAsync();
+
+                // Р26: permissions were given for the previous URL and auth settings. Admission refuses
+                // them from now on; suspend them so consumers ask again and the owner can approve, and
+                // stop the sessions still running under them.
+                var affected = await clusterClient.GetGrain<ISpaceGrain>(spaceId.Value.Value)
+                    .SuspendOutdatedGrantsAsync(mcpServerId);
+                unconfirmed = await terminator.TerminateSessionsAsync(affected, SessionCloseReason.Revoked);
+                terminated = affected.Count - unconfirmed;
+            }
 
             await auditLog.RecordAsync(new AuditEvent(
                 Action: AuditActions.McpServerPatch,
@@ -526,18 +548,21 @@ public static class McpServerEndpoints
                 ActorId: userId.Value.ToString(),
                 DetailsJson: AuditDetails.Json(new
                 {
+                    nameChanged = updated.DisplayName != server.DisplayName,
                     remoteUrlChanged = body.RemoteUrl is not null,
                     authModeChanged = body.AuthMode is not null,
                     secretChanged,
-                    terminatedSessions = affected.Count - unconfirmed,
+                    terminatedSessions = terminated,
                     unconfirmedSessions = unconfirmed
                 })),
                 required: true, CancellationToken.None);
 
             // Last, because it calls the provider: the change above is complete without it, and the
             // owner can start the consent again later.
+            // A client that was entered by hand also starts it at the same address. The server goes on
+            // with the present sign-in until the owner has finished the new one.
             object? connect = null;
-            if (needsConsent)
+            if (needsConsent || willBeOAuth && !string.IsNullOrWhiteSpace(body.ClientId))
             {
                 var publicOrigin = Korat.Cloud.Web.Mcp.McpOAuthConnectActionBuilder.ResolveOrigin(cliOptions.Value, ctx.Request);
                 connect = await Korat.Cloud.Web.Mcp.McpOAuthConnectActionBuilder.BuildAsync(

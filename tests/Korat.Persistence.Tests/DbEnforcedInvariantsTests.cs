@@ -115,10 +115,13 @@ public sealed class DbEnforcedInvariantsTests : IAsyncLifetime
         await _repo!.UpsertMcpServerAsync(server1);
 
         // Try to insert a second server with the same (SpaceId, DisplayName) — must fail at DB.
+        // The repository looks for no other name itself, so only the index can refuse it.
         var server2 = MakeMcpServer(spaceId, nodeId, displayName);
 
-        await Assert.ThrowsAsync<DbUpdateException>(async () =>
+        var refused = await Assert.ThrowsAsync<KoratDomainException>(async () =>
             await _repo!.UpsertMcpServerAsync(server2));
+        Assert.Equal(KoratErrorCode.DuplicateServerName, refused.Code);
+        Assert.Null(await _repo!.GetMcpServerAsync(server2.Id));
     }
 
     /// <summary>

@@ -512,6 +512,7 @@ public sealed class KoratIntegrationFixture : IAsyncLifetime
             siloBuilder.AddIncomingGrainCallFilter<SpaceMcpDiscoveryProbe.Filter>();
             siloBuilder.ConfigureServices(services =>
             {
+                services.AddSingleton<Microsoft.Extensions.Logging.ILoggerProvider>(DroppedRenewals.Instance);
                 services.AddSerializer(serializerBuilder =>
                     serializerBuilder.AddJsonSerializer(isSupported: type => type.Namespace?.StartsWith("Korat") == true));
                 services.AddDbContextFactory<KoratDbContext>(options =>

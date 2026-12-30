@@ -49,7 +49,7 @@ class EmployeeVersionTests(unittest.TestCase):
             env = {"LOCAL_PAIR_DIR": folder}
             method = "ResumeRestoredWithdrawal"
             with patch.object(workers, "start", return_value=process), patch.object(workers, "stop"):
-                for data in (None, b"", b"pending\n", b"pending private", b"\xff", b"held-pending", b"A" * 1025):
+                for data in (None, b"", b"pending\n", b"pending private", b"\xff", b"held-unknown", b"A" * 1025):
                     if data is not None:
                         marker.write_bytes(data)
                     with self.subTest(data=data), self.assertRaisesRegex(RuntimeError, "^ResumeRestoredWithdrawal failed$"):
@@ -103,8 +103,9 @@ class EmployeeVersionTests(unittest.TestCase):
         targets = []
         builds = []
         output = io.StringIO()
-        # Independent of the production case list: losing either actor must fail the rehearsal.
-        fingerprints = {"pending": "A", "skipped": "B", "owner-pending": "C", "owner-skipped": "D"}
+        # Keep the expected cases independent of the driver's restore table.
+        fingerprints = {"pending": "A", "skipped": "B", "owner-pending": "C", "owner-skipped": "D",
+                        "held-pending": "E", "held-skipped": "F"}
         names = {case: "korat_orleans_" + str(index) * 32 for index, case in enumerate(fingerprints, 1)}
         restored = []
 
@@ -127,6 +128,7 @@ class EmployeeVersionTests(unittest.TestCase):
                 self.assertEqual(command[command.index("--host") + 1], str(pairs[-1].parent))
                 self.assertIn("--no-password", command)
                 archive = Path(command[-1])
+                self.assertEqual(archive.suffix, ".dump")
                 name = command[command.index("--dbname") + 1]
                 if program == "pg_dump":
                     self.assertEqual(name, names[archive.stem])
@@ -136,7 +138,8 @@ class EmployeeVersionTests(unittest.TestCase):
                     self.assertIn("--exit-on-error", command)
                     self.assertIn("--create", command)
                     self.assertEqual(name, "postgres")
-                    restored.append(archive.read_text())
+                    self.assertEqual(archive.read_text(), names[archive.stem])
+                    restored.append((archive.stem, archive.read_text()))
                 if failed == program:
                     result.wait.return_value = 1
                 return result
@@ -161,7 +164,7 @@ class EmployeeVersionTests(unittest.TestCase):
             test_filter = command[command.index("--filter") + 1]
             method = test_filter.rsplit(".", 1)[1]
             if method == "ResumeRestoredWithdrawal":
-                self.assertCountEqual(restored, names.values())
+                self.assertCountEqual(restored, names.items())
                 self.assertEqual({p.name for p in pair.iterdir()}, {
                     f"{prefix}.{case}{suffix}" for case in names
                     for prefix, suffix in (("recovery-exit", ".ready"), ("restore-snapshot", ""))
@@ -186,6 +189,8 @@ class EmployeeVersionTests(unittest.TestCase):
                     (pair / f"recovery-exit.{case}.ready").write_text(json.dumps({"Database": name}))
                     (pair / f"restore-snapshot.{case}").write_text(fingerprints[case] * 64)
                 (pair / "recovery-exit.skipped").write_text("stale-receipt")
+                (pair / "recovery-exit.held-skipped").write_text("expired-completed-once")
+                (pair / "restore-expiry.held-skipped").write_text("late-writes-rejected")
             elif method == "ResumeRestoredWithdrawal":
                 for case, name in names.items():
                     self.assertEqual(json.loads((pair / f"recovery-exit.{case}.ready").read_text())["Database"], name)
@@ -195,6 +200,10 @@ class EmployeeVersionTests(unittest.TestCase):
                 (pair / "recovery-exit.skipped").write_text("completed-once")
                 (pair / "recovery-exit.owner-pending").write_text("confirmation-required")
                 (pair / "recovery-exit.owner-skipped").write_text("completed-once")
+                (pair / "recovery-exit.held-pending").write_text("expired-confirmation-required")
+                (pair / "recovery-exit.held-skipped").write_text("expired-completed-once")
+                for held in ("held-pending", "held-skipped"):
+                    (pair / f"restore-expiry.{held}").write_text("late-writes-rejected")
             elif method == "OlderAndNewerRecoveryWritesOverlap":
                 for receipt, value in {
                     "revision-recovery-exit.pending": current,
@@ -258,8 +267,14 @@ class EmployeeVersionTests(unittest.TestCase):
 
     def test_restore_refuses_missing_or_substituted_evidence(self):
         prepare, resume = "PrepareWithdrawalRestore", "ResumeRestoredWithdrawal"
-        for case in ("pending", "skipped", "owner-pending", "owner-skipped"):
-            wrong_outcome = "completed-once" if case.endswith("pending") else "confirmation-required"
+        for case, wrong_outcome in (
+            ("pending", "completed-once"),
+            ("skipped", "confirmation-required"),
+            ("owner-pending", "completed-once"),
+            ("owner-skipped", "confirmation-required"),
+            ("held-pending", "expired-completed-once"),
+            ("held-skipped", "expired-confirmation-required"),
+        ):
             for method, receipt, wrong in (
                 (prepare, f"revision-recovery-exit.{case}", versions.PREVIOUS),
                 (prepare, f"restore-snapshot.{case}", "not-a-snapshot"),
@@ -272,11 +287,26 @@ class EmployeeVersionTests(unittest.TestCase):
                 with self.subTest(receipt=receipt, fault="wrong"), self.assertRaises(RuntimeError):
                     self.drive(wrong_receipt=(method, receipt, wrong))
 
-    def test_restore_rejects_reuse_of_one_employee_database_for_another_case(self):
-        for case in ("skipped", "owner-pending", "owner-skipped"):
+    def test_restore_rejects_reuse_of_one_database_for_another_case(self):
+        for case in ("skipped", "owner-pending", "owner-skipped", "held-pending", "held-skipped"):
             with self.subTest(case=case), self.assertRaisesRegex(RuntimeError, "Invalid withdrawal database"):
                 self.drive(wrong_receipt=("PrepareWithdrawalRestore", f"recovery-exit.{case}.ready",
                                           json.dumps({"Database": "korat_orleans_" + "1" * 32})))
+
+    def test_restore_requires_separate_rejection_of_expired_writes(self):
+        for held in ("held-pending", "held-skipped"):
+            evidence = ("ResumeRestoredWithdrawal", f"restore-expiry.{held}")
+            with self.subTest(held=held, fault="absent"), self.assertRaisesRegex(RuntimeError, "^Missing restore expiry"):
+                self.drive(missing_receipt=evidence)
+            with self.subTest(held=held, fault="wrong"), self.assertRaisesRegex(RuntimeError, "^Unexpected restore expiry"):
+                self.drive(wrong_receipt=(*evidence, "completed-once"))
+
+    def test_restore_cannot_substitute_unheld_outcomes_for_expired_held_outcomes(self):
+        for case in ("held-pending", "held-skipped"):
+            for unheld_outcome in ("confirmation-required", "completed-once"):
+                with self.subTest(case=case, outcome=unheld_outcome), self.assertRaisesRegex(
+                        RuntimeError, "^Unexpected "):
+                    self.drive(wrong_receipt=("ResumeRestoredWithdrawal", f"recovery-exit.{case}", unheld_outcome))
 
     def test_no_direction_can_reuse_a_result_or_omit_its_own_receipts(self):
         for method in versions.DIRECTIONS:

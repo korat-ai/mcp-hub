@@ -1,10 +1,11 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, Link, Outlet } from '@tanstack/react-router';
 import { getLocale, useMessages } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
 import { useEffect, useMemo } from 'react';
 import { Server, Shield, Activity } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/domain/EmptyState';
 import { ErrorState } from '@/components/domain/ErrorState';
@@ -17,6 +18,7 @@ import { ServerActions } from '@/components/domain/ServerActions';
 import {
   ServerAvailabilityBadge, GrantStatusBadge, SessionStatusBadge,
 } from '@/components/domain/StatusBadges';
+import { useAtChildRoute } from '@/hooks/useAtChildRoute';
 import { useSpace } from '@/hooks/useSpace';
 import { useGrants } from '@/hooks/useGrants';
 import { useSessions } from '@/hooks/useSessions';
@@ -32,7 +34,7 @@ import { computeSkew, deriveServerAvailability } from '@/lib/presence';
 import { toastReceipt } from '@/lib/toast';
 
 export const Route = createFileRoute('/servers/$serverId')({
-  component: ServerDetailPage,
+  component: ServerRoute,
   // Increment 2 (HTTP MCP OAuth, Task 6): the oauth callback redirect
   // (McpOAuthCallbackEndpoints.cs) lands the owner back here with
   // ?connected=true|false&reason=... — see the mount-effect toast below.
@@ -77,6 +79,11 @@ const STATUS = {
   Unavailable: 'unavailable',
   NeedsReauth: 'needsReauth',
 } as const;
+
+/** Editing replaces the detail page, so that a failed refresh there cannot take the form away. */
+function ServerRoute() {
+  return useAtChildRoute('/servers/$serverId/edit') ? <Outlet /> : <ServerDetailPage />;
+}
 
 function ServerDetailPage() {
   const t = useMessages(serversMessages);
@@ -186,6 +193,11 @@ function ServerDetailPage() {
         <h1 className="text-2xl font-semibold tracking-tight">{server.displayName}</h1>
         <ServerAvailabilityBadge availability={availability} />
         <div className="flex-1" />
+        {server.transport === 'http_cloud' && (
+          <Button asChild variant="outline" size="sm">
+            <Link to="/servers/$serverId/edit" params={{ serverId }}>{t.edit}</Link>
+          </Button>
+        )}
         <ServerActions
           serverId={serverId}
           displayName={server.displayName}

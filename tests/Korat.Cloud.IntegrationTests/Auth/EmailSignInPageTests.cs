@@ -5,9 +5,11 @@ using System.Text.Json;
 using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Auth.Services;
 using Korat.Domain.Auth;
+using Korat.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -135,37 +137,81 @@ public sealed class EmailSignInPageTests : IClassFixture<KoratIntegrationFixture
     }
 
     [Theory]
-    [InlineData("confirm")]
-    [InlineData("cancel")]
-    public async Task ADecisionInAnOlderTabLeavesTheNewerPageAlone(string decision)
+    [InlineData("confirm", false)]
+    [InlineData("cancel", false)]
+    [InlineData("confirm", true)]
+    [InlineData("cancel", true)]
+    public async Task ADecisionInAnOlderTabLeavesTheNewerPageAlone(string decision, bool beforeUpgrade)
     {
         using var first = NewBrowser();
-        var original = await ProviderSignInAsync(LoginProvider.GitHub, "/app/grants");
+        var original = beforeUpgrade ? await PreUpgradeQuestionAsync()
+            : await ProviderSignInAsync(LoginProvider.GitHub, "/app/grants");
         first.DefaultRequestHeaders.Add("Cookie", original.GetCookieHeader(Origin));
         var shown = await first.GetFromJsonAsync<JsonElement>("/api/auth/pending-link");
         Assert.Equal("/app/grants", shown.GetProperty("returnUrl").GetString());
+        Assert.True(Guid.TryParseExact(shown.GetProperty("promptId").GetString(), "N", out _));
 
         // The other tab started a different ordinary sign-in before the first tab answered.
-        var current = await ProviderSignInAsync(LoginProvider.Google, "/app/servers");
+        var current = await ProviderSignInAsync(LoginProvider.Google, "/app/servers", original);
         using var browser = NewBrowser();
         browser.DefaultRequestHeaders.Add("Cookie", current.GetCookieHeader(Origin));
+        var replacement = await browser.GetFromJsonAsync<JsonElement>("/api/auth/pending-link");
+        Assert.NotEqual(shown.GetProperty("promptId").GetString(), replacement.GetProperty("promptId").GetString());
         _fixture.AttachAntiforgeryTokens(browser, _hub);
         browser.DefaultRequestHeaders.Add("X-Korat-Link-Prompt", shown.GetProperty("promptId").GetString());
         using var stale = await browser.PostAsync($"/api/auth/pending-link/{decision}", null);
         Assert.Equal(HttpStatusCode.BadRequest, stale.StatusCode);
         Assert.Equal("replaced", (await stale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
         if (stale.Headers.TryGetValues("Set-Cookie", out var cookies))
+        {
             Assert.DoesNotContain(cookies, c => c.StartsWith(CanonicalSigninHandler.SessionCookieName + "=", StringComparison.Ordinal)
-                || c.StartsWith(CanonicalSigninHandler.PendingLinkCookieName + "=", StringComparison.Ordinal));
+                || c.StartsWith(CanonicalSigninHandler.PendingLinkCookieName, StringComparison.Ordinal));
+            PendingCookies(cookies, current);
+        }
+        using var scope = _hub.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+        var firstAddress = shown.GetProperty("email").GetString();
+        var nextAddress = replacement.GetProperty("email").GetString();
+        var links = db.ExternalLogins.Where(x => x.EmailAtLink == firstAddress || x.EmailAtLink == nextAddress);
+        Assert.False(await links.AnyAsync());
         Assert.Equal("/app/servers", await ConfirmAndReadPageAsync(current));
+        Assert.Equal(nextAddress, (await links.SingleAsync()).EmailAtLink);
     }
 
     [Theory]
     [InlineData("confirm")]
     [InlineData("cancel")]
-    public async Task ALateDecisionResponseKeepsTheNewerPage(string decision)
+    public async Task OlderConsoleCanStillAnswerWithoutSendingAnIdentifier(string decision)
     {
-        var jar = await ProviderSignInAsync(LoginProvider.GitHub, "/app/grants");
+        var jar = await ProviderSignInAsync(LoginProvider.Google, "/app/grants");
+        using var browser = NewBrowser();
+        browser.DefaultRequestHeaders.Add("Cookie", jar.GetCookieHeader(Origin));
+        using var question = await browser.GetAsync("/api/auth/pending-link");
+        Assert.True(question.Headers.CacheControl?.NoStore);
+        var shown = await question.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("/app/grants", shown.GetProperty("returnUrl").GetString());
+        _fixture.AttachAntiforgeryTokens(browser, _hub);
+        using var answer = await browser.PostAsync($"/api/auth/pending-link/{decision}", null);
+        Assert.Equal(HttpStatusCode.NoContent, answer.StatusCode);
+        var cookies = answer.Headers.GetValues("Set-Cookie");
+        Assert.Equal(decision == "confirm", cookies.Any(c =>
+            c.StartsWith(CanonicalSigninHandler.SessionCookieName + "=", StringComparison.Ordinal)));
+        PendingCookies(cookies, jar);
+        using var next = NewBrowser();
+        next.DefaultRequestHeaders.Add("Cookie", jar.GetCookieHeader(Origin));
+        using var cleared = await next.GetAsync("/api/auth/pending-link");
+        Assert.Equal(HttpStatusCode.NotFound, cleared.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("confirm", false)]
+    [InlineData("cancel", false)]
+    [InlineData("confirm", true)]
+    [InlineData("cancel", true)]
+    public async Task ALateDecisionResponseKeepsTheNewerPage(string decision, bool beforeUpgrade)
+    {
+        var jar = beforeUpgrade ? await PreUpgradeQuestionAsync()
+            : await ProviderSignInAsync(LoginProvider.GitHub, "/app/grants");
         using var first = NewBrowser();
         first.DefaultRequestHeaders.Add("Cookie", jar.GetCookieHeader(Origin));
         var shown = await first.GetFromJsonAsync<JsonElement>("/api/auth/pending-link");
@@ -197,7 +243,19 @@ public sealed class EmailSignInPageTests : IClassFixture<KoratIntegrationFixture
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
     }
 
-    /// <summary>A provider sign-in with the address of an existing account. Returns the cookie of the linking step.</summary>
+    // The old server stored only the protected question, without an identifier.
+    private async Task<CookieContainer> PreUpgradeQuestionAsync()
+    {
+        var email = NewAddress();
+        var user = await _fixture.SeedUserAsync(email, "Signed up another way");
+        using var scope = _hub.Services.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<IPendingLinkService>();
+        var value = service.Issue(new PendingLink(user.UserId, LoginProvider.GitHub, $"subject-{Guid.NewGuid():N}",
+            email, "Somebody", DateTimeOffset.UtcNow.AddMinutes(10)) { ReturnUrl = "/app/grants" });
+        return PendingCookies([$"{CanonicalSigninHandler.PendingLinkCookieName}={value}; Path=/; Secure; HttpOnly"]);
+    }
+
+    /// <summary>A provider sign-in with the address of an existing account. Returns the cookies of the linking step.</summary>
     private async Task<CookieContainer> ProviderSignInAsync(LoginProvider provider, string returnUrl, CookieContainer? jar = null)
     {
         var email = NewAddress();

@@ -14,11 +14,8 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useContext, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { getIdValue } from '@/lib/api';
-import { queryKeys } from '@/lib/queryKeys';
-import type { MeDto, SpaceDto } from '@/types/api';
 import { useCreateHttpMcpServer } from '@/hooks/useCreateHttpMcpServer';
-import { ServerCreateWorkspace } from '@/hooks/serverCreateWorkspace';
+import { isCurrentServerWorkspace, ServerCreateWorkspace } from '@/hooks/serverCreateWorkspace';
 import { useMessages } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
 import { shell } from '@/i18n/shell';
@@ -68,13 +65,7 @@ function ServerCreateDraft() {
   // This viewer-scoped observer survives temporary unavailability of the form.
   // A completed write cannot trigger navigation before the same viewer and Space recover.
   const client = useQueryClient();
-  const create = useCreateHttpMcpServer(() => {
-    const me = client.getQueryState<MeDto>(queryKeys.auth.me());
-    const space = client.getQueryState<SpaceDto>(queryKeys.space.all);
-    if (!scope || me?.status !== 'success' || space?.status !== 'success' || !me.data || !space.data) return false;
-    if (space.data.viewerId !== undefined && space.data.viewerId !== me.data.userId) return false;
-    return scope === JSON.stringify([me.data.userId, getIdValue(space.data.id)]);
-  });
+  const create = useCreateHttpMcpServer(() => isCurrentServerWorkspace(client, scope));
   const [created, setCreated] = useState<{ serverId: string; authorizeUrl?: string }>();
   useEffect(() => {
     if (!created || !available || suspended || showProfileError) return;

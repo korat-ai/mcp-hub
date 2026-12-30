@@ -21,6 +21,8 @@ RESTORE_OUTCOMES = {
     "skipped": b"completed-once",
     "owner-pending": b"confirmation-required",
     "owner-skipped": b"completed-once",
+    "held-pending": b"expired-confirmation-required",
+    "held-skipped": b"expired-completed-once",
 }
 BUILD_OUTPUT = Path("bin", "Korat.Auth.Tests", "debug")
 BUILD_OPTIONS = ["-p:EmployeeProcessRehearsal=true", "--disable-build-servers"]
@@ -196,8 +198,12 @@ def verify_restore(artifacts: Path, postgres_bin: Path, current: str) -> None:
         run_fact("ResumeRestoredWithdrawal", artifacts, database, target)
         workers.verify_exit_receipts(target, "revision-recovery-resume", revisions)
         workers.verify_exit_receipts(target, "recovery-exit", RESTORE_OUTCOMES)
-    print("Verified pending and skipped employee withdrawals and owner revocations after logical restore "
-          "to a fresh cluster", flush=True)
+        workers.verify_exit_receipts(target, "restore-expiry", {
+            "held-pending": b"late-writes-rejected",
+            "held-skipped": b"late-writes-rejected",
+        })
+    print("Verified all six cases for employee withdrawal and owner revocation "
+          "after logical restore to a fresh cluster", flush=True)
 
 
 def rehearse(previous: Path, postgres_bin: Path) -> None:
