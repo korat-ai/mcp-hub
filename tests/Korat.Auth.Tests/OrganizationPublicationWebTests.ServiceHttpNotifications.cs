@@ -295,6 +295,67 @@ public sealed partial class OrganizationPublicationWebTests
                 }, beforePublish: HoldReplyAsync);
         });
 
+    // The end of the session cancels the notification loop, but the loop's own tokens hear of it a
+    // moment later. A GET whose permission returns in that moment must not go out any more.
+    [Fact]
+    public Task ServiceHttpEndedRequestSendsNoGetWhileItsCancellationStillSpreads() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var authority = new HeldOutputAuthority(opening.Authority);
+            using var transport = new NotificationsHttpTransport(endedOn: "tools/list",
+                getResponse: (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.MethodNotAllowed)));
+            // The stream is reserved by another check. This one is for the GET.
+            authority.Hold = () => transport.Sent.Contains("notifications/initialized");
+            var writing = NewStopSignal();
+            var release = NewStopSignal();
+            async Task HoldReplyAsync(ConnectionId connection, GatewayToNodeMessage message, CancellationToken ct)
+            {
+                if (connection != session.AgentConnectionId || message.Frame is not { } frame ||
+                    JsonNode.Parse(frame.Ciphertext.ToByteArray())?["id"]?.GetValue<int>() != 11) return;
+                writing.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+
+            await WithNotificationProxyAsync(opening, authority, transport, new IdleNotificationClock(opening.Clock.Now),
+                async probe =>
+                {
+                    var ct = probe.Token;
+                    probe.Initialize(session, 10);
+                    Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                    probe.Initialized(session);
+                    var get = await authority.Held.Task.WaitAsync(ct);
+                    var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                    var ended = NotificationLifetime(probe, session);
+                    using var spread = new ManualResetEventSlim();
+                    // The last registration runs first, so this one holds up those of the loop.
+                    await using var held = ended.Register(() => spread.Wait(ct));
+                    try
+                    {
+                        probe.ListTools(session, 11);
+                        await writing.Task.WaitAsync(ct);
+                        Assert.True(ended.IsCancellationRequested);
+                        Assert.False(get.IsCancellationRequested);
+                        authority.Resume.TrySetResult();
+                        await stopped.WaitAsync(ct);
+                        Assert.False(get.IsCancellationRequested);
+                        Assert.Equal(32, probe.AvailableNotificationSlots);
+                    }
+                    finally
+                    {
+                        spread.Set();
+                        authority.Resume.TrySetResult();
+                        release.TrySetResult();
+                    }
+                    var last = await probe.ReadFrame(session);
+                    Assert.Equal(11, last["id"]!.GetValue<int>());
+                    Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+                    await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
+                    Assert.Equal(["initialize:10", "notifications/initialized", "tools/list"], transport.Sent.ToArray());
+                    probe.AssertEmpty();
+                }, beforePublish: HoldReplyAsync);
+        });
+
     // A cancelled read may take its time. Then the stream still holds its place, and its old
     // deadline passes, while the last reply waits for its own permission.
     [Theory]

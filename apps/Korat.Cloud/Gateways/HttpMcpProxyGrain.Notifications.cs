@@ -39,7 +39,8 @@ public sealed partial class HttpMcpProxyGrain
     {
         var permission = await consumer.ReadPermission(false, ct);
         if (permission is null || !consumer.PinKind(permission.Employee)) return null;
-        return () => (!permission.Employee || Current(consumer)) && permission.CanSend();
+        // The end of the session may not have reached the token of a waiting GET or ping yet.
+        return () => !consumer.UpstreamEnded && (!permission.Employee || Current(consumer)) && permission.CanSend();
     }
 
     private async Task<bool> CheckEmployeeAsync(ConsumerUpstream consumer, bool reserve,
