@@ -340,8 +340,11 @@ public sealed partial class HttpMcpProxyGrain(
                     try
                     {
                         ct.ThrowIfCancellationRequested();
+                        // A POST can end this session while the GET is waiting for a writer or
+                        // an output check. Observe the reader lifetime even before linked callbacks run.
                         delivered = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!,
-                            notification.ToUtf8Bytes()) == PushOutcome.Delivered;
+                            notification.ToUtf8Bytes(), notification: source == HttpMethod.Get
+                                ? consumer!.NotificationLifetime.Token : default) == PushOutcome.Delivered;
                     }
                     finally
                     {
@@ -455,7 +458,8 @@ public sealed partial class HttpMcpProxyGrain(
                     {
                         outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, response, frame);
                         if (outcome == PushOutcome.WitnessChanged)
-                            outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, frame.Declined(),
+                            outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer,
+                                new WorkerResponse(frame.Declined(), null, response.EndsSession),
                                 frame.Action is null ? null : frame);
                     }
                     catch (OperationCanceledException) when (frame.WorkerCancellation.IsCancellationRequested &&
@@ -868,7 +872,9 @@ public sealed partial class HttpMcpProxyGrain(
         {
             consumer.EndUpstream();
             logger.LogWarning("HttpMcpProxyGrain upstream ended the session serverId={ServerId}", this.GetPrimaryKeyString());
-            return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "The MCP server ended this session.").ToUtf8Bytes();
+            return isNotification ? null : new WorkerResponse(
+                HttpMcpMessage.Error(incoming.Id, -32000, "The MCP server ended this session.").ToUtf8Bytes(),
+                null, EndsSession: true);
         }
         catch (HttpMcpUpstreamException) when (witness is not null)
         {
@@ -923,7 +929,7 @@ public sealed partial class HttpMcpProxyGrain(
 
     // An ordinary response cannot become a restricted result. The latter
     // always carries its own immutable bytes and the original worker permit.
-    private sealed record WorkerResponse(byte[]? Ordinary, MemberActionRelease? Restricted)
+    private sealed record WorkerResponse(byte[]? Ordinary, MemberActionRelease? Restricted, bool EndsSession = false)
     {
         [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(bytes))]
         public static implicit operator WorkerResponse?(byte[]? bytes) => bytes is null ? null : new(bytes, null);
@@ -1181,11 +1187,14 @@ public sealed partial class HttpMcpProxyGrain(
     /// both collapsed into a single `false`, and the caller treated ANY `false` as "session was
     /// torn down" — which is only true for the former.
     /// </summary>
-    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer, WorkerResponse response, QueuedFrame? frame = null)
+    private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId,
+        ConsumerUpstream consumer, WorkerResponse response, QueuedFrame? frame = null,
+        CancellationToken notification = default)
     {
         // GET and POST may now push concurrently. Serialize both accounting and delivery so
         // neither can undercount the shared budget or race the connection's stream writer.
-        var pushToken = frame?.Action is not null ? frame.WorkerCancellation : consumer.Lifetime.Token;
+        var pushToken = notification.CanBeCanceled ? notification
+            : frame?.Action is not null ? frame.WorkerCancellation : consumer.Lifetime.Token;
         await consumer.PushGate.WaitAsync(pushToken);
         try
         {
@@ -1205,7 +1214,7 @@ public sealed partial class HttpMcpProxyGrain(
                     frame.ActionExpiredOrCancelled) release = null;
                 var reply = release?.Reply ?? MemberActionReply.Refused(action);
                 newTotal = consumer.BytesPushed + reply.Bytes.Length;
-                outcome = await PushActionReplyAsync(consumer, reply, release, pushToken);
+                outcome = await PushActionReplyAsync(consumer, reply, release, response.EndsSession, pushToken);
             }
             else
             {
@@ -1222,7 +1231,7 @@ public sealed partial class HttpMcpProxyGrain(
                 if (newTotal <= PayloadLimitPolicy.DefaultSessionHardLimitBytes)
                 {
                     consumer.BytesPushed = newTotal;
-                    outcome = await PushAuthorizedAsync(consumer, responseBytes, evidence);
+                    outcome = await PushAuthorizedAsync(consumer, responseBytes, evidence, response.EndsSession, notification);
                     if (outcome == PushOutcome.WitnessChanged) consumer.BytesPushed -= wireBytes;
                 }
             }
@@ -1310,7 +1319,8 @@ public sealed partial class HttpMcpProxyGrain(
         }
         public bool Initialized { get; set; }
         public bool PastInitializedBarrier { get; set; }
-        public bool UpstreamEnded { get; private set; } // written by the FIFO worker, checked under _stopLock by the reader
+        private volatile bool _upstreamEnded; // also read at request admission before linked cancellation arrives
+        public bool UpstreamEnded => _upstreamEnded;
         public bool NotificationsStarted { get; set; }
         public Task NotificationTask { get; set; } = Task.CompletedTask;
         public CancellationTokenSource Lifetime { get; } = new();
@@ -1393,7 +1403,7 @@ public sealed partial class HttpMcpProxyGrain(
         {
             lock (_stopLock)
             {
-                UpstreamEnded = true;
+                _upstreamEnded = true;
                 if (!_disposed) _cancelStream ??= NotificationLifetime.CancelAsync();
             }
         }

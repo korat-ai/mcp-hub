@@ -276,6 +276,19 @@ session, because its requests may still work. This applies to owners too.
   list change invalidates earlier selections for the grant before the write,
   including when the application cannot receive the update.
 
+The [withdrawn action test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EndedAction.cs)
+holds the response to one accepted tool call until the caller cancels it.
+The simulated server then returns 404. The worker closes that session
+without another request, without sending the action again and without
+delivering a reply for the cancelled call.
+
+The [linked cancellation test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.EndedNotification.cs)
+adds an observer to the active notification lifetime. It asks the original
+worker to retire after the server ended the session but before cancellation
+reaches the observer. The notification side must leave closure to the
+worker that still owes the caller a reply. This exercises the retirement
+decision directly. It does not drive a real renewal timer through that gap.
+
 ### Quiet HTTP sessions and pending responses
 
 An employee can have a service subscription even when the agent sends no
@@ -303,6 +316,24 @@ kind of session on its first authorized request.
    during the bounded persistence attempt. A late check cannot restart that
    reader. The reader holds its slot until its read unwinds and the response
    is disposed. A stalled reader remains unconfirmed.
+
+A POST that ends the session marks its own reply. Only that reply can
+outlive the cancelled GET's window. The worker still checks the original
+session and connection, cancellation and a fresh permission with its own
+deadline. An expired check or a withdrawn grant withholds the reply. A
+restricted action can return only its original typed refusal here. The
+worker never retries the action. A pending GET notification also observes
+the reader cancellation while waiting for a writer or a permission check.
+It cannot close the session over the last reply. Once the local writer
+has accepted a frame, the GET can no longer cancel that write on the
+agent's shared connection. New upstream requests must still check that
+the session has not ended, even while cancellation is propagating.
+
+The [drain tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpFinalReply.cs)
+hold the read open or finish it late, and compare an expired output check,
+withdrawal and a still-live stream. Separate cases cover a
+[pending notification](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpPendingNotice.cs)
+and the [owner's original session](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ServiceHttpOwnerEnd.cs).
 
 At steady state each subscribed employee costs approximately 0.4 extra
 policy reads per second plus a read per output. The 32 stream slots per

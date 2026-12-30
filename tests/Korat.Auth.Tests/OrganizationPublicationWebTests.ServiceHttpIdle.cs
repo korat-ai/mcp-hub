@@ -313,9 +313,11 @@ public sealed partial class OrganizationPublicationWebTests
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ValueTask<bool> WaitForReadAsync(CancellationToken ct) => _reads.Reader.ReadAsync(ct);
         public bool SendChange() => _events.Writer.TryWrite(true);
+        public CancellationToken ReadToken { get; private set; }
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            ReadToken = cancellationToken;
             _reads.Writer.TryWrite(true);
             try { await _events.Reader.ReadAsync(cancellationToken); }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
