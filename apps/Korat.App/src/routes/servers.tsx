@@ -1,6 +1,7 @@
 import { createFileRoute, Outlet, Link, useNavigate } from '@tanstack/react-router';
 import { formatMessage, useLocale } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
+import { accessMessages } from '@/i18n/access';
 import { registryMessages } from '@/i18n/registry';
 import { statusMessages } from '@/i18n/status';
 import { useContext, useMemo } from 'react';
@@ -219,12 +220,17 @@ function ServersList({ space, hideRequests, onRetry }: {
                               search={{ server: serverId }} className="registry-entity-name" />
                           </span>
                           <div className="registry-meta">
-                            {cloud ? <>{m.transport === 'http_cloud' && <><span>HTTP</span> · </>}<span title={t.cloudTerminatedHint}>{t.cloudTerminated}</span></>
+                            {cloud ? <>{m.transport === 'http_cloud' && <><span>HTTP</span> · </>}<span title={accessMessages[locale].cloudSessionHint}>{t.cloudTerminated}</span></>
                               : <>{m.transport && <><span>{m.transport === 'Stdio' ? 'stdio' : m.transport}</span> · </>}<span onClick={(e) => e.stopPropagation()}>
                                 <EntityLink name={m.publisherNodeName ?? undefined} rawId={publisherNodeId}
                                   to="/nodes/$name" params={{ name: publisherNodeId }} />
                               </span></>}
                           </div>
+                          {typeof m.encryptedOnly === 'boolean' && (
+                            <div className="registry-meta">
+                              {m.encryptedOnly ? t.encryptionRequired : t.encryptionNotRequired}
+                            </div>
+                          )}
                         </div>
                       </div>
                       {pending.map((request) => {
