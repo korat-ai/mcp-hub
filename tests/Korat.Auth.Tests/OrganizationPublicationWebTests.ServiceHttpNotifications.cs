@@ -427,8 +427,11 @@ public sealed partial class OrganizationPublicationWebTests
         }, endedOn: "notifications/roots/list_changed");
 
     // The server sent a change before it ended the session, and its permission is still being read.
-    // Too late for the stream or for itself, the change is dropped. It takes nothing from the reply.
+    // Nothing but the reply gets through after the end. The change is dropped, in time or not, also
+    // when a renewal that was due after the end meets it. It takes nothing from the reply.
     [Theory]
+    [InlineData("in time")]
+    [InlineData("renewal due")]
     [InlineData("stream deadline")]
     [InlineData("own deadline")]
     [InlineData("withdrawn")]
@@ -441,12 +444,33 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.True(e.Stream.SendChange());
             await e.Authority.Held.Task.WaitAsync(e.Probe.Token);
             var ended = NewStopSignal();
-            using var registration = NotificationLifetime(e.Probe, e.Session).Register(() => ended.TrySetResult());
-            e.Probe.ListTools(e.Session, 11);
-            await ended.Task.WaitAsync(e.Probe.Token);
-            if (late == "withdrawn") await e.Opening.Withdraw();
-            e.Clock.Advance(MemberDispatchProtocol.Lifetime - (late == "stream deadline" ? elapsed / 2 : TimeSpan.Zero));
-            e.Authority.Resume.TrySetResult();
+            using var spread = new ManualResetEventSlim();
+            // The last registration runs first, so this one holds up those of the stream.
+            await using var registration = NotificationLifetime(e.Probe, e.Session).Register(() =>
+            {
+                ended.TrySetResult();
+                spread.Wait(e.Probe.Token);
+            });
+            try
+            {
+                e.Probe.ListTools(e.Session, 11);
+                await ended.Task.WaitAsync(e.Probe.Token);
+                if (late == "withdrawn") await e.Opening.Withdraw();
+                if (late == "renewal due")
+                {
+                    var window = NotificationDeadline(e.Probe, e.Session);
+                    e.Clock.Advance(MemberDispatchProtocol.RenewAfter - elapsed);
+                    // Without the rule, the stream gets a new deadline. It has a moment for that.
+                    for (var wait = 0; wait < 50 && ReferenceEquals(window, NotificationDeadline(e.Probe, e.Session)); wait++)
+                        await Task.Delay(10, e.Probe.Token);
+                    e.Clock.Advance(MemberDispatchProtocol.RenewAfter + elapsed / 2, fireTimers: false);
+                }
+                else if (late != "in time")
+                    e.Clock.Advance(MemberDispatchProtocol.Lifetime - (late == "stream deadline" ? elapsed / 2 : TimeSpan.Zero));
+                e.Authority.Resume.TrySetResult();
+                await e.Authority.Returned.Task.WaitAsync(e.Probe.Token);
+            }
+            finally { spread.Set(); }
             return () => late == "withdrawn"
                 ? e.Probe.ExpectClosedAsync(e.Opening, e.Session)
                 : e.ExpectLastReplyAsync();
@@ -491,6 +515,54 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(["initialize:10", "notifications/initialized", "GET", "tools/list"], transport.Sent.ToArray());
                 probe.AssertEmpty();
             }, beforePublish: HoldReplyAsync);
+        });
+
+    // The stream hears of the end a moment later, and the server sends a change in that moment. An
+    // owner needs no permission for it, but it is for a session that is over.
+    [Fact]
+    public Task ServiceHttpEndedRequestOfAnOwnerIsFollowedByNoChange() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await LegacyReceiverRequestAsync(opening, MintIntentHandle(), SessionId.New(), owner: true);
+            await ReceiveAsync(Receiver(opening, session.Id, enabled: false), session);
+            var stream = new IdleNotificationStream();
+            var writing = NewStopSignal();
+            var release = NewStopSignal();
+            using var transport = new NotificationsHttpTransport(_ => stream, endedOn: "tools/list");
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, new IdleNotificationClock(opening.Clock.Now),
+                async probe =>
+                {
+                    probe.Initialize(session, 10);
+                    Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                    probe.Initialized(session);
+                    await stream.WaitForReadAsync(probe.Token);
+                    var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                    using var spread = new ManualResetEventSlim();
+                    await using var held = NotificationLifetime(probe, session).Register(() => spread.Wait(probe.Token));
+                    try
+                    {
+                        probe.ListTools(session, 11);
+                        await writing.Task.WaitAsync(probe.Token);
+                        Assert.True(stream.SendChange());
+                        // The change is behind the reply, or the reader has dropped it and reads again.
+                        await Task.WhenAny(stream.WaitForReadAsync(probe.Token).AsTask(), Task.Delay(200, probe.Token));
+                    }
+                    finally
+                    {
+                        release.TrySetResult();
+                    }
+                    Assert.Equal(11, (await probe.ReadFrame(session))["id"]?.GetValue<int>());
+                    await probe.ExpectCloseSentAsync(session, "upstream_session_ended");
+                    spread.Set();
+                    await stopped.WaitAsync(probe.Token);
+                    probe.AssertEmpty();
+                }, beforePublish: async (_, message, _) =>
+                {
+                    if (!transport.Sent.Contains("tools/list") || message.Frame is not { } frame ||
+                        JsonNode.Parse(frame.Ciphertext.ToByteArray())?["id"] is null) return;
+                    writing.TrySetResult();
+                    await release.Task;
+                });
         });
 
     private sealed record EndedRequest(ApprovedOpening Opening, RelaySession Session, IdleNotificationClock Clock,
@@ -553,10 +625,21 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static CancellationToken NotificationLifetime(NotificationProbe probe, RelaySession session)
     {
-        var field = typeof(HttpMcpProxyGrain).GetField("_consumers", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var worker = Assert.IsAssignableFrom<IDictionary>(field.GetValue(probe.Proxy))[session.Id.Value]!;
+        var worker = HttpWorker(probe, session);
         return Assert.IsType<CancellationTokenSource>(
             worker.GetType().GetProperty("NotificationLifetime")!.GetValue(worker)).Token;
+    }
+
+    private static object? NotificationDeadline(NotificationProbe probe, RelaySession session)
+    {
+        var worker = HttpWorker(probe, session);
+        return worker.GetType().GetField("Window")!.GetValue(worker);
+    }
+
+    private static object HttpWorker(NotificationProbe probe, RelaySession session)
+    {
+        var field = typeof(HttpMcpProxyGrain).GetField("_consumers", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return Assert.IsAssignableFrom<IDictionary>(field.GetValue(probe.Proxy))[session.Id.Value]!;
     }
 
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,

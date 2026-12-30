@@ -28,12 +28,12 @@ public sealed partial class HttpMcpProxyGrain
         }
     }
 
-    // The window belongs to the notification stream. After the server ended the session, that stream
-    // may still be finishing. It must not decide about the last reply, which has its own fresh check.
+    // After the server ended the session, only the last reply gets through, with its own fresh check.
+    // The notification stream may still be finishing, and its window counts for nothing any more.
     private bool Current(ConsumerUpstream consumer, bool lastReply = false) =>
         !consumer.Stopping && _consumers.TryGetValue(consumer.SessionId.Value, out var current)
         && ReferenceEquals(current, consumer)
-        && (lastReply || consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
+        && (consumer.UpstreamEnded ? lastReply : consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
 
     private async Task<Func<bool>?> CheckRequestAsync(ConsumerUpstream consumer, CancellationToken ct)
     {
@@ -174,7 +174,8 @@ public sealed partial class HttpMcpProxyGrain
     private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, bool notification)
     {
         // Only the worker answers a POST, and nothing follows its answer to the one that ended the session.
-        var lastReply = !notification && consumer.UpstreamEnded;
+        if (notification && consumer.UpstreamEnded) return false;
+        var lastReply = consumer.UpstreamEnded;
         var ct = consumer.Lifetime.Token;
         if (!consumer.Employee)
             return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
@@ -194,7 +195,7 @@ public sealed partial class HttpMcpProxyGrain
 
         var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
             bytes, ct, token => consumer.Own(Authorize(token)))).WaitAsync(ct);
-        // After the end of the session a refused notification is only dropped. The reply is still to come.
+        // Refused after the end of the session, a notification is only dropped. The reply is still to come.
         if (denied) await RetireTransportAsync(consumer,
             notification: notification ? consumer.NotificationLifetime.Token : default);
         return delivered;
