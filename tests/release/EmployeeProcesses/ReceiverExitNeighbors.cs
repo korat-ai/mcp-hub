@@ -23,6 +23,11 @@ public sealed partial class OrganizationPublicationWebTests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             var ct = deadline.Token;
             await using var routes = ReceiverExitRoutes(old.ReceiverDatabases);
+            var (_, ownerSession, ownerPrincipal) = await ApproveRegisteredRunbookOwnerAsync(
+                writer, reader, client, owner, fixedUrl: false);
+            var ownerFrames = new List<byte>();
+            var ownerReply = await OpenOwnerDeliveryAsync(old, ownerPrincipal, routes, routes, ownerFrames, ct);
+            await ownerReply(0x61);
 
             // Keep the same writer, route and bound session in the supervisor across both child processes.
             async Task<Func<byte, Task>> OpenNeighborAsync(ApprovedOpening opening, Broker.RecordingWriter output)
@@ -63,6 +68,7 @@ public sealed partial class OrganizationPublicationWebTests
                 fresh = await accounts.Reapprove();
                 freshReply = await OpenNeighborAsync(fresh.Opening, freshOutput);
                 await peerReply(0x21);
+                await ownerReply(0x62);
                 await freshReply(0x31);
                 Assert.False(peerOutput.HasPendingMessages);
                 Assert.False(freshOutput.HasPendingMessages);
@@ -77,6 +83,8 @@ public sealed partial class OrganizationPublicationWebTests
                 (ready.Database, ready.Organization, ready.Activation));
             Assert.NotNull(fresh);
             Assert.NotNull(freshReply);
+
+            await ownerReply(0x63);
 
             // An actual receipt from another opening of the new approval must not settle the lost one.
             var other = MintIntentHandle();
@@ -102,8 +110,12 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.False(peerOutput.HasPendingMessages);
             Assert.False(freshOutput.HasPendingMessages);
             await accounts.CheckReapproved();
+            await AssertAdmissionOwnerAsync(reader, owner, ownerSession.Access!);
+            await ownerReply(0x64);
             Assert.True(await fresh.Principal.CanDeliverAsync(ct));
             Assert.False(await accounts.Member.Principal.CanDeliverAsync(ct));
+            Assert.Equal(new byte[] { 0x61, 0x62, 0x63, 0x64 }, ownerFrames);
+            Signal($"owner-replies.{stage}", $"{stage}:{Convert.ToHexString(ownerFrames.ToArray())}");
             var after = await ReadExitSnapshotAsync(ready, (item, snapshot, _, token) =>
                 ReadReceiverExitAsync(item, snapshot, stage, resumed: true, token));
             Assert.Equal(original, after);

@@ -62,7 +62,8 @@ public sealed partial class OrganizationPublicationWebTests
             using var client = CreateRenewalClient(reader);
             var accounts = await OpenQueuedRemovalAccountsAsync(writer, reader, client, owner, reviewer,
                 employee, colleague, clock, removal);
-            var (_, ownerSession, _) = await ApproveRegisteredRunbookOwnerAsync(writer, reader, client, owner, fixedUrl: false);
+            var (_, ownerSession, ownerPrincipal) = await ApproveRegisteredRunbookOwnerAsync(
+                writer, reader, client, owner, fixedUrl: false);
             var opening = accounts.Member.Opening;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             var ct = timeout.Token;
@@ -127,6 +128,13 @@ public sealed partial class OrganizationPublicationWebTests
                 new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance),
                 cluster.Client, NullLogger<SessionRoutingTable>.Instance, opening.Databases);
             var terminator = new SessionTerminator(table, store, cluster.Client, NullLogger<SessionTerminator>.Instance);
+            // The owner's registration lives on a different NATS connection from the sender.
+            await using var ownerLink = new NatsConnection(NatsUrl.ToOpts(url, "owner-replies") with
+                { RetryOnInitialConnect = false, MaxReconnectRetry = 0 });
+            await using var ownerRoutes = Broker.NewTable(ownerLink);
+            var ownerFrames = new List<byte>();
+            var ownerReply = await OpenOwnerDeliveryAsync(opening, ownerPrincipal, table, ownerRoutes, ownerFrames, ct);
+            await ownerLink.PingAsync(ct);
             var runner = scheduled ? null : new MemberInvalidationRunner(new(opening.Databases),
                 new(opening.Databases, cluster.Client, terminator),
                 scope.ServiceProvider.GetRequiredService<OrganizationPublications>())
@@ -263,6 +271,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             try
             {
+                await ownerReply(0x61);
                 await CheckCallbackAsync(peer, 0x41);
                 var first = await PublishAsync(original, 0x31);
                 await probe.Started.Task.WaitAsync(ct);
@@ -307,6 +316,10 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Null((await ReadAsync(first)).FinishedAt);
                 Assert.Null((await ReadAsync(second)).ClaimedAt);
                 await CheckCallbackAsync(peer, 0x42);
+                await ownerReply(0x62);
+                Assert.False(probe.Release.Task.IsCompleted);
+                Assert.Null((await ReadAsync(first)).FinishedAt);
+                Assert.Null((await ReadAsync(second)).ClaimedAt);
 
                 if (interrupted) probe.Release.TrySetException(new IOException("Interrupted test callback."));
                 else probe.Release.TrySetResult();
@@ -371,6 +384,8 @@ public sealed partial class OrganizationPublicationWebTests
                     await CheckWithdrawalAsync(interrupted ? "pending" : "completed");
                 }
                 await AssertAdmissionOwnerAsync(reader, owner, ownerSession.Access!);
+                await ownerReply(0x63);
+                Assert.Equal(new byte[] { 0x61, 0x62, 0x63 }, ownerFrames);
                 await CheckCallbackAsync(peer, 0x43);
                 await CheckCallbackAsync(fresh, 0x51);
                 Assert.False(original.Route.IsActive);
