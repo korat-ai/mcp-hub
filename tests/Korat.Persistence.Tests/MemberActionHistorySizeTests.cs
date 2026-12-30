@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using static Korat.Persistence.Tests.MemberActionHistorySizeReader;
 
 namespace Korat.Persistence.Tests;
@@ -192,6 +193,123 @@ public sealed partial class MemberActivationStorageTests
             }
             Assert.Equal(expected, await ReadHistorySizeAsync(db, policy.OrganizationId));
             Assert.Equal(peerSize, await ReadHistorySizeAsync(db, peerPolicy.OrganizationId));
+        });
+
+    [SkippableFact]
+    public Task MemberActionHistorySizePreservesOrdinaryWriteReceiptsOnRetry() =>
+        WithPostgresAsync(async factory =>
+        {
+            await using var db = factory.CreateDbContext();
+            await db.Database.MigrateAsync();
+            var owner = AddActivation(db, "history-writer");
+            var peer = AddActivation(db, "history-peer-writer");
+            var legacy = AddActivation(db, "history-legacy-writer");
+            Assert.NotEqual(owner.OrganizationId, peer.OrganizationId);
+            AddInventoryOrganization(db, owner.OrganizationId);
+            AddInventoryOrganization(db, peer.OrganizationId);
+            AddInventoryOrganization(db, legacy.OrganizationId);
+            await db.SaveChangesAsync();
+            var opening = await AddHistoryWriteOpeningAsync(db, owner.Activation, 'A');
+            var other = await AddHistoryWriteOpeningAsync(db, peer.Activation, 'B');
+            // A writer from before coverage was introduced can leave an opening without a marker.
+            var uncovered = HandleIntent(legacy.Activation, 'C');
+            db.Add(uncovered);
+            await db.SaveChangesAsync();
+
+            var attempt = Guid.NewGuid();
+            var original = Write(opening, attempt);
+            var next = Write(opening, Guid.NewGuid());
+            var independent = Write(other, attempt);
+            await CheckAsync(owner.OrganizationId, opening);
+            await CheckAsync(peer.OrganizationId, other);
+            Assert.Equal(new HistorySize(true), await ReadHistorySizeAsync(db, legacy.OrganizationId));
+            Assert.False(await db.Set<MemberResponseCoverage>().AnyAsync(c => c.Handle == uncovered.Handle));
+
+            await InsertAsync(original);
+            await CheckAsync(owner.OrganizationId, opening, (original, null));
+            await CheckAsync(peer.OrganizationId, other);
+            await CheckDuplicateAsync(original);
+            await CheckAsync(owner.OrganizationId, opening, (original, null));
+
+            await InsertAsync(next);
+            await InsertAsync(independent);
+            await CheckAsync(owner.OrganizationId, opening, (original, null), (next, null));
+            await CheckAsync(peer.OrganizationId, other, (independent, null));
+
+            var returned = Now.AddMinutes(1);
+            Assert.Equal(1, await ConfirmAsync(original, returned));
+            await CheckAsync(owner.OrganizationId, opening, (original, returned), (next, null));
+            await CheckAsync(peer.OrganizationId, other, (independent, null));
+            Assert.Equal(0, await ConfirmAsync(original, returned.AddMinutes(1)));
+            await CheckDuplicateAsync(original);
+            await CheckAsync(owner.OrganizationId, opening, (original, returned), (next, null));
+            await CheckAsync(peer.OrganizationId, other, (independent, null));
+
+            var peerReturned = returned.AddMinutes(2);
+            Assert.Equal(1, await ConfirmAsync(independent, peerReturned));
+            await CheckAsync(peer.OrganizationId, other, (independent, peerReturned));
+            await CheckAsync(owner.OrganizationId, opening, (original, returned), (next, null));
+            Assert.Equal(new HistorySize(true), await ReadHistorySizeAsync(db, legacy.OrganizationId));
+            Assert.False(await db.Set<MemberResponseCoverage>().AnyAsync(c => c.Handle == uncovered.Handle));
+
+            // Exercise the same persistence operations used by ordinary response admission
+            // and confirmation, with fresh contexts. A duplicate insert is a conflict,
+            // and confirmation only updates the original, still-pending receipt.
+            async Task InsertAsync(MemberResponseWrite write)
+            {
+                await using var writer = factory.CreateDbContext();
+                writer.Add(write);
+                await writer.SaveChangesAsync();
+            }
+
+            async Task CheckDuplicateAsync(MemberResponseWrite write)
+            {
+                var error = await Assert.ThrowsAsync<DbUpdateException>(() => InsertAsync(write));
+                var conflict = Assert.IsType<PostgresException>(error.InnerException);
+                Assert.Equal(PostgresErrorCodes.UniqueViolation, conflict.SqlState);
+                Assert.Equal("PK_MemberResponseWrites", conflict.ConstraintName);
+            }
+
+            async Task<int> ConfirmAsync(MemberResponseWrite write, DateTimeOffset time)
+            {
+                await using var writer = factory.CreateDbContext();
+                return await writer.Set<MemberResponseWrite>().Where(w =>
+                    w.Handle == write.Handle && w.AttemptId == write.AttemptId &&
+                    w.ActivationId == write.ActivationId && w.ActivationVersion == write.ActivationVersion &&
+                    w.GrantId == write.GrantId && w.ConsumerId == write.ConsumerId &&
+                    w.Stamp == write.Stamp && w.ReservedAt == write.ReservedAt && w.ConfirmedAt == null)
+                    .ExecuteUpdateAsync(s => s.SetProperty(w => w.ConfirmedAt, time));
+            }
+
+            async Task CheckAsync(Guid org, MemberHandleIntent handle,
+                params (MemberResponseWrite Write, DateTimeOffset? Confirmed)[] expected)
+            {
+                await using var witness = factory.CreateDbContext();
+                var rows = await witness.Set<MemberResponseWrite>().AsNoTracking()
+                    .Where(w => w.Handle == handle.Handle).ToArrayAsync();
+                Assert.Equal(expected.Length, rows.Length);
+                Assert.Equal(expected.LongLength, await witness.Set<MemberResponseCoverage>()
+                    .Where(c => c.Handle == handle.Handle).Select(c => c.AttemptCount).SingleAsync());
+                foreach (var (write, confirmed) in expected)
+                {
+                    var retained = Assert.Single(rows, w => w.AttemptId == write.AttemptId);
+                    Assert.Equal((write.Handle, write.AttemptId, write.ActivationId, write.ActivationVersion,
+                            write.GrantId, write.ConsumerId, write.Stamp, write.ReservedAt, confirmed),
+                        (retained.Handle, retained.AttemptId, retained.ActivationId, retained.ActivationVersion,
+                            retained.GrantId, retained.ConsumerId, retained.Stamp, retained.ReservedAt, retained.ConfirmedAt));
+                    Assert.Equal(FieldBytes(write) + (confirmed.HasValue ? 8L : 0L), FieldBytes(retained));
+                }
+                var bytes = expected.Sum(entry => FieldBytes(entry.Write) + (entry.Confirmed.HasValue ? 8L : 0L));
+                Assert.Equal(new HistorySize(true, OtherHttpWrites: expected.LongLength, OtherHttpWriteBytes: bytes),
+                    await ReadHistorySizeAsync(witness, org));
+            }
+
+            static MemberResponseWrite Write(MemberHandleIntent handle, Guid attempt) => new()
+            {
+                Handle = handle.Handle, AttemptId = attempt, ActivationId = handle.ActivationId,
+                ActivationVersion = handle.ActivationVersion, GrantId = handle.GrantId,
+                ConsumerId = handle.ConsumerId, Stamp = handle.Stamp, ReservedAt = Now
+            };
         });
 
     private static async Task<MemberHandleIntent> AddHistoryWriteOpeningAsync(KoratDbContext db,
