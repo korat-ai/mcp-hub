@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Korat.Cli.Util;
 
 /// <summary>
@@ -6,12 +8,33 @@ namespace Korat.Cli.Util;
 /// half a file and the content never lies there with wider permissions.
 /// </summary>
 /// <remarks>
-/// Only for a program that holds the lock of the file. A temporary file that it finds then belongs
+/// Only write while holding the lock of the file. A temporary file found then belongs
 /// to a program that was stopped before it moved its file into place.
 /// </remarks>
 internal static class PrivateFile
 {
-    public static void Write(string path, string content)
+    // A Windows rename can still hold the new file open when a reader arrives.
+    // Read one version through one handle and allow the next rename to go ahead.
+    private static StreamReader OpenWindowsReader(string path, FileOptions options) =>
+        new(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+            bufferSize: 4096, options: options | FileOptions.SequentialScan));
+
+    public static string ReadAllText(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return File.ReadAllText(path);
+        using var reader = OpenWindowsReader(path, FileOptions.None);
+        return reader.ReadToEnd();
+    }
+
+    public static async Task<string> ReadAllTextAsync(string path, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows()) return await File.ReadAllTextAsync(path, ct);
+        ct.ThrowIfCancellationRequested();
+        using var reader = OpenWindowsReader(path, FileOptions.Asynchronous);
+        return await reader.ReadToEndAsync(ct);
+    }
+
+    public static void Write(string path, string content, bool retryReplacement = false)
     {
         // What stays now goes with the next change. It is no reason not to write this one.
         try { DeleteLeftovers(path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -24,12 +47,38 @@ internal static class PrivateFile
                 options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
             using (var writer = new StreamWriter(new FileStream(temporary, options)))
                 writer.Write(content);
-            File.Move(temporary, path, overwrite: true);
+            if (retryReplacement && OperatingSystem.IsWindows())
+                ReplaceOnWindows(temporary, path);
+            else
+                File.Move(temporary, path, overwrite: true);
         }
         catch
         {
             try { File.Delete(temporary); } catch { /* best effort */ }
             throw;
+        }
+    }
+
+    private static void ReplaceOnWindows(string temporary, string path)
+    {
+        // Older readers may still deny replacement. Keep the writer lock and the
+        // already serialized file. Never repeat the request that produced it.
+        const int accessDenied = unchecked((int)0x80070005);
+        const int sharingViolation = unchecked((int)0x80070020);
+        const int lockViolation = unchecked((int)0x80070021);
+        for (var waited = Stopwatch.StartNew(); ; Thread.Sleep(20))
+        {
+            try
+            {
+                File.Move(temporary, path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) &&
+                (ex.HResult is accessDenied or sharingViolation or lockViolation) &&
+                waited.Elapsed < TimeSpan.FromSeconds(1))
+            {
+                // A persistent failure goes through the caller's existing error path.
+            }
         }
     }
 
