@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 
 
 AUTH_PROJECT = "Korat.Auth.Tests"
+INTEGRATION_PROJECT = "Korat.Cloud.IntegrationTests"
+HTTP_EVICTION_TEST = f"{INTEGRATION_PROJECT}.HttpMcpProxyGrainTests.EvictAsync_KeepsTheRunningRequestsResultOrTerminalError"
 SUITES = {
     AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
@@ -24,7 +26,7 @@ SUITES = {
         "SpaceMcp.SpaceMcpTelemetryTests", "SpaceMcp.ConsumerDeliveryLegTests",
         "SpaceMcp.SessionAdmissionCharacterizationTests", "SpaceMcp.MemberCatalogTests",
         "SpaceMcp.ConsumerSessionPageTests", "NatsUrlTests", "HttpDispatchTests", "SessionRoutingTableTests",
-        "NatsRecipientIntegrationTests",
+        "NatsRecipientIntegrationTests", "HttpMcpClientNotificationTests",
     ),
     "Korat.Cli.Tests": (
         "MemberPublisherDispatchTests", "SessionBridgeRoutingTests", "ResolvedSpaceIdTests",
@@ -39,9 +41,11 @@ SUITES = {
         "DbEnforcedInvariantsTests", "OrganizationDirectoryTests", "McpServerHttpCloudPostgresTests",
         "SpaceMcpSentinelReaperPostgresTests", "GrantRepositoryTests", "MemberActivationStorageTests",
     ),
+    INTEGRATION_PROJECT: ("HttpMcpProxyGrainTests",),
 }
 
-# Each of these cases has to pass exactly once. For the other classes any passing result counts.
+# Each of these cases has to pass exactly once. None denotes a test without arguments.
+# For the other classes any passing result counts.
 CASES = {
     f"Korat.Cli.Tests.{name}.{method}": ("closeReader: False", "closeReader: True")
     for name, method in (
@@ -49,6 +53,76 @@ CASES = {
         ("UnixConnectorOutputTests", "Nonblocking_output_handles_backpressure_and_reader_disconnect"),
     )
 }
+CASES.update({
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpReplyKeepsItsTurnBehindAnotherSession": tuple(
+        f"owner: {owner}, ended: {ended}" for owner in (False, True) for ended in (False, True)
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpNotificationWaitIsBoundedWhileRepliesKeepTheirTurn": (
+        "post: False", "post: True",
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpReplyDistinguishesExpiredLiveStreamFromEndedStream": (
+        "ended: False", "ended: True",
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestDiscardsAnInFlightRenewal": (None,),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedPingLetsAStartedReplyFinish": (
+        "local: False", "local: True",
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestConfirmsItsStopAfterALatePing": (
+        'outcome: "answer"', 'outcome: "error"', 'outcome: "broken"', 'outcome: "ended"',
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestTakesBackAChangeInsideAPing": (None,),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestDoesNotWaitForThePermissionOfAChange": (
+        None,
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestTakesBackAChangeThatWaitsForItsTurn": (
+        "owner: False", "owner: True",
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestLetsAStartedChangeFinish": tuple(
+        f'owner: {owner}, endedOn: "{ended_on}"'
+        for owner in (False, True) for ended_on in ("tools/list", "notifications/roots/list_changed")
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpNotificationsClosesOnlyTheSessionDeniedAtDispatch": (
+        'stage: "notifications/initialized"', 'stage: "GET"', 'stage: "reconnect"',
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpWithoutAStreamKeepsWorkingUntilAccessIsWithdrawn": (
+        'withdrawn: "during the pause"', 'withdrawn: "before the ping"',
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpSessionEndedByTheServerSendsNothingMore": (
+        'endedOn: "notifications/initialized"', 'endedOn: "tools/list"', 'endedOn: "ping"',
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns": (
+        None,
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications": (
+        None,
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestSendsNoGetWhileItsCancellationStillSpreads": (
+        None,
+    ),
+    **{
+        f"{AUTH_PROJECT}.OrganizationPublicationWebTests.{method}": ("draining: False", "draining: True")
+        for method in (
+            "ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream",
+            "ServiceHttpEndedRequestStillNeedsAPermissionInTimeForItsReply",
+            "ServiceHttpEndedRequestKeepsItsReplyFromAnEmployeeWhoLostAccess",
+            "ServiceHttpEndedNotificationClosesTheSessionWithoutAReply",
+        )
+    },
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestDropsALateNotificationAndKeepsItsReply": (
+        'late: "in time"', 'late: "renewal due"', 'late: "stream deadline"', 'late: "own deadline"', 'late: "withdrawn"',
+    ),
+    f"{AUTH_PROJECT}.OrganizationPublicationWebTests.ServiceHttpEndedRequestOfAnOwnerIsAnsweredWhileItsStreamStillDrains": (
+        None,
+    ),
+    f"{AUTH_PROJECT}.HttpMcpClientNotificationTests.Sse_SeparatesTheLoopPingFromAnAppPing": (
+        'operation: "get", expectedOfLoop: True', 'operation: "loop-ping", expectedOfLoop: True',
+        'operation: "app-ping", expectedOfLoop: False', 'operation: "app-read", expectedOfLoop: False',
+    ),
+    HTTP_EVICTION_TEST: ("ended: False", "ended: True"),
+    f"{AUTH_PROJECT}.SessionRoutingTableTests.HttpReplyWaitingForASiblingStaysWithItsOriginalReceiver": (
+        'outcome: "withdraw"', 'outcome: "replace"', 'outcome: "stop"', 'outcome: "allow"',
+    ),
+})
 
 
 def check_trx(path: Path, required: set[str]) -> None:
@@ -77,9 +151,17 @@ def check_trx(path: Path, required: set[str]) -> None:
     for method, arguments in CASES.items():
         if method.rpartition(".")[0] not in required:
             continue
-        for title in (f"{method}({values})" for values in arguments):
-            if rows[method, title, title] != 1:
-                raise ValueError(f"{path.name} needs one passing result for {title}")
+        titles = tuple(method if values is None else f"{method}({values})" for values in arguments)
+        expected = Counter((method, title, title) for title in titles)
+        actual = Counter({
+            row: count for row, count in rows.items()
+            if row[0] == method or row[1] in titles or row[2] in titles
+        })
+        if actual != expected:
+            raise ValueError(
+                f"{path.name} needs exactly one passing result for each case of {method}: "
+                f"missing {dict(expected - actual)}, unexpected {dict(actual - expected)}"
+            )
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
 
@@ -130,7 +212,11 @@ def auth_postgres(bin_directory: Path):
 
 def run_suite(directory: Path, project: str, *, auth_postgres_bin: Path | None = None) -> None:
     required = {f"{project}.{name}" for name in SUITES[project]}
-    test_filter = "|".join(f"FullyQualifiedName~{name}." for name in sorted(required))
+    test_filter = (
+        f"FullyQualifiedName={HTTP_EVICTION_TEST}"
+        if project == INTEGRATION_PROJECT
+        else "|".join(f"FullyQualifiedName~{name}." for name in sorted(required))
+    )
     report = f"{project}.trx"
     postgres = (
         auth_postgres(auth_postgres_bin)

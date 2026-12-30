@@ -23,6 +23,53 @@ public sealed class HttpMcpClientNotificationTests
     }
 
     [Theory]
+    [InlineData("get", true)]
+    [InlineData("loop-ping", true)]
+    [InlineData("app-ping", false)]
+    [InlineData("app-read", false)]
+    public async Task Sse_SeparatesTheLoopPingFromAnAppPing(string operation, bool expectedOfLoop)
+    {
+        var sends = new List<HttpMethod>();
+        var received = new List<(string? Method, bool OfLoop)>();
+        var rpcMethod = operation == "app-read" ? "resources/read" : "ping";
+        using var client = new HttpMcpClient(new HttpClient(new Handler(async (request, ct) =>
+        {
+            sends.Add(request.Method);
+            if (request.Method == HttpMethod.Post)
+            {
+                var message = HttpMcpMessage.Parse(await request.Content!.ReadAsStringAsync(ct));
+                Assert.Equal(rpcMethod, message.Method);
+            }
+            return Sse(Changed, Result);
+        })), "https://mcp.example.test/",
+            (message, ofLoop, _) =>
+            {
+                received.Add((message.Method, ofLoop));
+                return Task.CompletedTask;
+            },
+            _ => Task.FromResult<Func<bool>?>(() => true));
+
+        if (operation == "get")
+        {
+            Assert.True(await client.ListenForNotificationsAsync(null, 4096, 4096, default));
+        }
+        else
+        {
+            var request = HttpMcpMessage.Request(7, rpcMethod);
+            var reply = operation == "loop-ping"
+                ? await client.SendFromLoopAsync(request, null, 4096, default)
+                : await client.SendAsync(request, null, 4096, default);
+            Assert.True(reply.Answers(request));
+        }
+
+        var expectedMethod = operation == "get" ? HttpMethod.Get : HttpMethod.Post;
+        Assert.Equal(expectedMethod, Assert.Single(sends));
+        var notification = Assert.Single(received);
+        Assert.Equal("notifications/resources/list_changed", notification.Method);
+        Assert.Equal(expectedOfLoop, notification.OfLoop);
+    }
+
+    [Theory]
     [InlineData("2025-03-26")]
     [InlineData("2025-06-18")]
     public async Task GetSse_UsesSessionNegotiatedVersionAndAuth_AndForwardsOnlySupportedNotifications(string version)
