@@ -188,6 +188,21 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         });
     }
 
+    public async Task<McpServer> RenameAsync(string displayName)
+    {
+        if (_state.Id == default)
+            throw new KoratDomainException(KoratErrorCode.NotFound);
+        if (_state.DisplayName == displayName)
+            return _state;
+        if (await repository.GetMcpServerByDisplayNameAsync(_state.SpaceId, displayName) is not null)
+            throw new KoratDomainException(KoratErrorCode.DuplicateServerName);
+
+        var next = _state.Copy();
+        next.DisplayName = displayName;
+        next.UpdatedAt = DateTimeOffset.UtcNow;
+        return await SaveAsync(next);
+    }
+
     public async Task<McpServer> UpdateHttpCloudConfigAsync(
         string? remoteUrl, string? authMode, string? authHeaderName, string? secretHint,
         bool clearAuthHeaderName = false, bool clearSecretHint = false)
@@ -234,8 +249,10 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
             next.Status = McpServerStatus.Published;
             next.UpdatedAt = DateTimeOffset.UtcNow;
             await SaveAsync(next);
-            await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
         }
+        // Also when the server worked before: the proxy would go on with the sign-in that was replaced.
+        if (McpServerTransports.IsHttpCloud(_state.Transport))
+            await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
         return _state;
     }
 
@@ -243,7 +260,8 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
     {
         if (_state.Id == default)
             throw new KoratDomainException(KoratErrorCode.NotFound);
-        if (_state.Status != McpServerStatus.NeedsReauth)
+        // A disabled server stays disabled. Enabling it looks for a usable sign-in.
+        if (_state.Status is not (McpServerStatus.NeedsReauth or McpServerStatus.Disabled))
         {
             var next = _state.Copy();
             next.Status = McpServerStatus.NeedsReauth;
@@ -252,6 +270,17 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
             await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
         }
         return _state;
+    }
+
+    public async Task<bool> EndSignInAsync(string ciphertext)
+    {
+        // The sign-in goes first. Enabling a server looks only for a stored one, so if the hub stops
+        // in between, a dead sign-in must not be left behind.
+        if (_state.Id == default || !await repository.ReplaceMcpServerOAuthTokenAsync(_state.Id, ciphertext, null))
+            return false;
+        // One turn does both. A sign-in that is finished meanwhile publishes the server after this.
+        await MarkNeedsReauthAsync();
+        return true;
     }
 
     // `korat mcp remove` / unpublish: hard-delete the row (distinct from DisableAsync, which

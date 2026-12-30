@@ -133,6 +133,40 @@ describe('HTTP server draft after workspace revalidation', () => {
     expect(writes).toEqual([]);
   });
 
+  it('cancels a create awaiting auth detection when the same workspace is rechecked', async () => {
+    const { user, history, writes } = await openDraft();
+    const probe = holdResponse();
+    const freshProfile = holdResponse();
+    try {
+      server.use(http.post('/api/mcp-servers/detect-auth', async () => {
+        writes.push('detect');
+        await probe.pending;
+        return HttpResponse.json({ authMode: 'oauth' });
+      }));
+      await user.type(screen.getByLabelText('Remote URL'), 'https://synthetic.example.test/mcp');
+      await user.click(screen.getByRole('button', { name: 'Add HTTP MCP server' }));
+      await waitFor(() => expect(writes).toEqual(['detect']));
+      expect(screen.getByRole('button', { name: serversMessages.en.creating })).toBeDisabled();
+
+      server.use(http.get('/api/auth/me', async () => {
+        await freshProfile.pending;
+        return profile();
+      }));
+      restoreTab();
+      await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull());
+      probe.release();
+      freshProfile.release();
+      expect(await screen.findByLabelText('Name')).toHaveValue(draft);
+      await waitFor(() => expect(screen.getByLabelText('Auth')).toHaveValue('oauth'));
+      expect(screen.getByRole('button', { name: 'Add HTTP MCP server' })).toBeEnabled();
+      expect(history.location.pathname).toBe('/app/servers/new');
+      expect(writes).toEqual(['detect']);
+    } finally {
+      probe.release();
+      freshProfile.release();
+    }
+  });
+
   it.each([true, false])('allows a cold profile error to be retried (legacy contract: %s)', async legacy => {
     const { user, client, writes } = renderDraft({ legacy, profileFailed: true });
     await waitFor(() => expect(client.getQueryState(queryKeys.auth.me())?.status).toBe('error'));

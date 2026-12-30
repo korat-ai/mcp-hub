@@ -83,6 +83,7 @@ public static class EnvelopeSecurityAcceptanceTests
         public Task SetMcpServerOAuthTokenAsync(McpServerId id, string ciphertext, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<string?> GetMcpServerOAuthTokenCiphertextAsync(McpServerId id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task ClearMcpServerOAuthTokenAsync(McpServerId id, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<bool> ReplaceMcpServerOAuthTokenAsync(McpServerId id, string expected, string? ciphertext, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<Korat.Domain.Entities.McpServer?> GetMcpServerAsync(McpServerId id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<Korat.Domain.Entities.McpServer?> GetMcpServerByDisplayNameAsync(SpaceId id, string n, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<Korat.Domain.Entities.McpServer>> ListMcpServersAsync(SpaceId id, CancellationToken ct = default) => throw new NotSupportedException();

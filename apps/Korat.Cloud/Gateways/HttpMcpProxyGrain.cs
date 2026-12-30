@@ -120,6 +120,9 @@ public sealed partial class HttpMcpProxyGrain(
 
     // Increment 2 (HTTP MCP OAuth), Task 5.
     private McpOAuthTokenDocument? _oauthToken;
+    /// <summary>What is stored for <see cref="_oauthToken"/>. It tells whether the sign-in was replaced.</summary>
+    private string? _oauthCiphertext;
+    private volatile bool _evicted;
     private readonly object _refreshLock = new();
     private Task<bool>? _refreshTask;
 
@@ -175,6 +178,7 @@ public sealed partial class HttpMcpProxyGrain(
                     var json = await envelopeCrypto.DecryptAsync(
                         _server.SpaceId, McpServerSecretCrypto.OAuthAad(serverId), ciphertext, cancellationToken);
                     _oauthToken = McpOAuthTokenDocument.Deserialize(json);
+                    _oauthCiphertext = ciphertext;
                 }
                 catch (Exception ex)
                 {
@@ -1063,7 +1067,7 @@ public sealed partial class HttpMcpProxyGrain(
     /// only decouples them from any single caller's disposable CTS.
     ///
     /// GOTCHA discovered while making this method's own tests green (not in the plan's reference
-    /// code): this method calls `IMcpServerGrain.MarkNeedsReauthAsync()` and MUST use the
+    /// code): this method calls `IMcpServerGrain.EndSignInAsync()` and MUST use the
     /// constructor-injected `grainFactory` field, NOT the inherited `Grain.GrainFactory` property.
     /// `Grain.GrainFactory`'s getter calls `GrainRuntime.CheckRuntimeContext`, which throws
     /// `InvalidOperationException("Activation access violation. A non-activation thread attempted
@@ -1081,33 +1085,32 @@ public sealed partial class HttpMcpProxyGrain(
     /// </summary>
     private async Task<bool> DoRefreshOAuthTokenAsync()
     {
+        // The owner can finish another sign-in, or choose none, while the provider answers. So the result
+        // is only stored in place of the sign-in that was renewed.
+        if (_oauthToken is not { } old || _oauthCiphertext is not { } stored) return false;
+        var serverId = new McpServerId(this.GetPrimaryKeyString());
+        var server = grainFactory.GetGrain<IMcpServerGrain>(serverId.Value);
         try
         {
-            if (_oauthToken?.RefreshToken is null)
+            if (old.RefreshToken is null)
             {
                 // No refresh token — expiry means re-consent (spec §"Token lifecycle": "If the AS
-                // issues no refresh token, access-token expiry maps to NeedsReauth"). An access
-                // token with no refresh token, once refresh is triggered at all, is dead going
-                // forward — clear the stored ciphertext too (final fable gate Finding 1), not just
-                // the Status flip, for the same "dead ciphertext must not survive as re-publishable
-                // storage" reason documented on the invalid_grant branch below.
-                var deadServerId = new McpServerId(this.GetPrimaryKeyString());
-                await repository.ClearMcpServerOAuthTokenAsync(deadServerId, CancellationToken.None);
+                // issues no refresh token, access-token expiry maps to NeedsReauth").
+                if (!await server.EndSignInAsync(stored)) return await LoadAgainAsync();
                 _oauthToken = null;
-                await grainFactory.GetGrain<IMcpServerGrain>(this.GetPrimaryKeyString()).MarkNeedsReauthAsync();
                 return false;
             }
 
             var result = await McpOAuthTokenExchange.RefreshAsync(
-                httpClientFactory, _oauthToken.TokenEndpoint, _oauthToken.RefreshToken,
-                _oauthToken.ClientId, _oauthToken.ClientSecret, _server!.RemoteUrl!, CancellationToken.None);
+                httpClientFactory, old.TokenEndpoint, old.RefreshToken,
+                old.ClientId, old.ClientSecret, _server!.RemoteUrl!, CancellationToken.None);
 
-            var updated = _oauthToken with
+            var updated = old with
             {
                 AccessToken = result.AccessToken,
                 // Rotation: use the newly-issued refresh token if the AS rotated it; otherwise
                 // keep the existing one (the AS did not rotate this time).
-                RefreshToken = result.RefreshToken ?? _oauthToken.RefreshToken,
+                RefreshToken = result.RefreshToken ?? old.RefreshToken,
                 AccessExpiry = result.AccessExpiry,
             };
 
@@ -1115,28 +1118,22 @@ public sealed partial class HttpMcpProxyGrain(
             // BEFORE _oauthToken is swapped in for any caller to use — a crash between rotation
             // and persist loses the grant rather than serving a rotated token that was never
             // durably stored.
-            var serverId = new McpServerId(this.GetPrimaryKeyString());
             var json = McpOAuthTokenDocument.Serialize(updated);
             var ciphertext = await envelopeCrypto.EncryptAsync(_server.SpaceId, McpServerSecretCrypto.OAuthAad(serverId), json, CancellationToken.None);
-            await repository.SetMcpServerOAuthTokenAsync(serverId, ciphertext, CancellationToken.None);
+            if (!await repository.ReplaceMcpServerOAuthTokenAsync(serverId, stored, ciphertext, CancellationToken.None))
+                return await LoadAgainAsync();
+            _oauthCiphertext = ciphertext;
             _oauthToken = updated;
             return true;
         }
         catch (McpOAuthInvalidGrantException ex)
         {
-            // Final fable gate Finding 1 (composition defect T1<->T5): MarkNeedsReauthAsync flips
-            // Status, but McpServerGrain.EnableAsync decides Published-vs-NeedsReauth on re-enable
-            // from `hasUsableOAuthToken`, which it computes as "the OAuth ciphertext row is
-            // non-null" (repository.GetMcpServerOAuthTokenCiphertextAsync(...) is not null) — NOT
-            // from Status. If the dead ciphertext were left in place here, a later disable->enable
-            // would see it, conclude the grant is still usable, and re-Published a server whose
-            // refresh token the AS just revoked (invalid_grant) — a lying catalog and a broken
-            // first session. Clear the ciphertext BEFORE (order doesn't matter for correctness,
-            // but doing it first means a crash between the two calls still leaves the safer of the
-            // two states: no ciphertext, Status not yet flipped, rather than the reverse) flipping
-            // Status, and null the in-memory cache too so THIS activation immediately fail-closes
-            // via the authRequiredButMissing guard instead of repeatedly dialing a dead token until
-            // eviction.
+            // Final fable gate Finding 1 (composition defect T1<->T5): the stored ciphertext has to go
+            // together with the status. McpServerGrain.EnableAsync decides Published-vs-NeedsReauth on
+            // re-enable from "the OAuth ciphertext row is non-null", NOT from Status, so dead ciphertext
+            // would let a disable->enable publish a server whose refresh token the AS just revoked. The
+            // in-memory cache is nulled too, so THIS activation fail-closes at once via the
+            // authRequiredButMissing guard instead of dialing a dead token until eviction.
             //
             // Tradeoff (deliberate): clearing the ciphertext means a subsequent Reconnect can no
             // longer REUSE the stored DCR client (McpOAuthConnectActionBuilder.BuildAsync reads it
@@ -1144,11 +1141,9 @@ public sealed partial class HttpMcpProxyGrain(
             // DCR-capable AS (the Miro target) and for a manual-cred AS the /reconnect body already
             // accepts clientId/clientSecret. A refresh-dead grant is dead; enable/catalog must not
             // treat it as usable.
-            var deadServerId = new McpServerId(this.GetPrimaryKeyString());
-            await repository.ClearMcpServerOAuthTokenAsync(deadServerId, CancellationToken.None);
+            logger.LogWarning("HttpMcpProxyGrain: oauth refresh invalid_grant serverId={ServerId} reason={Reason}", serverId.Value, ex.Message);
+            if (!await server.EndSignInAsync(stored)) return await LoadAgainAsync();
             _oauthToken = null;
-            logger.LogWarning("HttpMcpProxyGrain: oauth refresh invalid_grant serverId={ServerId} reason={Reason}", this.GetPrimaryKeyString(), ex.Message);
-            await grainFactory.GetGrain<IMcpServerGrain>(this.GetPrimaryKeyString()).MarkNeedsReauthAsync();
             return false;
         }
         catch (McpOAuthTransientTokenException ex)
@@ -1172,6 +1167,17 @@ public sealed partial class HttpMcpProxyGrain(
     }
 
     private enum OutputKind { Reply, RequestNotification, LoopNotification }
+
+    /// <summary>
+    /// Another sign-in, or none, is stored by now. This call fails, and the next one starts with what is
+    /// stored. An activation that was already told to stop has a successor that does so.
+    /// </summary>
+    private async Task<bool> LoadAgainAsync()
+    {
+        if (!_evicted) await grainFactory.GetGrain<IHttpMcpProxyGrain>(this.GetPrimaryKeyString()).EvictAsync();
+        logger.LogInformation("HttpMcpProxyGrain: oauth refresh result dropped, the sign-in was replaced serverId={ServerId}", this.GetPrimaryKeyString());
+        return false;
+    }
 
     /// <summary>
     /// Fable gate FIX 2 (T4 unhappy-path hardening, [BLOCKER]): the two distinct reasons
@@ -1295,6 +1301,7 @@ public sealed partial class HttpMcpProxyGrain(
 
     public Task EvictAsync()
     {
+        _evicted = true;
         // Finding 16, M7: signal every worker to retire (non-blocking); each finishes its in-flight
         // frame and disposes its own client. DeactivateOnIdle then reloads config on next activation.
         foreach (var kvp in _consumers)
