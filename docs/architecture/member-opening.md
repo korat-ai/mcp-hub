@@ -261,10 +261,12 @@ session, because its requests may still work. This applies to owners too.
 - **Session ended by the server.** A 404 to a POST that carries `Mcp-Session-Id`
   means this in MCP, also when the POST is the hub's own `ping`. Nothing more is
   sent in its name: the notification loop stops before the app gets its last
-  reply, so an app that is slow to take it does not keep the loop running. The
-  reply is an error if the app sent a request, and there is none for a
-  notification. Then the session closes with the reason
-  `upstream_session_ended`. A 404 to a GET is only a missing stream.
+  reply, so an app that is slow to take it does not keep the loop running. A
+  stream that is slow to stop does not drop that reply either: its deadline no
+  longer counts, and the reply has its own fresh permission check. The reply is
+  an error if the app sent a request, and there is none for a notification. Then
+  the session closes with the reason `upstream_session_ended`. A 404 to a GET is
+  only a missing stream.
 - **Missed changes.** MCP has no message for "no updates for now". When a stream
   opens after three or more failures, the app gets `list_changed` for every list
   whose changes the server announces, and reads it again.

@@ -28,15 +28,18 @@ public sealed partial class HttpMcpProxyGrain
         }
     }
 
+    // The window belongs to the notification stream. After the server ended the session, that stream
+    // may still be finishing. It must not decide about the last reply, which has its own fresh check.
     private bool Current(ConsumerUpstream consumer) =>
         !consumer.Stopping && _consumers.TryGetValue(consumer.SessionId.Value, out var current)
-        && ReferenceEquals(current, consumer) && (consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
+        && ReferenceEquals(current, consumer)
+        && (consumer.UpstreamEnded || consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
 
     private async Task<Func<bool>?> CheckRequestAsync(ConsumerUpstream consumer, CancellationToken ct)
     {
         var permission = await consumer.ReadPermission(false, ct);
         if (permission is null || !consumer.PinKind(permission.Employee)) return null;
-        return () => (!permission.Employee || Current(consumer)) && permission.CanSend();
+        return () => !consumer.UpstreamEnded && (!permission.Employee || Current(consumer)) && permission.CanSend();
     }
 
     private async Task<bool> CheckEmployeeAsync(ConsumerUpstream consumer, bool reserve,

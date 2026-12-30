@@ -293,39 +293,161 @@ public sealed partial class OrganizationPublicationWebTests
                 }, beforePublish: HoldReplyAsync);
         });
 
-    [Fact]
-    public Task ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream() =>
-        WithApprovedOpeningAsync(async opening =>
+    // A cancelled read may take its time. Then the stream still holds its place, and its old
+    // deadline passes, while the last reply waits for its own permission.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream(bool draining) =>
+        WithEndedRequestAsync(draining, async (opening, session, clock, authority, probe) =>
         {
-            var session = await OpenHttpDispatchSessionAsync(opening);
-            var clock = new IdleNotificationClock(opening.Clock.Now);
-            var stream = new IdleNotificationStream();
-            var authority = new HeldOutputAuthority(opening.Authority);
-            using var transport = new NotificationsHttpTransport(_ => stream, endedOn: "tools/list");
-            await WithNotificationProxyAsync(opening, authority, transport, clock, async probe =>
+            var elapsed = MemberDispatchProtocol.RenewAfter / 2;
+            clock.Advance(elapsed);
+            probe.ListTools(session, 11);
+            await authority.Held.Task.WaitAsync(probe.Token);
+            return async () =>
             {
-                var ct = probe.Token;
-                probe.Initialize(session, 10);
-                Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
-                probe.Initialized(session);
-                await stream.WaitForReadAsync(ct);
-                var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
-                var elapsed = MemberDispatchProtocol.RenewAfter / 2;
-                clock.Advance(elapsed);
-                authority.Hold = () => transport.Sent.Contains("tools/list");
-                try
-                {
-                    probe.ListTools(session, 11);
-                    await authority.Held.Task.WaitAsync(ct);
-                    await stopped.WaitAsync(ct);
-                    // Past the former stream's deadline, still inside the reply's own window.
-                    clock.Advance(MemberDispatchProtocol.Lifetime - elapsed / 2);
-                }
-                finally { authority.Resume.TrySetResult(); }
+                // Past the former stream's deadline, still inside the reply's own window.
+                clock.Advance(MemberDispatchProtocol.Lifetime - elapsed / 2);
+                authority.Resume.TrySetResult();
                 var last = await probe.ReadFrame(session);
                 Assert.Equal(11, last["id"]!.GetValue<int>());
                 Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
                 await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
+            };
+        }, holdReply: true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ServiceHttpEndedRequestStillNeedsAPermissionInTimeForItsReply(bool draining) =>
+        WithEndedRequestAsync(draining, async (opening, session, clock, authority, probe) =>
+        {
+            probe.ListTools(session, 11);
+            await authority.Held.Task.WaitAsync(probe.Token);
+            return async () =>
+            {
+                clock.Advance(MemberDispatchProtocol.Lifetime);
+                authority.Resume.TrySetResult();
+                await probe.ExpectClosedAsync(opening, session);
+            };
+        }, holdReply: true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ServiceHttpEndedRequestKeepsItsReplyFromAnEmployeeWhoLostAccess(bool draining)
+    {
+        var answering = NewStopSignal();
+        var answer = NewStopSignal();
+        return WithEndedRequestAsync(draining, async (opening, session, _, _, probe) =>
+        {
+            probe.ListTools(session, 11);
+            await answering.Task.WaitAsync(probe.Token);
+            await opening.Withdraw();
+            answer.TrySetResult();
+            return () => probe.ExpectClosedAsync(opening, session);
+        }, beforePostResponse: async (id, ct) =>
+        {
+            if (id != 11) return;
+            answering.TrySetResult();
+            await answer.Task.WaitAsync(ct);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ServiceHttpEndedNotificationClosesTheSessionWithoutAReply(bool draining) =>
+        WithEndedRequestAsync(draining, (opening, session, _, _, probe) =>
+        {
+            probe.Notify(session, "notifications/roots/list_changed");
+            return Task.FromResult<Func<Task>>(() => probe.ExpectClosedAsync(opening, session, "upstream_session_ended"));
+        }, endedOn: "notifications/roots/list_changed");
+
+    [Fact]
+    public Task ServiceHttpEndedRequestOfAnOwnerIsAnsweredWhileItsStreamStillDrains() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await LegacyReceiverRequestAsync(opening, MintIntentHandle(), SessionId.New(), owner: true);
+            await ReceiveAsync(Receiver(opening, session.Id, enabled: false), session);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var drained = NewStopSignal();
+            var stream = new IdleNotificationStream(drained.Task);
+            using var transport = new NotificationsHttpTransport(_ => stream, endedOn: "tools/list");
+            // Take the reply only once the stream is being stopped and an employee's deadline has passed.
+            async Task HoldReplyAsync(ConnectionId connection, GatewayToNodeMessage message, CancellationToken ct)
+            {
+                if (!transport.Sent.Contains("tools/list") || message.Frame is null) return;
+                await stream.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                clock.Advance(MemberDispatchProtocol.Lifetime);
+            }
+
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                probe.Initialize(session, 10);
+                Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                probe.Initialized(session);
+                await stream.WaitForReadAsync(probe.Token);
+                var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                try
+                {
+                    probe.ListTools(session, 11);
+                    var last = await probe.ReadFrame(session);
+                    Assert.Equal(11, last["id"]!.GetValue<int>());
+                    Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+                    await probe.ExpectCloseSentAsync(session, "upstream_session_ended");
+                    Assert.False(stopped.IsCompleted);
+                }
+                finally { drained.TrySetResult(); }
+                await stopped.WaitAsync(probe.Token);
+                Assert.Equal(["initialize:10", "notifications/initialized", "GET", "tools/list"], transport.Sent.ToArray());
+                probe.AssertEmpty();
+            }, beforePublish: HoldReplyAsync);
+        });
+
+    /// <summary>
+    /// Ends the session of an employee with an open stream. The scenario sends the last message and
+    /// returns what to check once the stream is being stopped, and still drains if asked to.
+    /// </summary>
+    private static Task WithEndedRequestAsync(bool draining, Func<ApprovedOpening, RelaySession, IdleNotificationClock,
+            HeldOutputAuthority, NotificationProbe, Task<Func<Task>>> run, string endedOn = "tools/list",
+        Func<int?, CancellationToken, Task>? beforePostResponse = null, bool holdReply = false) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var drained = NewStopSignal();
+            if (!draining) drained.SetResult();
+            var stream = new IdleNotificationStream(drained.Task);
+            var authority = new HeldOutputAuthority(opening.Authority);
+            using var transport = new NotificationsHttpTransport(_ => stream, endedOn: endedOn,
+                beforePostResponse: beforePostResponse);
+            if (holdReply) authority.Hold = () => transport.Sent.Contains(endedOn);
+            await WithNotificationProxyAsync(opening, authority, transport, clock, async probe =>
+            {
+                probe.Initialize(session, 10);
+                Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                probe.Initialized(session);
+                await stream.WaitForReadAsync(probe.Token);
+                var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                try
+                {
+                    var check = await run(opening, session, clock, authority, probe);
+                    await stream.Cancelled.Task.WaitAsync(probe.Token);
+                    if (!draining) await stopped.WaitAsync(probe.Token);
+                    await check();
+                    Assert.Equal(!draining, stopped.IsCompleted);
+                    Assert.Equal(draining ? 31 : 32, probe.AvailableNotificationSlots);
+                }
+                finally
+                {
+                    authority.Resume.TrySetResult();
+                    drained.TrySetResult();
+                }
+                await stopped.WaitAsync(probe.Token);
+                Assert.Equal(32, probe.AvailableNotificationSlots);
+                Assert.Equal(["initialize:10", "notifications/initialized", "GET", endedOn], transport.Sent.ToArray());
                 probe.AssertEmpty();
             });
         });
@@ -412,6 +534,9 @@ public sealed partial class OrganizationPublicationWebTests
         public void ListTools(RelaySession session, int id) =>
             Enqueue(session, $$"""{"jsonrpc":"2.0","id":{{id}},"method":"tools/list"}""");
 
+        public void Notify(RelaySession session, string method) =>
+            Enqueue(session, $$"""{"jsonrpc":"2.0","method":"{{method}}"}""");
+
         public void ReadRunbook(RelaySession session, int id) =>
             Enqueue(session, RunbookCall(id, qualified: false));
 
@@ -424,14 +549,19 @@ public sealed partial class OrganizationPublicationWebTests
             return JsonNode.Parse(frame.Ciphertext.ToByteArray())!;
         }
 
+        public async Task ExpectCloseSentAsync(RelaySession session, string reason)
+        {
+            var (closedConnection, message) = await captured.ReadAsync(ct);
+            Assert.Equal(session.AgentConnectionId, closedConnection);
+            var close = Assert.IsType<Korat.Relay.V1.CloseSession>(message.CloseSession);
+            Assert.Equal(session.Id.Value, close.SessionId);
+            Assert.Equal(reason, close.Reason);
+        }
+
         public async Task ExpectClosedAsync(ApprovedOpening opening, RelaySession employee,
             string reason = "upstream_notifications_unavailable")
         {
-            var (closedConnection, message) = await captured.ReadAsync(ct);
-            Assert.Equal(employee.AgentConnectionId, closedConnection);
-            var close = Assert.IsType<Korat.Relay.V1.CloseSession>(message.CloseSession);
-            Assert.Equal(employee.Id.Value, close.SessionId);
-            Assert.Equal(reason, close.Reason);
+            await ExpectCloseSentAsync(employee, reason);
             var (closed, receipt) = await ReadAdmissionReceiverAsync(opening, employee.Id);
             Assert.Equal(SessionStatus.Closed, Assert.IsType<SessionRecord>(closed).Status);
             Assert.Equal(SessionCloseReason.ServerUnavailable, closed!.CloseReason);

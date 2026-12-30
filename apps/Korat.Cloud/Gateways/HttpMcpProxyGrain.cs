@@ -1047,7 +1047,8 @@ public sealed partial class HttpMcpProxyGrain(
         }
         public bool Initialized { get; set; }
         public bool PastInitializedBarrier { get; set; }
-        public bool UpstreamEnded { get; private set; } // written by the FIFO worker, checked under _stopLock by the reader
+        private volatile bool _upstreamEnded; // written once by the FIFO worker, before it stops the reader
+        public bool UpstreamEnded => _upstreamEnded;
         public bool NotificationsStarted { get; set; }
         public Task NotificationTask { get; set; } = Task.CompletedTask;
         public CancellationTokenSource Lifetime { get; } = new();
@@ -1120,7 +1121,7 @@ public sealed partial class HttpMcpProxyGrain(
         {
             lock (_stopLock)
             {
-                UpstreamEnded = true;
+                _upstreamEnded = true;
                 if (!_disposed) _cancelStream ??= NotificationLifetime.CancelAsync();
             }
         }
