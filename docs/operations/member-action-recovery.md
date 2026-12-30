@@ -125,6 +125,22 @@ A service rollback and a schema downgrade have different consequences.
    settings against the recovery point. Adding a missing column again
    creates default values and cannot recover the owner's choice.
 
+### Before resuming from a restored database
+
+Keep admission closed until the recovery owner can account for every start,
+decision and outstanding receipt through the point when the writers stopped.
+A [restored copy](../architecture/member-opening-history.md) can have a valid
+audit chain and still be too old. For example, a request accepted after the
+snapshot could look new to the restored worker. Replaying it could run the
+action twice. Compare the recovered records with independent evidence of the
+last committed work. Escalate any gap. Never retry a call to test a restore.
+
+A [single-database dump](https://www.postgresql.org/docs/16/app-pgdump.html)
+does not include cluster roles. Have the installation operator verify that
+the required roles exist on the destination and that the report reader has
+only its approved access. Check the effective permissions before using the
+inventory, even when the database privileges were restored.
+
 ### Rehearse a change of worker version
 
 The pull request check `recovery_versions` builds two disposable test
@@ -165,6 +181,30 @@ for this case as well as the eight handover cases above.
 Only forward migrations run. Returning to an older worker keeps the
 candidate schema. This exercise does not certify a schema downgrade,
 simultaneous mixed-version servers, installed clients or a deployed release.
+
+### Rehearse a logical restore
+
+The same command also runs two cases on the candidate version, using
+`pg_dump` and [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html)
+from the PostgreSQL 16 binary directory. The owner approves a request, the
+employee withdraws it, and the original worker exits. The test takes each
+snapshot **after the last start and withdrawal**, with no writers running.
+It discards the source cluster before restoring to a fresh private cluster.
+
+Before recovery the test compares the original request, grant, start,
+withdrawal, queue, schedule, handles, receiver confirmations, HTTP execution
+records and audit history. It checks the audit chain again after recovery.
+The original events and receiver confirmations must stay unchanged in both cases.
+
+- If the original worker did not confirm whether it ran the action, the
+  withdrawal must still need confirmation. No completion event may appear.
+- If the worker recorded that it skipped the action, recovery must finish
+  the withdrawal and add exactly one completion event.
+
+This checks a stopped test installation with synthetic data. It cannot
+detect writes missing from an older backup or prove safe recovery during
+ongoing writes. The fixture does not exercise role provisioning or a
+withdrawal initiated by the owner.
 
 ### What a refusal protects
 

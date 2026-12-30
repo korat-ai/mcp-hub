@@ -1,6 +1,7 @@
 """Exercise the two-version driver with synthetic results, without .NET or a database."""
 from contextlib import contextmanager, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -49,21 +50,43 @@ class EmployeeVersionTests(unittest.TestCase):
         targets = []
         builds = []
         output = io.StringIO()
+        names = {case: "korat_orleans_" + digit * 32 for case, digit in (("pending", "1"), ("skipped", "2"))}
+        restored = []
 
         @contextmanager
         def database(_):
             with TemporaryDirectory() as folder:
-                pair = Path(folder)
+                pair = Path(folder) / "pair"
+                pair.mkdir()
                 pairs.append(pair)
                 yield str(pair)
 
         def start(command, env, *, output):
             self.assertNotIn("PGHOST", env)
             self.assertNotIn("KORAT_TEST_POSTGRES_SOCKET", env)
-            artifacts = Path(command[command.index("--artifacts-path") + 1])
-            binary = artifacts / versions.BUILD_OUTPUT
             result = Mock()
             result.wait.return_value = 0
+            program = Path(command[0]).name
+            if program in ("pg_dump", "pg_restore"):
+                self.assertNotIn("KORAT_TEST_POSTGRES", env)
+                self.assertEqual(command[command.index("--host") + 1], str(pairs[-1].parent))
+                self.assertIn("--no-password", command)
+                archive = Path(command[-1])
+                name = command[command.index("--dbname") + 1]
+                if program == "pg_dump":
+                    self.assertEqual(name, names[archive.stem])
+                    archive.write_text(name)
+                else:
+                    self.assertFalse(pairs[-2].exists())
+                    self.assertIn("--exit-on-error", command)
+                    self.assertIn("--create", command)
+                    self.assertEqual(name, "postgres")
+                    restored.append(archive.read_text())
+                if failed == program:
+                    result.wait.return_value = 1
+                return result
+            artifacts = Path(command[command.index("--artifacts-path") + 1])
+            binary = artifacts / versions.BUILD_OUTPUT
             if command[1] == "build":
                 self.assertGreaterEqual(output, 0)
                 self.assertNotIn("KORAT_TEST_POSTGRES", env)
@@ -80,9 +103,16 @@ class EmployeeVersionTests(unittest.TestCase):
             pair = Path(env["LOCAL_PAIR_DIR"])
             self.assertEqual(pair, pairs[-1])
             self.assertEqual(str(pair), env["KORAT_TEST_POSTGRES"])
-            self.assertFalse(list(pair.iterdir()))
             test_filter = command[command.index("--filter") + 1]
             method = test_filter.rsplit(".", 1)[1]
+            if method == "ResumeRestoredWithdrawal":
+                self.assertCountEqual(restored, names.values())
+                self.assertEqual({p.name for p in pair.iterdir()}, {
+                    f"{prefix}.{case}{suffix}" for case in names
+                    for prefix, suffix in (("recovery-exit", ".ready"), ("restore-snapshot", ""))
+                })
+            else:
+                self.assertFalse(list(pair.iterdir()))
             self.assertEqual(test_filter, f"FullyQualifiedName={workers.PILOT_WEB_CLASS}.{method}")
             methods.append(method)
             target = Path(command[command.index("--results-directory") + 1])
@@ -95,7 +125,20 @@ class EmployeeVersionTests(unittest.TestCase):
                 other = "NewerStartOlderRecovery" if method == "OlderStartNewerRecovery" else "OlderStartNewerRecovery"
                 report.write_text(trx(other if method == wrong_report else method,
                                       outcome="NotExecuted" if method == invalid_report else "Passed"))
-            if method == "OlderAndNewerRecoveryWritesOverlap":
+            if method == "PrepareWithdrawalRestore":
+                for case, name in names.items():
+                    (pair / f"revision-recovery-exit.{case}").write_text(current)
+                    (pair / f"recovery-exit.{case}.ready").write_text(json.dumps({"Database": name}))
+                    (pair / f"restore-snapshot.{case}").write_text(("A" if case == "pending" else "B") * 64)
+                (pair / "recovery-exit.skipped").write_text("stale-receipt")
+            elif method == "ResumeRestoredWithdrawal":
+                for case, name in names.items():
+                    self.assertEqual(json.loads((pair / f"recovery-exit.{case}.ready").read_text())["Database"], name)
+                    self.assertEqual((pair / f"restore-snapshot.{case}").read_text(), ("A" if case == "pending" else "B") * 64)
+                    (pair / f"revision-recovery-resume.{case}").write_text(current)
+                (pair / "recovery-exit.pending").write_text("confirmation-required")
+                (pair / "recovery-exit.skipped").write_text("completed-once")
+            elif method == "OlderAndNewerRecoveryWritesOverlap":
                 for receipt, value in {
                     "revision-recovery-exit.pending": current,
                     "revision-recovery-resume.pending": versions.PREVIOUS,
@@ -136,15 +179,41 @@ class EmployeeVersionTests(unittest.TestCase):
         verify.assert_called_once_with(previous)
         self.assertEqual(builds, [previous / workers.PROJECT, workers.ROOT / workers.PROJECT])
         self.assertEqual(methods, ["OlderStartNewerRecovery", "NewerStartOlderRecovery",
-                                   "OlderAndNewerRecoveryWritesOverlap"])
-        self.assertEqual(len(set(pairs)), 3)
-        self.assertEqual(len(set(targets)), 3)
+                                   "OlderAndNewerRecoveryWritesOverlap", "PrepareWithdrawalRestore",
+                                   "ResumeRestoredWithdrawal"])
+        self.assertEqual(len(set(pairs)), len(methods))
+        self.assertEqual(len(set(targets)), len(methods))
         self.assertTrue(all(not pair.exists() for pair in pairs))
-        self.assertEqual(stop.call_count, 5)
+        self.assertEqual(stop.call_count, len(methods) + len(builds) + 2 * len(names))
         self.assertNotIn("external", output.getvalue())
 
-    def test_all_three_scenarios_use_separate_databases_and_their_own_reports(self):
+    def test_all_phases_use_separate_databases_and_their_own_reports(self):
         self.drive()
+
+    def test_restore_requires_both_reports_and_successful_archive_commands(self):
+        for method in ("PrepareWithdrawalRestore", "ResumeRestoredWithdrawal"):
+            for fault in ("missing", "wrong_report", "invalid_report", "failed"):
+                with self.subTest(method=method, fault=fault), self.assertRaises(RuntimeError):
+                    self.drive(**{fault: method})
+        for program in ("pg_dump", "pg_restore"):
+            with self.subTest(program=program), self.assertRaisesRegex(RuntimeError, f"^{program} failed"):
+                self.drive(failed=program)
+
+    def test_restore_refuses_missing_or_substituted_evidence(self):
+        prepare, resume = "PrepareWithdrawalRestore", "ResumeRestoredWithdrawal"
+        for method, receipt, wrong in (
+            (prepare, "revision-recovery-exit.pending", versions.PREVIOUS),
+            (prepare, "restore-snapshot.pending", "not-a-snapshot"),
+            (prepare, "recovery-exit.pending.ready", '{"Database":"postgres"}'),
+            (prepare, "recovery-exit.skipped.ready", json.dumps({"Database": "korat_orleans_" + "1" * 32})),
+            (resume, "revision-recovery-resume.skipped", versions.PREVIOUS),
+            (resume, "recovery-exit.pending", "completed-once"),
+            (resume, "recovery-exit.skipped", "confirmation-required"),
+        ):
+            with self.subTest(receipt=receipt, fault="missing"), self.assertRaises(RuntimeError):
+                self.drive(missing_receipt=(method, receipt))
+            with self.subTest(receipt=receipt, fault="wrong"), self.assertRaises(RuntimeError):
+                self.drive(wrong_receipt=(method, receipt, wrong))
 
     def test_no_direction_can_reuse_a_result_or_omit_its_own_receipts(self):
         for method in versions.DIRECTIONS:
