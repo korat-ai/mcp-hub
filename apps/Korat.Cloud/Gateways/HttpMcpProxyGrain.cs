@@ -83,6 +83,10 @@ public sealed partial class HttpMcpProxyGrain(
     // activity: a KeepAlive grain timer preserves quiet sessions after this grace expires.
     private static readonly TimeSpan ActivationKeepAlive = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan LastingNotificationStream = TimeSpan.FromSeconds(30);
+    private const int QuickNotificationRetries = 3;
+    // 1, 2, 4 seconds and so on, five minutes at most.
+    private static TimeSpan NotificationPause(int failures) =>
+        TimeSpan.FromSeconds(Math.Min(300, 1 << Math.Min(failures - 1, 9)));
     private IGrainTimer? _consumerKeepAliveTimer;
 
     private McpServer? _server;
@@ -310,11 +314,9 @@ public sealed partial class HttpMcpProxyGrain(
                     responseBytes = HttpMcpMessage.Error(null, -32000, "Internal error.").ToUtf8Bytes();
                 }
 
-                if (responseBytes is null)
-                    continue; // Finding 16, B2: a notification (no "id") — nothing to push back.
-
-                var outcome = await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer, responseBytes);
-                if (outcome == PushOutcome.CapExceeded)
+                // Finding 16, B2: null is a notification (no "id") — nothing to push back.
+                if (responseBytes is not null && await PushResponseWithGrainOwnedCapAsync(
+                    consumerSessionId, consumer, responseBytes) == PushOutcome.CapExceeded)
                 {
                     // Fable gate FIX 2: the session really is closing (CloseForResponsePayloadLimitAsync
                     // already tore down SessionRoutingTable's own route + notified the consumer) —
@@ -324,6 +326,12 @@ public sealed partial class HttpMcpProxyGrain(
                     // nobody is left draining once this loop exits below.
                     ShutdownConsumer(consumer);
                     _consumers.TryRemove(new KeyValuePair<string, ConsumerUpstream>(consumerSessionId.Value, consumer));
+                    break;
+                }
+                if (consumer.UpstreamEnded)
+                {
+                    // The app has its error, if it waited for one. Only a new session with a new handshake helps.
+                    await RetireTransportAsync(consumer, "upstream_session_ended");
                     break;
                 }
                 // Fable gate FIX 2: PushOutcome.Undeliverable (a plain, transient delivery failure)
@@ -356,61 +364,58 @@ public sealed partial class HttpMcpProxyGrain(
             await ConfirmExecutionAsync(store!, binding);
     }
 
+    /// <summary>
+    /// Keeps the notification stream open. A stream that fails says nothing about the requests of
+    /// the same session, so it is tried again less and less often. Only when the server does not
+    /// answer a request either is the session closed.
+    /// </summary>
     private async Task RunNotificationsAsync(ConsumerUpstream consumer, Action<HttpRequestMessage> injectAuth)
     {
         var ct = consumer.NotificationLifetime.Token;
-        var acquired = false;
-        using var watch = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Task renewal = Task.CompletedTask;
         try
         {
-            acquired = await _notificationStreams.WaitAsync(0, ct);
-            if (acquired)
+            var refreshed = false;
+            for (var failures = 0; ;)
             {
-                if (consumer.Employee)
+                if (failures > 0)
+                    await Task.Delay(NotificationPause(failures), NotificationClock, ct);
+                var observedToken = _oauthToken;
+                long? opened = null; // set by a real stream, not by the wait for one
+                var afterGap = failures >= QuickNotificationRetries;
+                try
                 {
-                    if (!await RenewNotificationsAsync(consumer, watch.Token))
+                    // No replay cursor: these are fresh streams for the same upstream
+                    // session, not a claim of lossless event resumption.
+                    if (!await ListenOnceAsync(consumer, injectAuth, _ =>
                     {
-                        await RetireTransportAsync(consumer);
-                        return;
-                    }
-                    renewal = WatchNotificationsAsync(consumer, watch.Token);
+                        opened = NotificationClock.GetTimestamp();
+                        return afterGap ? TellListsMayHaveChangedAsync(consumer) : Task.CompletedTask;
+                    }, ct)) return;
                 }
-                var refreshed = false;
-                for (var attempt = 0; attempt < 3; attempt++)
+                catch (HttpMcpUnauthorizedException) when (_server is not null
+                    && McpServerAuthModes.IsOAuth(_server.AuthMode) && !refreshed)
                 {
-                    if (attempt > 0)
-                        await Task.Delay(TimeSpan.FromSeconds(attempt), ct);
-                    var observedToken = _oauthToken;
-                    var opened = NotificationClock.GetTimestamp();
-                    try
-                    {
-                        // No replay cursor: these are fresh streams for the same upstream
-                        // session, not a claim of lossless event resumption.
-                        if (!await consumer.Client.ListenForNotificationsAsync(injectAuth,
-                            PayloadLimitPolicy.DefaultPerMessageBytes, PayloadLimitPolicy.DefaultSessionHardLimitBytes,
-                            ct))
-                            return; // 405: POST-only is a normal negotiated transport option.
-                    }
-                    catch (HttpMcpUnauthorizedException) when (_server is not null
-                        && McpServerAuthModes.IsOAuth(_server.AuthMode) && !refreshed)
-                    {
-                        refreshed = true;
-                        if (!await RefreshOAuthTokenSingleFlightAsync(consumer, observedToken, ct)) break;
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                    catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException)
-                    {
-                        // Bounded retry only, without logging possibly secret-bearing exceptions.
-                    }
-                    // Servers and proxies routinely end a long stream. The limits are for one that
-                    // cannot be kept open, so a stream that lasted starts them over.
-                    if (NotificationClock.GetElapsedTime(opened) >= LastingNotificationStream)
-                    {
-                        attempt = 0;
-                        refreshed = false;
-                    }
+                    refreshed = true;
+                    if (!await RefreshOAuthTokenSingleFlightAsync(consumer, observedToken, ct)) break;
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex) when (ex is not HttpMcpDispatchDeniedException)
+                {
+                    // Retry without logging possibly secret-bearing exceptions.
+                }
+                // Servers and proxies routinely end a long stream. The pauses are for one that
+                // cannot be kept open, so a stream that lasted starts them over.
+                if (opened is { } since && NotificationClock.GetElapsedTime(since) >= LastingNotificationStream)
+                {
+                    failures = 0;
+                    refreshed = false;
+                }
+                if (++failures < QuickNotificationRetries) continue;
+                if (!await AnswersRequestsAsync(consumer, injectAuth, ct)) break;
+                if (failures == QuickNotificationRetries)
+                    logger.LogWarning(
+                        "HttpMcpProxyGrain: no notification stream, requests go on serverId={ServerId} session={SessionId}",
+                        this.GetPrimaryKeyString(), consumer.SessionId.Value);
             }
         }
         // A denied GET or refresh must not retry, but the peer still needs to
@@ -421,19 +426,13 @@ public sealed partial class HttpMcpProxyGrain(
             return;
         }
         catch (HttpMcpDispatchDeniedException) { }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-        finally
+        catch (HttpMcpSessionEndedException)
         {
-            if (acquired) _notificationStreams.Release();
-            await watch.CancelAsync();
-            await renewal;
-            // A late 405 or final EOF can win the race against an already due
-            // timer. Never turn an expired worker back into a live POST session.
-            if (consumer.Window is { } window && window.Remaining <= TimeSpan.Zero)
-                await RetireTransportAsync(consumer);
-            else
-                consumer.Window = null;
+            // The answer to the ping. Unlike a server that is silent for now, there is nothing to wait for.
+            await RetireTransportAsync(consumer, "upstream_session_ended");
+            return;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
 
         await CloseNotificationTransportAsync(consumer);
     }
@@ -441,8 +440,8 @@ public sealed partial class HttpMcpProxyGrain(
     private async Task CloseNotificationTransportAsync(ConsumerUpstream consumer)
     {
         var ct = consumer.NotificationLifetime.Token;
-        // Capacity exhaustion and terminal EOF/failure must be observable. Back off even when
-        // no GET could start, so aggregator reopen+resubscribe cannot become a hot reconnect loop.
+        // The end of the session must be observable. Back off even when no GET could start, so
+        // aggregator reopen+resubscribe cannot become a hot reconnect loop.
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(4), ct);
@@ -581,7 +580,7 @@ public sealed partial class HttpMcpProxyGrain(
             {
                 // Finding 16, B2: THIS request IS the upstream initialize — genuine pass-through,
                 // not a second/synthetic one. The response already carries the consumer's own id.
-                var initResponse = await SendWithOAuthRetryAsync(
+                var initResponse = await SendWithOAuthRetryAsync(consumer,
                     () => consumer.Client.InitializeAsync(incoming, InjectAuth, PayloadLimitPolicy.DefaultPerMessageBytes, cts.Token), cts.Token);
                 consumer.Initialized = !initResponse.HasError;
                 return initResponse.ToUtf8Bytes();
@@ -600,10 +599,11 @@ public sealed partial class HttpMcpProxyGrain(
                 if (incoming.Method == "notifications/initialized")
                     consumer.PastInitializedBarrier = true;
 
-                // After an authorized initialized POST, an upstream failure still allows GET.
+                // After an authorized initialized POST, an upstream failure still allows GET,
+                // unless it says that the session is gone.
                 var startNotifications = completingHandshake;
                 try { await consumer.Client.SendNotificationAsync(incoming, InjectAuth, cts.Token); }
-                catch (HttpMcpDispatchDeniedException)
+                catch (Exception ex) when (ex is HttpMcpDispatchDeniedException or HttpMcpSessionEndedException)
                 {
                     startNotifications = false;
                     throw;
@@ -624,7 +624,7 @@ public sealed partial class HttpMcpProxyGrain(
                 // session ourselves so it exists at all, then continue below. No
                 // "notifications/initialized" will ever arrive from a consumer that skipped
                 // "initialize" in the first place, so lift the barrier immediately too.
-                var initialized = await SendWithOAuthRetryAsync(
+                var initialized = await SendWithOAuthRetryAsync(consumer,
                     () => consumer.Client.InitializeWithOwnRequestAsync(InjectAuth, PayloadLimitPolicy.DefaultPerMessageBytes, cts.Token), cts.Token);
                 if (initialized.HasError)
                     return HttpMcpMessage.Error(incoming.Id, -32000, "Upstream MCP initialization failed.").ToUtf8Bytes();
@@ -646,37 +646,9 @@ public sealed partial class HttpMcpProxyGrain(
                     "Server not initialized: notifications/initialized not yet received.").ToUtf8Bytes();
             }
 
-            var response = await SendWithOAuthRetryAsync(
+            var response = await SendWithOAuthRetryAsync(consumer,
                 () => consumer.Client.SendAsync(incoming, InjectAuth, PayloadLimitPolicy.DefaultPerMessageBytes, cts.Token), cts.Token);
             return response.ToUtf8Bytes();
-
-            // Increment 2 (HTTP MCP OAuth), Task 5: reactive refresh-then-retry-once on a 401.
-            // Wraps EVERY upstream request/response call this method makes (initialize
-            // pass-through, own-initialize fallback, and the final send) — not just the final
-            // send — since a stale token can just as easily surface on the FIRST upstream call a
-            // freshly-activated consumer ever makes (the own-initialize fallback) as on a later
-            // one. Safe for non-oauth servers too: the `when` guard means the catch simply
-            // doesn't match for Bearer/Header/None, so the exception passes straight through
-            // exactly as if this wrapper did not exist.
-            async Task<HttpMcpMessage> SendWithOAuthRetryAsync(Func<Task<HttpMcpMessage>> send, CancellationToken retryCt)
-            {
-                // Finding 1 (fable Task-5 hardening): capture the token this attempt uses BEFORE the
-                // send, so a 401 refreshes against THAT document. If another consumer's worker already
-                // rotated past it (reference moved), the single-flight gate short-circuits with no
-                // redundant rotation and the retry re-reads the fresh _oauthToken via InjectAuth.
-                var observed = _oauthToken;
-                try
-                {
-                    return await send();
-                }
-                catch (HttpMcpUnauthorizedException) when (McpServerAuthModes.IsOAuth(_server.AuthMode))
-                {
-                    var refreshed = await RefreshOAuthTokenSingleFlightAsync(consumer, observed, retryCt);
-                    if (!refreshed)
-                        throw;
-                    return await send(); // retry ONCE with the refreshed token (InjectAuth re-reads _oauthToken)
-                }
-            }
         }
         catch (OperationCanceledException) when (completingHandshake && !consumer.Stopping)
         {
@@ -696,6 +668,12 @@ public sealed partial class HttpMcpProxyGrain(
             if (completingHandshake)
                 await CloseNotificationTransportAsync(consumer);
             return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "MCP server is not available.").ToUtf8Bytes();
+        }
+        catch (HttpMcpSessionEndedException)
+        {
+            consumer.UpstreamEnded = true; // the worker closes the session, after the answer if there is one
+            logger.LogWarning("HttpMcpProxyGrain upstream ended the session serverId={ServerId}", this.GetPrimaryKeyString());
+            return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "The MCP server ended this session.").ToUtf8Bytes();
         }
         catch (HttpMcpUnauthorizedException)
         {
@@ -720,6 +698,35 @@ public sealed partial class HttpMcpProxyGrain(
         {
             logger.LogError(ex, "HttpMcpProxyGrain unexpected error serverId={ServerId}", this.GetPrimaryKeyString());
             return isNotification ? null : HttpMcpMessage.Error(incoming.Id, -32000, "Internal error.").ToUtf8Bytes();
+        }
+    }
+
+    // Increment 2 (HTTP MCP OAuth), Task 5: reactive refresh-then-retry-once on a 401.
+    // Wraps EVERY upstream request/response call (initialize pass-through, own-initialize
+    // fallback, the final send and the ping of the notification loop) — not just the final
+    // send — since a stale token can just as easily surface on the FIRST upstream call a
+    // freshly-activated consumer ever makes (the own-initialize fallback) as on a later
+    // one. Safe for non-oauth servers too: the `when` guard means the catch simply
+    // doesn't match for Bearer/Header/None, so the exception passes straight through
+    // exactly as if this wrapper did not exist.
+    private async Task<HttpMcpMessage> SendWithOAuthRetryAsync(ConsumerUpstream consumer,
+        Func<Task<HttpMcpMessage>> send, CancellationToken retryCt)
+    {
+        // Finding 1 (fable Task-5 hardening): capture the token this attempt uses BEFORE the
+        // send, so a 401 refreshes against THAT document. If another consumer's worker already
+        // rotated past it (reference moved), the single-flight gate short-circuits with no
+        // redundant rotation and the retry re-reads the fresh _oauthToken via InjectAuth.
+        var observed = _oauthToken;
+        try
+        {
+            return await send();
+        }
+        catch (HttpMcpUnauthorizedException) when (_server is not null && McpServerAuthModes.IsOAuth(_server.AuthMode))
+        {
+            var refreshed = await RefreshOAuthTokenSingleFlightAsync(consumer, observed, retryCt);
+            if (!refreshed)
+                throw;
+            return await send(); // retry ONCE with the refreshed token (InjectAuth re-reads _oauthToken)
         }
     }
 
@@ -1040,6 +1047,7 @@ public sealed partial class HttpMcpProxyGrain(
         }
         public bool Initialized { get; set; }
         public bool PastInitializedBarrier { get; set; }
+        public bool UpstreamEnded { get; set; } // only the per-consumer FIFO worker uses this
         public bool NotificationsStarted { get; set; }
         public Task NotificationTask { get; set; } = Task.CompletedTask;
         public CancellationTokenSource Lifetime { get; } = new();
