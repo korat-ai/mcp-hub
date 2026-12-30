@@ -1815,6 +1815,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (storage, "MemberActionHistorySizeTracksOneOrganizationAcrossRevocation"),
             (storage, "MemberActionHistorySizeCountsOnlyLinkedTransfersAndHttpWrites"),
             (storage, "MemberActionHistorySizeMeasuresIndependentRequestGrowth"),
+            (storage, "MemberActionHistorySizePreservesOrdinaryWriteReceiptsOnRetry"),
             (storage, "MemberToolInventoryCountsSlotsAndEndedActivations"),
             (storage, "MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown"),
             (storage, "MemberToolInventoryTracksIndependentSlotAgesAcrossReadsAndScopes"),

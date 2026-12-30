@@ -767,6 +767,7 @@ PRODUCT_CASES = {
         "MemberActionHistorySizeTracksOneOrganizationAcrossRevocation",
         "MemberActionHistorySizeCountsOnlyLinkedTransfersAndHttpWrites",
         "MemberActionHistorySizeMeasuresIndependentRequestGrowth",
+        "MemberActionHistorySizePreservesOrdinaryWriteReceiptsOnRetry",
         "MemberToolInventoryCountsSlotsAndEndedActivations",
         "MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown",
         "MemberToolInventoryTracksIndependentSlotAgesAcrossReadsAndScopes",

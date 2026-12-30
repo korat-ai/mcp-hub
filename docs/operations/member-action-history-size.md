@@ -89,6 +89,22 @@ Rows can change size when a timestamp or confirmation arrives even if the
 count stays constant. A negative delta or a gap in evidence needs review.
 Keep the snapshots with the authorized case, outside logs and metric labels.
 
+The ordinary response ledger identifies a retained attempt by the pair
+`(Handle, AttemptId)`. The [persistence rehearsal](../../tests/Korat.Persistence.Tests/MemberActionHistorySizeTests.cs)
+checks that a conflicting insert for the same pair leaves the count and
+logical bytes intact. The first confirmation contributes eight bytes for
+`ConfirmedAt` without adding a row. A repeated guarded confirmation affects
+zero rows and preserves that first timestamp. The same attempt ID on a
+different organization's opening has its own count and confirmation. These
+are observations of receipt storage only. They do not require or authorize
+repeating the original business operation or sending a response again.
+
+A zero ordinary write count reports zero matching retained rows. An opening
+with a coverage marker and no attempts and an older opening without a
+coverage marker both contribute zero to these totals. Check the
+[recovery evidence](../architecture/member-response-history.md)
+for the opening to distinguish `NoWrites` from `Unknown`.
+
 The estimate sums text octets and fixed-width scalar values. Nulls contribute
 zero. This excludes table overhead, indexes, dead tuples, replication,
 backups, shared opening records, cleanup history and the owner audit.
