@@ -81,6 +81,14 @@ export function unfinishedTeardown(error: unknown): string | undefined {
 type AccountEmailResponse = { email: string } | { primaryEmail: string };
 type ProfileResponse = Omit<MeDto, 'primaryEmail'> & AccountEmailResponse;
 
+export type PendingLink = {
+  provider: string;
+  email: string;
+  displayName: string | null;
+  returnUrl?: string | null;
+  promptId?: string | null;
+};
+
 // The account endpoints send `email`. Preserve compatibility with `primaryEmail`
 // payloads and keep the same client-side field for existing callers.
 function accountEmail(response: AccountEmailResponse): string {
@@ -245,10 +253,17 @@ export const api = {
     requestMagicLink: (email: string, returnUrl?: string) =>
       request<void>('/signin/magic-link', { method: 'POST', json: { email, returnUrl } }),
     pendingLink: {
-      read: () => request<{ provider: string; email: string; displayName: string | null; returnUrl?: string }>(
-        '/api/auth/pending-link'),
-      confirm: () => request<void>('/api/auth/pending-link/confirm', { method: 'POST' }),
-      cancel: () => request<void>('/api/auth/pending-link/cancel', { method: 'POST' }),
+      read: (signal?: AbortSignal) => request<PendingLink>('/api/auth/pending-link', {
+        cache: 'no-store', redirect: 'error', signal,
+      }),
+      confirm: (promptId?: string | null) => request<void>('/api/auth/pending-link/confirm', {
+        method: 'POST', headers: promptId == null ? undefined : { 'X-Korat-Link-Prompt': promptId },
+        cache: 'no-store', redirect: 'error',
+      }),
+      cancel: (promptId?: string | null) => request<void>('/api/auth/pending-link/cancel', {
+        method: 'POST', headers: promptId == null ? undefined : { 'X-Korat-Link-Prompt': promptId },
+        cache: 'no-store', redirect: 'error',
+      }),
     },
   },
   organizationSharing: {

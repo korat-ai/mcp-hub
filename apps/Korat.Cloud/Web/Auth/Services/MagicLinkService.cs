@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using Korat.Cloud.Web.Auth.Security;
@@ -24,6 +26,45 @@ public sealed class MagicLinkService(
         string? returnUrl = null)
     {
         var normalised = NormaliseEmail(email);
+        var reserved = await ReserveAsync(normalised, ip, uaHash, returnUrl, ct);
+        if (reserved is not { } issued) return;
+        var (token, rawToken) = issued;
+
+        var consumeUrl = new Uri(appBaseUri, $"/signin/magic-link/consume?token={rawToken}");
+        try
+        {
+            await emailSender.SendMagicLinkAsync(normalised, consumeUrl, TokenTtl, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            await RemoveFailedTokenAsync(token);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await RemoveFailedTokenAsync(token);
+            logger.LogError(ex,
+                "MagicLink delivery failed; failed token removed for email-hash {Hash}",
+                HashEmailForLog(normalised));
+            return; // preserve the endpoint's anti-enumerating 204 response
+        }
+        logger.LogInformation("MagicLink issued for email-hash {Hash}", HashEmailForLog(normalised));
+    }
+
+    private async Task<(MagicLinkToken Token, string RawToken)?> ReserveAsync(
+        string normalised, string? ip, string? uaHash, string? returnUrl, CancellationToken ct)
+    {
+        await using var tx = db.Database.IsNpgsql()
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
+            : null;
+        if (tx is not null)
+        {
+            // There may be no row to lock for this mailbox. All Hub replicas take the same
+            // transaction lock before reading. Read committed sees the previous holder's insert.
+            var key = BinaryPrimitives.ReadInt64BigEndian(
+                SHA256.HashData(Encoding.UTF8.GetBytes("Korat.MagicLink.Issue:" + normalised)));
+            await db.Database.ExecuteSqlAsync($"SELECT pg_catalog.pg_advisory_xact_lock({key})", ct);
+        }
         var now = time.GetUtcNow();
 
         // Global per-email rate limit (NOT per-IP — prevents distributed mail-bomb against single inbox).
@@ -38,7 +79,7 @@ public sealed class MagicLinkService(
             logger.LogInformation("MagicLink suppressed (rate limit) for email-hash {Hash}", HashEmailForLog(normalised));
             // The letter already sent keeps its page too. Anybody can ask for a link to this address,
             // so a later request must not change where that letter leads.
-            return;  // silently succeed — anti-enumeration: caller always sees 204
+            return null;  // silently succeed — anti-enumeration: caller always sees 204
         }
 
         // F5: generate an opaque random token. Only the SHA-256 hash is persisted;
@@ -64,25 +105,8 @@ public sealed class MagicLinkService(
         db.MagicLinkTokens.Add(token);
         await db.SaveChangesAsync(ct);
 
-        var consumeUrl = new Uri(appBaseUri, $"/signin/magic-link/consume?token={rawToken}");
-        try
-        {
-            await emailSender.SendMagicLinkAsync(normalised, consumeUrl, TokenTtl, ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            await RemoveFailedTokenAsync(token);
-            throw;
-        }
-        catch (Exception ex)
-        {
-            await RemoveFailedTokenAsync(token);
-            logger.LogError(ex,
-                "MagicLink delivery failed; failed token removed for email-hash {Hash}",
-                HashEmailForLog(normalised));
-            return; // preserve the endpoint's anti-enumerating 204 response
-        }
-        logger.LogInformation("MagicLink issued for email-hash {Hash}", HashEmailForLog(normalised));
+        if (tx is not null) await tx.CommitAsync(ct);
+        return (token, rawToken);
     }
 
     private async Task RemoveFailedTokenAsync(MagicLinkToken token)

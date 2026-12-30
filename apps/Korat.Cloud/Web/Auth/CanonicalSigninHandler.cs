@@ -147,22 +147,20 @@ public sealed class CanonicalSigninHandler(
                 }
 
                 // Route through interstitial — NEVER silently merge.
+                var prompt = Guid.NewGuid();
                 var pending = new PendingLink(byEmail.Id, req.Provider, req.ProviderUserId,
                                               normalisedEmail, req.DisplayName,
-                                              time.GetUtcNow().AddMinutes(10), safeReturn);
+                                              time.GetUtcNow().AddMinutes(10), safeReturn)
+                {
+                    PromptId = prompt,
+                };
                 var token = pendingLinks.Issue(pending);
                 // A browser refuses a cookie over 4096 bytes. Losing the page is better than losing the sign-in.
                 if (token.Length > MaxPendingLinkCookieLength)
                     token = pendingLinks.Issue(pending with { ReturnUrl = null });
-                ctx.Response.Cookies.Append(PendingLinkCookieName, token, new CookieOptions
-                {
-                    HttpOnly = true,
-                    Secure = true,
-                    SameSite = SameSiteMode.Lax,
-                    Path = "/",
-                    MaxAge = TimeSpan.FromMinutes(10),
-                });
+                PendingLinkCookies.Issue(ctx, prompt, token);
                 logger.LogInformation("Pending cross-IdP link issued for user {UserId} via {Provider}", byEmail.Id, req.Provider);
+                ctx.Response.Headers.CacheControl = "private, no-store";
                 return Results.Redirect("/app/signin/link-confirm");
             }
 
