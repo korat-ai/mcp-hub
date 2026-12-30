@@ -181,7 +181,7 @@ public partial class SessionRoutingTableTests
         Assert.Empty(two.Ended);
         Assert.False(await late.Table.UnregisterStreamAsync(Publisher, epoch));
         Assert.True(await two.SendAsync("before"));
-        Assert.Equal(1, bus.Inboxes);
+        await bus.WaitForOneInboxAsync();
     }
 
     /// <summary>
@@ -257,7 +257,7 @@ public partial class SessionRoutingTableTests
         if (answer is Answer.Comes) await registration.WaitAsync(Deadline);
         else if (answer is Answer.Fails) await Assert.ThrowsAsync<TimeoutException>(() => registration.WaitAsync(Deadline));
         else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration.WaitAsync(Deadline));
-        await WaitForCountAsync(() => -bus.Inboxes, -1); // the slow one is gone
+        await bus.WaitForOneInboxAsync(); // the slow one is gone
         await bus.SettleAsync();
         Assert.True(await third.SendAsync("still-live"));
         await live.WaitForAsync(3);
@@ -293,7 +293,7 @@ public partial class SessionRoutingTableTests
         await bus.SettleAsync();
 
         Assert.Equal(["waits"], next.Ended);
-        Assert.Equal(1, bus.Inboxes);
+        await bus.WaitForOneInboxAsync();
         Assert.True(await third.SendAsync("new"));
         await live.WaitForAsync(1);
         Assert.Empty(dead.Sessions);
@@ -646,6 +646,9 @@ public partial class SessionRoutingTableTests
             using var deadline = new CancellationTokenSource(Deadline);
             while (Inboxes < count) await Task.Delay(1, deadline.Token);
         }
+
+        /// <summary>The hub removes the inbox of a replaced stream without waiting for it.</summary>
+        public Task WaitForOneInboxAsync() => WaitForCountAsync(() => -Inboxes, -1);
 
         /// <summary>A message that was sent before the other inboxes began.</summary>
         public void SendToOneInbox(Hub hub, GatewayToNodeMessage message)

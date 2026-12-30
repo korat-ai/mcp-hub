@@ -83,10 +83,12 @@ public partial class SessionRoutingTableTests
 
         public sealed class TrackingSubscription : IAsyncDisposable
         {
-            public bool Disposed { get; private set; }
+            private readonly TaskCompletionSource _gone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public Task Gone => _gone.Task;
+            public bool Disposed => Gone.IsCompleted;
             public ValueTask DisposeAsync()
             {
-                Disposed = true;
+                _gone.TrySetResult();
                 return ValueTask.CompletedTask;
             }
         }
@@ -307,8 +309,8 @@ public partial class SessionRoutingTableTests
         // Epochs must be distinct.
         Assert.NotEqual(epochA, epochAPrime);
 
-        // The OLD subscription (subA) should have been disposed during re-registration.
-        Assert.True(subA.Disposed, "Old subscription should be disposed on re-registration.");
+        // Re-registration disposes the OLD subscription (subA), and does not wait for that.
+        await subA.Gone.WaitAsync(Deadline);
         Assert.False(subAPrime.Disposed, "New subscription must NOT be disposed yet.");
 
         // Simulate A's finally block: unregister with the OLD epoch.
