@@ -147,6 +147,40 @@ class AuthPlanTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "does not match the required scenarios"):
                         make_plan(changed)
 
+    def test_approved_reply_window_requires_the_exact_fact(self):
+        fqn = f"{PILOT_WEB_CLASS}.ActionHttpRpcApprovedReplyUsesItsOwnWindowAfterAQueuedWrite"
+        rows = [row for row in self.rows if row["FullyQualifiedName"] == fqn]
+        self.assertEqual([row["DisplayName"] for row in rows], [fqn])
+        victim = rows[0]
+        remaining = [row for row in self.rows if row != victim]
+        replacement = f"{PILOT_WEB_CLASS}.ActionHttpRpcReplacementPassingTest"
+        for changed in (
+            remaining,
+            remaining + [dict(victim, FullyQualifiedName=replacement, DisplayName=replacement)],
+            remaining + [dict(victim, DisplayName=fqn + "(different)")],
+            self.rows + [dict(victim, Id="extra")],
+        ):
+            with self.subTest(size=len(changed)):
+                with self.assertRaisesRegex(ValueError, "does not match the required scenarios"):
+                    make_plan(changed)
+        parts = [i for i, part in enumerate(self.plan.parts) if victim["Id"] in part]
+        self.assertEqual(len(parts), 1)
+        part = parts[0]
+        self.assertLess(part, 4)
+        clause = f"FullyQualifiedName={fqn}"
+        self.assertEqual([i for i in range(len(self.plan.parts))
+                          if clause in self.plan.test_filter(i).split("|")], parts)
+        selected = self.selected(part)
+        self.verify(part, report(selected))
+        for changed in (
+            [row for row in selected if row != victim],
+            [row for row in selected if row != victim]
+            + [dict(victim, FullyQualifiedName=replacement, DisplayName=replacement)],
+            selected + [dict(victim, Id="extra")],
+        ):
+            with self.subTest(report_size=len(changed)), self.assertRaises(ValueError):
+                self.verify(part, report(changed))
+
     def test_filter_ambiguities_are_not_silently_omitted_or_double_selected(self):
         for fqn in (f"Prefix.{PILOT_WEB_CLASS}.Nested", THEORY.lower(), THEORY[:-1] + "Y"):
             with self.assertRaises(ValueError):

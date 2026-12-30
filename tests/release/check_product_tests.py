@@ -210,6 +210,7 @@ PRODUCT_CASES = {
         "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions",
         *(("ServiceDeliveryChecksDirectoryDeadlineAcrossTheFinalBindingRead", f"expired: {expired}")
           for expired in (False, True)),
+        "ActionHttpRpcApprovedReplyUsesItsOwnWindowAfterAQueuedWrite",
         "ActionHttpRpcStoppingTheAggregatorCancelsTheSourceWhileTheCallerRemainsLive",
         "ActionHttpRpcPreservesOneSelectedCallAndValidatesBothWireForms",
         "ActionHttpRpcHiddenAndUnknownAreIdenticalAndNotificationHasNoWrite",
