@@ -132,7 +132,7 @@ def child_failure(env: dict[str, str], method: str) -> str:
     except OSError:
         return ""
     if not re.fullmatch(
-        rb"(?:writer-exit\.(?:pending|invoked|returned|confirmed)\.(?:on|off)|start-exit\.(?:reserved|invoked|committed)"
+        rb"(?:writer-exit\.(?:pending|invoked|returned|confirmed)\.(?:on|off)|start-exit\.(?:reserved|invoked|committed|running)"
         rb"|recovery-(?:exit|resume)\.(?:held-)?(?:pending|skipped)) "
         rb"(?:assertion|timeout|cancelled|exception|incomplete) "
         rb"(?:unknown|(?:Writer|Start|Recovery)ExitChild\.cs:[0-9]{1,6})", line,
@@ -255,6 +255,7 @@ def verify_start_exit(pair: Path) -> None:
         "reserved": b"pending-before-invocation",
         "invoked": b"pending-after-invocation",
         "committed": b"started-without-ack",
+        "running": b"started-queued-peer-returned",
         "reconfirmed": b"started-one-call",
     })
 
@@ -314,7 +315,7 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
         print("Verified both organization budget orders and both shared table controls", file=sys.stderr)
         print("Verified both observation workers, four capacity orders and stopped worker recovery", file=sys.stderr)
         print("Verified HTTP writer exit at four checkpoints with telemetry off and on", file=sys.stderr)
-        print("Verified three action worker exits and one lost acknowledgement without a repeated call", file=sys.stderr)
+        print("Verified four action worker exits and one lost acknowledgement without a repeated call", file=sys.stderr)
         print("Verified recovery in a new process for pending and skipped actions with released and expired claims", file=sys.stderr)
     print(json.dumps(discovery, sort_keys=True, separators=(",", ":")))
 
