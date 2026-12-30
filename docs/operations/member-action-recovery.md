@@ -72,6 +72,42 @@ Each may still require separate evidence. These flags cover stored start and
 output obligations only. They confer no authority to edit, admit a call,
 declare withdrawal complete or close an incident.
 
+## Check whether publication returned for the same receiver
+
+A returned publication and an open receiver in the main inventory can belong
+to different requests on the same session. For an approved case with an
+open receiver, use the optional [receiver report](../../operations/employee/action-receiver-inventory.sql)
+to check the link. It requires existing read access to `MemberTransferAttempts`
+in addition to the inventory tables. If unavailable, refer the case to the
+authorized operator.
+
+Follow [Collect a snapshot](#collect-a-snapshot) with the same verified
+organization and original activation. Before `\q`, run the following in
+that private psql session.
+
+```text
+\i operations/employee/action-receiver-inventory.sql
+```
+
+This read-only statement takes its own snapshot. The two reports can
+observe different moments. Interpret all four fields together.
+
+- `as_of` gives the statement time in UTC.
+- `open_invoked_receivers` counts receiver callbacks that began and still
+  have no recorded finish. Pending and uncertain outputs remain visible
+  separately in the main inventory.
+- `matched_receivers` counts the subset with a returned publication and a
+  claimed, unfinished transfer for the same start, route and reply.
+- `oldest_matched_invoked_at` gives the earliest recorded invocation time
+  in that subset. The callback may have started earlier. Compare it with
+  this report's `as_of`. It is null for zero matches.
+
+No row means the original case could not be matched. Zero matches do not
+clear a hold. A match can describe a callback still running or one whose
+outcome is unknown after interruption. It proves neither a crash nor receipt
+by the employee. Preserve the original decision and follow the escalation
+steps below. Never replay the action or its reply to test delivery.
+
 ## Stop and escalate
 
 - On missing target, missing schema, unknown writer version, timeout, or
