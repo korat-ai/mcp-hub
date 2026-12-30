@@ -79,27 +79,35 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.True(request.DecidedBy == request.OwnerId && request.DecidedAt.HasValue && request.ReviewedVersion.HasValue);
         Assert.True(request.Status == "withdrawn" && request.WithdrawnAt == withdrawal.Start.Revoked);
         Assert.True(request.EmployeeId == activation.AccountId && request.OrganizationId == withdrawal.Start.History.Organization);
-        Assert.True(activation.RevocationReason == "withdrawn" && grant.Id == activation.GrantId);
+        // The request status alone cannot identify the initiator. Both paths store "withdrawn".
+        var reason = sample.ByOwner ? "owner_revoked" : "withdrawn";
+        var initiator = sample.ByOwner ? request.OwnerId : request.EmployeeId;
+        Assert.NotEqual(request.EmployeeId, request.OwnerId);
+        Assert.True(activation.RevocationReason == reason && grant.Id == activation.GrantId);
         Assert.True(grant.Status == GrantStatus.Revoked && grant.RevokedAt == request.WithdrawnAt);
-        Assert.True(grant.ApprovedByUserId == request.OwnerId.ToString("N") && grant.RevokedByUserId == request.EmployeeId.ToString("N"));
+        Assert.True(grant.ApprovedByUserId == request.OwnerId.ToString("N") && grant.RevokedByUserId == initiator.ToString("N"));
 
         var requestAudits = await db.AuditEvents.AsNoTracking().Where(e => e.Action == AuditActions.MemberServiceRequest &&
             e.TargetId == request.Id.ToString("N")).OrderBy(e => e.Seq).ToArrayAsync(ct);
-        var actions = new[] { "submit", "approve", "withdraw" };
+        var actions = new[] { "submit", "approve", sample.ByOwner ? "revoke" : "withdraw" };
         Assert.Equal(actions.Length, requestAudits.Length);
         for (var i = 0; i < actions.Length; i++)
         {
             var audit = requestAudits[i];
             using var details = JsonDocument.Parse(audit.DetailsJson!);
-            var actor = actions[i] == "approve" ? request.OwnerId : request.EmployeeId;
+            var actor = actions[i] is "approve" or "revoke" ? request.OwnerId : request.EmployeeId;
             Assert.True(audit.ActorType == AuditActorTypes.User && audit.ActorId == actor.ToString("N") &&
                 audit.SpaceId == request.SpaceId && audit.Outcome == AuditOutcomes.Success);
             Assert.True(details.RootElement.GetProperty("action").GetString() == actions[i]);
         }
         var revoked = await db.AuditEvents.AsNoTracking().SingleAsync(e => e.Action == AuditActions.MemberActivationRevoked, ct);
         Assert.True(revoked.TargetType == "member_activation" && revoked.TargetId == activation.Id.ToString("N") &&
-            revoked.ActorType == AuditActorTypes.User && revoked.ActorId == request.EmployeeId.ToString("N") &&
+            revoked.ActorType == AuditActorTypes.User && revoked.ActorId == initiator.ToString("N") &&
             revoked.SpaceId == request.SpaceId && revoked.Outcome == AuditOutcomes.Success);
+        using var revocation = JsonDocument.Parse(revoked.DetailsJson!);
+        Assert.True(revocation.RootElement.GetProperty("reason").GetString() == reason &&
+            revocation.RootElement.GetProperty("requestId").GetGuid() == request.Id &&
+            revocation.RootElement.GetProperty("publicationId").GetGuid() == request.PublicationId);
 
         var receivers = await db.Set<MemberReceiverStop>().AsNoTracking().OrderBy(r => r.Handle).ToArrayAsync(ct);
         Assert.NotEmpty(receivers);

@@ -678,6 +678,8 @@ class EmployeeProcessTests(unittest.TestCase):
                            b"receiver-retry.open-index incomplete unknown",
                            b"writer-exit.pending.off timeout WriterExitChild.cs:47",
                            b"start-exit.running assertion StartExitChild.cs:92",
+                           b"recovery-exit.owner-pending assertion RecoveryExitChild.cs:21",
+                           b"recovery-resume.owner-skipped timeout RecoveryExitChild.cs:82",
                            b"recovery-exit.pending cancelled unknown",
                            b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
                 path.write_bytes(detail)
