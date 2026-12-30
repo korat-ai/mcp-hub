@@ -51,26 +51,11 @@ public sealed partial class OrganizationPublicationWebTests
                 // Use the production route and receiver, with only the HTTP endpoint and return
                 // backplane faked. A recorded observation is bound to this exact live session.
                 await using var table = ObservedRoute(opening, session, probe);
-                async Task SendAsync(int id, MemberToolWorkerStamp worker)
-                {
-                    var stamp = new MemberToolDispatchStamp(opening.Pin.ServerId, session.Id.Value,
-                        session.AgentConnectionId.Value, opening.Consumer.Value, opening.Pin.ActivationId,
-                        opening.Pin.GrantId, "get_runbook", worker);
-                    var frame = new RelayFrame
-                    {
-                        SessionId = session.Id.Value,
-                        Direction = "client_to_server",
-                        Ciphertext = ByteString.CopyFromUtf8(RunbookCall(id, qualified: false))
-                    };
-                    Assert.Equal(FrameForwardOutcome.Delivered, await table.ForwardFrameWithOutcomeAsync(
-                        session.ClientNodeId, frame, ct, memberAuthorized: true, memberTool: stamp));
-                }
-
                 try
                 {
-                    await SendAsync(12, before);
+                    await SendObservedRunbookAsync(opening, session, table, before, 12, ct);
                     await started.Task.WaitAsync(ct);
-                    await SendAsync(13, before);
+                    await SendObservedRunbookAsync(opening, session, table, before, 13, ct);
                     Assert.Single(transport.Sent, x => x == "tools/call");
                     if (change)
                     {
@@ -101,7 +86,7 @@ public sealed partial class OrganizationPublicationWebTests
                     probe.ListTools(session, 14);
                     AssertRunbookToolList((await probe.ReadFrame(session))["result"], qualified: false);
                     Assert.Equal(fresh, await ReadWorker());
-                    await SendAsync(15, fresh);
+                    await SendObservedRunbookAsync(opening, session, table, fresh, 15, ct);
                     var reply = await probe.ReadFrame(session);
                     Assert.Equal(15, reply["id"]!.GetValue<int>());
                     AssertRunbookResult(reply["result"]);
@@ -201,6 +186,22 @@ public sealed partial class OrganizationPublicationWebTests
                 probe.AssertEmpty();
             }, toolStreams: new MemberToolStreams(opening.ReceiverDatabases));
         });
+
+    private static async Task SendObservedRunbookAsync(ApprovedOpening opening, RelaySession session,
+        SessionRoutingTable table, MemberToolWorkerStamp worker, int id, CancellationToken ct)
+    {
+        var stamp = new MemberToolDispatchStamp(opening.Pin.ServerId, session.Id.Value,
+            session.AgentConnectionId.Value, opening.Consumer.Value, opening.Pin.ActivationId,
+            opening.Pin.GrantId, "get_runbook", worker);
+        var frame = new RelayFrame
+        {
+            SessionId = session.Id.Value,
+            Direction = "client_to_server",
+            Ciphertext = ByteString.CopyFromUtf8(RunbookCall(id, qualified: false))
+        };
+        Assert.Equal(FrameForwardOutcome.Delivered, await table.ForwardFrameWithOutcomeAsync(
+            session.ClientNodeId, frame, ct, memberAuthorized: true, memberTool: stamp));
+    }
 
     private static SessionRoutingTable ObservedRoute(ApprovedOpening opening, RelaySession session, NotificationProbe probe,
         bool queuedReads = false)
