@@ -10,21 +10,25 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
-    private sealed record RecoveryCase(string State, bool Held)
+    private sealed record RecoveryCase(string State, bool Held, bool ByOwner = false)
     {
-        public string Name => Held ? $"held-{State}" : State;
+        public string Name => ByOwner ? $"owner-{State}" : Held ? $"held-{State}" : State;
         public string ReadyFile => $"recovery-exit.{Name}.ready";
     }
 
-    private static readonly RecoveryCase[] RecoveryCases =
+    // Keep the old worker's protocol limited to the original four cases.
+    private static readonly RecoveryCase[] ProcessRecoveryCases =
         [new("pending", false), new("skipped", false), new("pending", true), new("skipped", true)];
+
+    private static readonly RecoveryCase[] RecoveryCases =
+        [.. ProcessRecoveryCases, new("pending", false, ByOwner: true), new("skipped", false, ByOwner: true)];
 
     private sealed record RecoveryLease(Guid Claim, DateTimeOffset Due);
     private sealed record RecoveryReady(int Pid, string Database, Guid Attempt, RecoveryLease? Lease) : IExitCheckpoint;
 
     private static async Task CheckRecoveryExitAsync()
     {
-        foreach (var sample in RecoveryCases)
+        foreach (var sample in ProcessRecoveryCases)
         {
             var (ready, before) = await CheckProcessExitAsync<RecoveryReady, WithdrawalStart>(
                 sample.ReadyFile, ["recovery-exit", sample.Name],
@@ -167,7 +171,7 @@ public sealed partial class OrganizationPublicationWebTests
     {
         RequireProcessFixture();
         PreviousRecoveryWorker();
-        foreach (var sample in RecoveryCases)
+        foreach (var sample in ProcessRecoveryCases)
         {
             var (ready, before) = await CheckProcessExitAsync<RecoveryReady, VersionedWithdrawalStart>(
                 sample.ReadyFile, ["recovery-exit", sample.Name],

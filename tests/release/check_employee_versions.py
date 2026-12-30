@@ -19,6 +19,8 @@ OVERLAP = "OlderAndNewerRecoveryWritesOverlap"
 RESTORE_OUTCOMES = {
     "pending": b"confirmation-required",
     "skipped": b"completed-once",
+    "owner-pending": b"confirmation-required",
+    "owner-skipped": b"completed-once",
     "held-pending": b"expired-confirmation-required",
     "held-skipped": b"expired-completed-once",
 }
@@ -200,7 +202,7 @@ def verify_restore(artifacts: Path, postgres_bin: Path, current: str) -> None:
             "held-pending": b"late-writes-rejected",
             "held-skipped": b"late-writes-rejected",
         })
-    print("Verified pending and skipped withdrawals with and without an outstanding claim "
+    print("Verified all six cases for employee withdrawal and owner revocation "
           "after logical restore to a fresh cluster", flush=True)
 
 

@@ -104,7 +104,8 @@ class EmployeeVersionTests(unittest.TestCase):
         builds = []
         output = io.StringIO()
         # Keep the expected cases independent of the driver's restore table.
-        fingerprints = {"pending": "A", "skipped": "B", "held-pending": "C", "held-skipped": "D"}
+        fingerprints = {"pending": "A", "skipped": "B", "owner-pending": "C", "owner-skipped": "D",
+                        "held-pending": "E", "held-skipped": "F"}
         names = {case: "korat_orleans_" + str(index) * 32 for index, case in enumerate(fingerprints, 1)}
         restored = []
 
@@ -197,6 +198,8 @@ class EmployeeVersionTests(unittest.TestCase):
                     (pair / f"revision-recovery-resume.{case}").write_text(current)
                 (pair / "recovery-exit.pending").write_text("confirmation-required")
                 (pair / "recovery-exit.skipped").write_text("completed-once")
+                (pair / "recovery-exit.owner-pending").write_text("confirmation-required")
+                (pair / "recovery-exit.owner-skipped").write_text("completed-once")
                 (pair / "recovery-exit.held-pending").write_text("expired-confirmation-required")
                 (pair / "recovery-exit.held-skipped").write_text("expired-completed-once")
                 for held in ("held-pending", "held-skipped"):
@@ -267,6 +270,8 @@ class EmployeeVersionTests(unittest.TestCase):
         for case, wrong_outcome in (
             ("pending", "completed-once"),
             ("skipped", "confirmation-required"),
+            ("owner-pending", "completed-once"),
+            ("owner-skipped", "confirmation-required"),
             ("held-pending", "expired-completed-once"),
             ("held-skipped", "expired-confirmation-required"),
         ):
@@ -283,7 +288,7 @@ class EmployeeVersionTests(unittest.TestCase):
                     self.drive(wrong_receipt=(method, receipt, wrong))
 
     def test_restore_rejects_reuse_of_one_database_for_another_case(self):
-        for case in ("skipped", "held-pending", "held-skipped"):
+        for case in ("skipped", "owner-pending", "owner-skipped", "held-pending", "held-skipped"):
             with self.subTest(case=case), self.assertRaisesRegex(RuntimeError, "Invalid withdrawal database"):
                 self.drive(wrong_receipt=("PrepareWithdrawalRestore", f"recovery-exit.{case}.ready",
                                           json.dumps({"Database": "korat_orleans_" + "1" * 32})))
