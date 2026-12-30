@@ -52,5 +52,5 @@ internal static class PrivateFile
         name.Length == 16 && name[8] == '.' && name.EndsWith(".tmp", StringComparison.Ordinal) &&
         !name[..8].ContainsAnyExcept(RandomCharacters) && !name[9..12].ContainsAnyExcept(RandomCharacters);
 
-    private static ReadOnlySpan<char> RandomCharacters => "abcdefghijklmnopqrstuvwxyz0123456789";
+    private static ReadOnlySpan<char> RandomCharacters => "abcdefghijklmnopqrstuvwxyz012345";
 }

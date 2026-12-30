@@ -142,6 +142,19 @@ public sealed class PrivateFileTests : IDisposable
         Assert.Empty(PrivateFile.Leftovers(Credentials));
     }
 
+    /// <summary>Its names have the letters and the digits up to 5.</summary>
+    [Fact]
+    public void Every_name_of_the_generator_is_found()
+    {
+        string[] names = ["55555555.555", "abcde345.zz5", .. Enumerable.Range(0, 200).Select(_ => Path.GetRandomFileName())];
+        foreach (var name in names) File.WriteAllText(Path.Combine(_directory, $".credentials.{name}.tmp"), "");
+
+        Assert.Equal(names.Length, PrivateFile.Leftovers(Credentials).Length);
+        PrivateFile.DeleteLeftovers(Credentials);
+
+        Assert.Empty(Directory.GetFiles(_directory));
+    }
+
     /// <summary>A real process that is stopped before it has moved its file into place.</summary>
     private static async Task<string> LeaveAsync(string path)
     {
@@ -168,7 +181,10 @@ public sealed class PrivateFileTests : IDisposable
     private string[] LeaveSimilarNames(string name)
     {
         string[] names = [$".{name}.tmp", $".{name}.backup.tmp", $".{name}.05t5xckk.csa", $"{name}.05t5xckk.csa.tmp",
-            $".{name}.05T5XCKK.CSA.tmp", $".{name}.05t5xckk.csa.old.tmp", $".my-{name}.05t5xckk.csa.tmp"];
+            $".{name}.05T5XCKK.CSA.tmp", $".{name}.05t5xckk.csa.old.tmp", $".my-{name}.05t5xckk.csa.tmp",
+            // The generator has no digit above 5.
+            .. "6789".SelectMany(digit => new[] { $".{name}.{digit}5t5xckk.csa.tmp", $".{name}.05t5xck{digit}.csa.tmp",
+                $".{name}.05t5xckk.{digit}sa.tmp", $".{name}.05t5xckk.cs{digit}.tmp" })];
         var files = names.Select(file => Path.Combine(_directory, file)).ToArray();
         foreach (var file in files) File.WriteAllText(file, "");
         return files;

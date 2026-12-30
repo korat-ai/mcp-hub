@@ -43,7 +43,7 @@ internal static class OwnFiles
     /// <summary>Comes before a test, which removes them at its end. Without it they could be those of a person.</summary>
     /// <param name="directory">Has all of them. Without it, they are where korat keeps them.</param>
     public static void AssertNone(string? directory = null) =>
-        Assert.All(Paths(directory).SelectMany(file => PrivateFile.Leftovers(file).Append(file)),
+        Assert.All([Config(directory), .. Private(directory), .. Private(directory).SelectMany(PrivateFile.Leftovers)],
             file => Assert.False(File.Exists(file), $"This user has {file}. The test would remove it."));
 
     /// <summary>
@@ -52,16 +52,20 @@ internal static class OwnFiles
     /// </summary>
     public static void Delete(string? directory = null)
     {
-        foreach (var file in Paths(directory))
+        File.Delete(Config(directory));
+        foreach (var file in Private(directory))
         {
             File.Delete(file);
             PrivateFile.DeleteLeftovers(file);
         }
     }
 
-    private static string[] Paths(string? directory = null) =>
+    private static string Config(string? directory) =>
+        directory is null ? KoratConfigPaths.GetWritePath() : Path.Combine(directory, KoratConfigPaths.ConfigFileName);
+
+    /// <summary>Written with <see cref="PrivateFile"/>, unlike the configuration, so only these can leave a temporary file of it.</summary>
+    private static string[] Private(string? directory) =>
     [
-        directory is null ? KoratConfigPaths.GetWritePath() : Path.Combine(directory, KoratConfigPaths.ConfigFileName),
         Path.Combine(directory ?? KoratConfigPaths.BaseDir, "credentials"),
         Gateway.PublisherIdentityStore.FilePath(directory),
     ];
