@@ -56,13 +56,18 @@ public static class ConnectorCommand
                 using var http = AppSignIn.CreateHttpClient();
                 var profiles = new AppProfileStore();
                 var signIn = new AppSignIn(http, profiles);
-                context.ExitCode = arguments.GetValueForOption(setup)
-                    ? await SetUpAsync(profiles, signIn, name, app, publisherKey,
+                if (arguments.GetValueForOption(setup))
+                {
+                    context.ExitCode = await SetUpAsync(profiles, signIn, name, app, publisherKey,
                         arguments.GetValueForOption(cloud), arguments.GetValueForOption(grpc),
-                        arguments.GetValueForOption(noBrowser), stop)
-                    : await new Connector(
-                        new SessionOpener(profiles, signIn, name, app, publisherKey).OpenAsync,
-                        Console.OpenStandardInput(), Console.OpenStandardOutput(), Console.Error).RunAsync(stop.Token);
+                        arguments.GetValueForOption(noBrowser), stop);
+                    return;
+                }
+
+                using var output = ConnectorOutput.Open();
+                context.ExitCode = await new Connector(
+                    new SessionOpener(profiles, signIn, name, app, publisherKey).OpenAsync,
+                    Console.OpenStandardInput(), output, Console.Error).RunAsync(stop.Token);
             }
             catch (ConnectorException ex)
             {
