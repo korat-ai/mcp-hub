@@ -5,6 +5,29 @@ using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 
+if (args is ["connector-output"])
+{
+    using var output = Korat.Cli.Connector.ConnectorOutput.Open();
+    Console.Error.WriteLine("ready");
+    if (await Console.In.ReadLineAsync() != "write") return 2;
+    try
+    {
+        await output.WriteAsync("ответ\n"u8.ToArray());
+        await output.FlushAsync();
+    }
+    catch (IOException)
+    {
+        return 23;
+    }
+
+    // Disposing the borrowed stream must leave the process's stdout usable.
+    output.Dispose();
+    using var next = Console.OpenStandardOutput();
+    await next.WriteAsync("next\n"u8.ToArray());
+    await next.FlushAsync();
+    return 0;
+}
+
 if (args is ["press", var key, var target] && OperatingSystem.IsWindows())
     return Keyboard.Press(key == "Ctrl+C" ? 0u : 1u, uint.Parse(target, CultureInfo.InvariantCulture));
 

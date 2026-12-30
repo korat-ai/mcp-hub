@@ -81,6 +81,10 @@ OWNER_REVOCATION_CASES = (
 # workflow selects only a subset of the web class and retains its narrower
 # pilot gate.
 PRODUCT_CASES = {
+    "Korat.Cli.Tests.ConnectorOutputTests": (
+        ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: False"),
+        ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: True"),
+    ),
     f"{AUTH_PROJECT}.OrganizationSharingWebTests": (
         "MemberPauseIsScopedAndResumeRequiresFreshAssignments",
         "MemberPauseRollsBackWithItsReceiptWhenAuditFails",
@@ -893,7 +897,7 @@ SUITES = {
     ),
     "Korat.Cli.Tests": (
         "MemberPublisherDispatchTests", "SessionBridgeRoutingTests", "ResolvedSpaceIdTests",
-        "PublisherProcessExitTests", "ToolMetadataTests",
+        "PublisherProcessExitTests", "ConnectorOutputTests", "ToolMetadataTests",
     ),
     "Korat.Protocol.Tests": ("RelayFrameLegacyCompatTests",),
     "Korat.Cloud.ContractTests": (

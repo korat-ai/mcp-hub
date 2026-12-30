@@ -236,11 +236,16 @@ class ProductSuiteTests(unittest.TestCase):
 
     def test_selecting_cli_runs_only_cli_and_requires_all_publisher_classes(self):
         project = "Korat.Cli.Tests"
+        self.assertCountEqual(PRODUCT_CASES[f"{project}.ConnectorOutputTests"], (
+            ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: True"),
+            ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: False"),
+        ))
         required = {
             f"{project}.MemberPublisherDispatchTests",
             f"{project}.SessionBridgeRoutingTests",
             f"{project}.ResolvedSpaceIdTests",
             f"{project}.PublisherProcessExitTests",
+            f"{project}.ConnectorOutputTests",
             f"{project}.ToolMetadataTests",
         }
         with patch("check_product_tests.subprocess.run") as run:

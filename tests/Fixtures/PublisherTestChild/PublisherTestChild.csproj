@@ -2,4 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../apps/Korat.Cli/Connector/ConnectorOutput.cs" Link="ConnectorOutput.cs" />
+  </ItemGroup>
 </Project>
