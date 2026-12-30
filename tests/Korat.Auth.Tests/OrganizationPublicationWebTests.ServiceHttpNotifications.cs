@@ -517,54 +517,6 @@ public sealed partial class OrganizationPublicationWebTests
             }, beforePublish: HoldReplyAsync);
         });
 
-    // The stream hears of the end a moment later, and the server sends a change in that moment. An
-    // owner needs no permission for it, but it is for a session that is over.
-    [Fact]
-    public Task ServiceHttpEndedRequestOfAnOwnerIsFollowedByNoChange() =>
-        WithApprovedOpeningAsync(async opening =>
-        {
-            var session = await LegacyReceiverRequestAsync(opening, MintIntentHandle(), SessionId.New(), owner: true);
-            await ReceiveAsync(Receiver(opening, session.Id, enabled: false), session);
-            var stream = new IdleNotificationStream();
-            var writing = NewStopSignal();
-            var release = NewStopSignal();
-            using var transport = new NotificationsHttpTransport(_ => stream, endedOn: "tools/list");
-            await WithNotificationProxyAsync(opening, opening.Authority, transport, new IdleNotificationClock(opening.Clock.Now),
-                async probe =>
-                {
-                    probe.Initialize(session, 10);
-                    Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
-                    probe.Initialized(session);
-                    await stream.WaitForReadAsync(probe.Token);
-                    var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
-                    using var spread = new ManualResetEventSlim();
-                    await using var held = NotificationLifetime(probe, session).Register(() => spread.Wait(probe.Token));
-                    try
-                    {
-                        probe.ListTools(session, 11);
-                        await writing.Task.WaitAsync(probe.Token);
-                        Assert.True(stream.SendChange());
-                        // The change is behind the reply, or the reader has dropped it and reads again.
-                        await Task.WhenAny(stream.WaitForReadAsync(probe.Token).AsTask(), Task.Delay(200, probe.Token));
-                    }
-                    finally
-                    {
-                        release.TrySetResult();
-                    }
-                    Assert.Equal(11, (await probe.ReadFrame(session))["id"]?.GetValue<int>());
-                    await probe.ExpectCloseSentAsync(session, "upstream_session_ended");
-                    spread.Set();
-                    await stopped.WaitAsync(probe.Token);
-                    probe.AssertEmpty();
-                }, beforePublish: async (_, message, _) =>
-                {
-                    if (!transport.Sent.Contains("tools/list") || message.Frame is not { } frame ||
-                        JsonNode.Parse(frame.Ciphertext.ToByteArray())?["id"] is null) return;
-                    writing.TrySetResult();
-                    await release.Task;
-                });
-        });
-
     private sealed record EndedRequest(ApprovedOpening Opening, RelaySession Session, IdleNotificationClock Clock,
         IdleNotificationStream Stream, HeldOutputAuthority Authority, NotificationProbe Probe)
     {
@@ -605,7 +557,8 @@ public sealed partial class OrganizationPublicationWebTests
                 try
                 {
                     var check = await run(new(opening, session, clock, stream, authority, probe));
-                    await stream.Cancelled.Task.WaitAsync(probe.Token);
+                    // Stopped while it reads, or while it still hands on a change.
+                    await Task.WhenAny(stream.Cancelled.Task, stream.Released.Task).WaitAsync(probe.Token);
                     if (!draining) await stopped.WaitAsync(probe.Token);
                     await check();
                     Assert.Equal(!draining, stopped.IsCompleted);
@@ -687,7 +640,7 @@ public sealed partial class OrganizationPublicationWebTests
                 PublishAsync(id, message, token)), ct);
         await proxy.OnActivateAsync(ct);
 
-        try { await run(new NotificationProbe(proxy, captured.Reader, ct)); }
+        try { await run(new NotificationProbe(proxy, routes, captured.Reader, ct)); }
         finally { await proxy.OnDeactivateAsync(default, CancellationToken.None); }
     }
 
@@ -699,10 +652,11 @@ public sealed partial class OrganizationPublicationWebTests
         public Task WriteAsync(GatewayToNodeMessage message, CancellationToken ct) => write(message, ct);
     }
 
-    private sealed class NotificationProbe(HttpMcpProxyGrain proxy,
+    private sealed class NotificationProbe(HttpMcpProxyGrain proxy, SessionRoutingTable routes,
         ChannelReader<(ConnectionId Connection, GatewayToNodeMessage Message)> captured, CancellationToken ct)
     {
         public HttpMcpProxyGrain Proxy => proxy;
+        public SessionRoutingTable WorkerRoutes => routes;
         public CancellationToken Token => ct;
         public void AssertEmpty() => Assert.False(captured.TryRead(out _));
         public Task? NotificationCompletion(RelaySession session) => proxy.NotificationCompletion(session.Id);
@@ -730,12 +684,14 @@ public sealed partial class OrganizationPublicationWebTests
         public void ReadRunbook(RelaySession session, int id) =>
             Enqueue(session, RunbookCall(id, qualified: false));
 
-        public async Task<JsonNode> ReadFrame(RelaySession session)
+        public Task<JsonNode> ReadFrame(RelaySession session) => ReadFrame(session.Id, session.AgentConnectionId);
+
+        public async Task<JsonNode> ReadFrame(SessionId session, ConnectionId expected)
         {
             var (connection, message) = await captured.ReadAsync(ct);
-            Assert.Equal(session.AgentConnectionId, connection);
+            Assert.Equal(expected, connection);
             var frame = Assert.IsType<RelayFrame>(message.Frame);
-            Assert.Equal(session.Id.Value, frame.SessionId);
+            Assert.Equal(session.Value, frame.SessionId);
             return JsonNode.Parse(frame.Ciphertext.ToByteArray())!;
         }
 

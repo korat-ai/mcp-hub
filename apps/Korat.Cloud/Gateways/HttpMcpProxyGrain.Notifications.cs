@@ -28,12 +28,12 @@ public sealed partial class HttpMcpProxyGrain
         }
     }
 
-    // After the server ended the session, only the last reply gets through, with its own fresh check.
-    // The notification stream may still be finishing, and its window counts for nothing any more.
+    // The last reply has its own fresh check. The notification stream may still be finishing, and its
+    // window counts for nothing any more.
     private bool Current(ConsumerUpstream consumer, bool lastReply = false) =>
         !consumer.Stopping && _consumers.TryGetValue(consumer.SessionId.Value, out var current)
         && ReferenceEquals(current, consumer)
-        && (consumer.UpstreamEnded ? lastReply : consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
+        && (lastReply || consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
 
     private async Task<Func<bool>?> CheckRequestAsync(ConsumerUpstream consumer, CancellationToken ct)
     {
@@ -168,18 +168,19 @@ public sealed partial class HttpMcpProxyGrain
     {
         foreach (var list in consumer.Client.AnnouncedLists)
             await PushResponseWithGrainOwnedCapAsync(consumer.SessionId, consumer,
-                Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""), notification: true);
+                Encoding.UTF8.GetBytes($$"""{"jsonrpc":"2.0","method":"notifications/{{list}}/list_changed"}"""), notificationSource: HttpMethod.Get);
     }
 
-    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, bool notification)
+    private async Task<bool> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes, bool lastReply,
+        CancellationToken stream)
     {
-        // Only the worker answers a POST, and nothing follows its answer to the one that ended the session.
-        if (notification && consumer.UpstreamEnded) return false;
-        var lastReply = consumer.UpstreamEnded;
-        var ct = consumer.Lifetime.Token;
+        // The end of the stream takes back a message that still waits. It never cancels a write that
+        // has begun, because that could end the app's connection with all its other sessions.
+        var write = consumer.Employee ? consumer.Lifetime.Token : CancellationToken.None;
+        var admission = stream.CanBeCanceled ? stream : write;
         if (!consumer.Employee)
             return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-                bytes, CancellationToken.None)).WaitAsync(ct);
+                bytes, admission, null, write)).WaitAsync(consumer.Lifetime.Token);
 
         // Authorization happens inside routing after the local writer wait,
         // or immediately before remote publication. Send any terminal notice
@@ -194,10 +195,8 @@ public sealed partial class HttpMcpProxyGrain
         }
 
         var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-            bytes, ct, token => consumer.Own(Authorize(token)))).WaitAsync(ct);
-        // Refused after the end of the session, a notification is only dropped. The reply is still to come.
-        if (denied) await RetireTransportAsync(consumer,
-            notification: notification ? consumer.NotificationLifetime.Token : default);
+            bytes, admission, token => consumer.Own(Authorize(token)), write)).WaitAsync(consumer.Lifetime.Token);
+        if (denied) await RetireTransportAsync(consumer, notification: stream);
         return delivered;
     }
 

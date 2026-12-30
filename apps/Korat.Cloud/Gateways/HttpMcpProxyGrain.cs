@@ -251,10 +251,11 @@ public sealed partial class HttpMcpProxyGrain(
         ConsumerUpstream? consumer = null;
         consumer = new ConsumerUpstream(
             new HttpMcpClient(httpClientFactory.CreateClient("mcp-http-cloud"), server?.RemoteUrl ?? string.Empty,
-                async (notification, ct) =>
+                async (notification, source, ct) =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes(), notification: true);
+                    await PushResponseWithGrainOwnedCapAsync(consumerSessionId, consumer!, notification.ToUtf8Bytes(),
+                        notificationSource: source);
                 },
                 ct => CheckRequestAsync(consumer!, ct)),
             consumerConnectionId, consumerSessionId, ReadPermission);
@@ -315,8 +316,9 @@ public sealed partial class HttpMcpProxyGrain(
                 }
 
                 // Finding 16, B2: null is a notification (no "id") — nothing to push back.
+                // Only this loop learns from a POST that the session ended, so this is the reply to that POST.
                 if (responseBytes is not null && await PushResponseWithGrainOwnedCapAsync(
-                    consumerSessionId, consumer, responseBytes) == PushOutcome.CapExceeded)
+                    consumerSessionId, consumer, responseBytes, lastReply: consumer.UpstreamEnded) == PushOutcome.CapExceeded)
                 {
                     // Fable gate FIX 2: the session really is closing (CloseForResponsePayloadLimitAsync
                     // already tore down SessionRoutingTable's own route + notified the consumer) —
@@ -954,11 +956,14 @@ public sealed partial class HttpMcpProxyGrain(
     /// torn down" — which is only true for the former.
     /// </summary>
     private async Task<PushOutcome> PushResponseWithGrainOwnedCapAsync(SessionId consumerSessionId, ConsumerUpstream consumer,
-        byte[] responseBytes, bool notification = false)
+        byte[] responseBytes, bool lastReply = false, HttpMethod? notificationSource = null)
     {
+        // A message of the GET stream waits only as long as that stream lives. Its own token knows
+        // of the end at once, a linked one may hear of it later. A message inside a POST belongs to that POST.
+        var stream = notificationSource == HttpMethod.Get ? consumer.NotificationLifetime.Token : default;
         // GET and POST may now push concurrently. Serialize both accounting and delivery so
         // neither can undercount the shared budget or race the connection's stream writer.
-        await consumer.PushGate.WaitAsync(consumer.Lifetime.Token);
+        await consumer.PushGate.WaitAsync(stream.CanBeCanceled ? stream : consumer.Lifetime.Token);
         try
         {
             consumer.Lifetime.Token.ThrowIfCancellationRequested();
@@ -979,7 +984,7 @@ public sealed partial class HttpMcpProxyGrain(
             }
             consumer.BytesPushed = newTotal;
 
-            var delivered = await PushAuthorizedAsync(consumer, responseBytes, notification);
+            var delivered = await PushAuthorizedAsync(consumer, responseBytes, lastReply, stream);
             if (consumer.Lifetime.IsCancellationRequested) return PushOutcome.Undeliverable;
             if (!delivered)
             {

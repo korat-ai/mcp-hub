@@ -951,6 +951,44 @@ public sealed class HttpMcpProxyGrainTests(KoratIntegrationFixture fixture) : IC
         Assert.Equal("sse-ok", responseJson.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString());
     }
 
+    // Eviction stops the notification stream at once and lets a running request finish. A change
+    // inside that request belongs to the request, so both still reach the app.
+    [Fact]
+    public async Task EvictAsync_KeepsAChangeAndTheReplyOfTheRunningRequest()
+    {
+        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stub = await StartStubMcpServerAsync(async ctx =>
+        {
+            var request = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+            if (request.GetProperty("method").GetString() == "initialize")
+            {
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}""");
+                return;
+            }
+            called.TrySetResult();
+            await answer.Task.WaitAsync(ctx.RequestAborted);
+            ctx.Response.ContentType = "text/event-stream";
+            await ctx.Response.WriteAsync("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n" +
+                "data: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}\n\n");
+        });
+        var (server, session, connection, writer) = await SetUpConsumerSessionAsync(stub.Url, McpServerAuthModes.None, secret: null);
+        var proxy = fixture.ClusterClient.GetGrain<IHttpMcpProxyGrain>(server.Id.Value);
+
+        await proxy.DispatchFrameAsync(Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"""),
+            connection, session, default);
+        await called.Task.WaitAsync(PushTimeout);
+        await proxy.EvictAsync();
+        answer.TrySetResult();
+
+        var change = JsonSerializer.Deserialize<JsonElement>((await writer.ReadNextAsync(PushTimeout)).Frame.Ciphertext.ToByteArray());
+        Assert.Equal("notifications/tools/list_changed", change.GetProperty("method").GetString());
+        var reply = JsonSerializer.Deserialize<JsonElement>((await writer.ReadNextAsync(PushTimeout)).Frame.Ciphertext.ToByteArray());
+        Assert.Equal(3, reply.GetProperty("id").GetInt32());
+        Assert.True(reply.TryGetProperty("result", out _));
+    }
+
     /// <summary>
     /// Fable-gate FIX 1 (T4 unhappy-path hardening, [BLOCKER]): the SSE reader must bound the
     /// per-message size at the STREAM level, not just after a completed "line" returns from
