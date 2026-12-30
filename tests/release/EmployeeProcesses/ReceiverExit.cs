@@ -13,18 +13,23 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task CheckReceiverExitAsync()
     {
-        foreach (var stage in new[] { "before", "after" })
+        foreach (var stage in new[] { "before", "after", "open-index" })
         {
-            var confirmed = stage == "after";
             var (ready, original) = await CheckProcessExitAsync<ReceiverExitReady, (DateTimeOffset, DateTimeOffset?)>(
                 ReceiverReadyFile(stage), ["receiver-exit", stage],
-                (item, db, _, ct) => ReadReceiverExitAsync(item, db, confirmed, resumed: false, ct));
+                (item, db, _, ct) => ReadReceiverExitAsync(item, db, stage, resumed: false, ct));
 
             await CheckReceiverResumeAsync(ready, stage);
             var after = await ReadExitSnapshotAsync(ready,
-                (item, db, _, ct) => ReadReceiverExitAsync(item, db, confirmed, resumed: true, ct));
+                (item, db, _, ct) => ReadReceiverExitAsync(item, db, stage, resumed: true, ct));
             Assert.Equal(original, after);
-            Signal($"receiver-exit.{stage}", confirmed ? "completed-once" : "confirmation-required");
+            Signal($"receiver-exit.{stage}", stage switch
+            {
+                "before" => "confirmation-required",
+                "after" => "completed-once",
+                "open-index" => "recovery-closed-index-confirmation-required",
+                _ => throw new ArgumentOutOfRangeException(nameof(stage))
+            });
         }
         await CheckReceiverNeighborsAsync();
         Signal("receiver-exit.neighbors", "fresh-replies-original-pending");
@@ -41,9 +46,10 @@ public sealed partial class OrganizationPublicationWebTests
         });
 
     private static async Task<(DateTimeOffset, DateTimeOffset?)> ReadReceiverExitAsync(
-        ReceiverExitReady ready, KoratDbContext db, bool confirmed, bool resumed, CancellationToken ct,
-        bool neighbors = false)
+        ReceiverExitReady ready, KoratDbContext db, string stage, bool resumed, CancellationToken ct)
     {
+        var neighbors = stage == "neighbors";
+        var confirmed = stage == "after";
         var opening = await db.Set<MemberHandleIntent>().AsNoTracking()
             .SingleAsync(h => !neighbors || h.ActivationId == ready.Activation, ct);
         var index = await db.Set<MemberConsumerRegistration>().AsNoTracking()
@@ -51,7 +57,8 @@ public sealed partial class OrganizationPublicationWebTests
         var receiver = await db.Set<MemberReceiverStop>().AsNoTracking()
             .SingleAsync(s => !neighbors || s.Handle == ready.Handle, ct);
         Assert.Equal((ready.Handle, ready.Activation), (opening.Handle, opening.ActivationId));
-        Assert.Equal((ready.Handle, ready.Receiver, true), (index.Handle, index.ReceiverId, index.Closed));
+        Assert.Equal((ready.Handle, ready.Receiver, opening.ConsumerId), (index.Handle, index.ReceiverId, index.ConsumerId));
+        Assert.Equal(stage != "open-index" || resumed, index.Closed);
         Assert.Equal((ready.Handle, ready.Receiver), (receiver.Handle, receiver.ReceiverId));
         Assert.NotNull(receiver.StartedAt);
         Assert.Null(receiver.BlockedAt);

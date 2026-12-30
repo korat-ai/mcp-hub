@@ -151,6 +151,12 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   peer in both cases. Without the receipt, the owner still sees a pending
   confirmation with a scheduled retry. With it, exactly one completion event
   is recorded.
+- In the open-index case, the employee withdraws access while the original
+  route is active. The supervisor reads the open registration and missing
+  receiver receipt from PostgreSQL on both sides of the child's forced exit.
+  A replacement worker with an empty registry closes the original index.
+  The receiver still has its original start and no drain receipt. The worker
+  schedules a confirmation check and records no completion event.
 - The [live receiver test](../../tests/release/EmployeeProcesses/ReceiverExitNeighbors.cs)
   keeps two routes in the supervising process. The owner revokes the first
   approval and issues a new one to the same employee. The colleague and

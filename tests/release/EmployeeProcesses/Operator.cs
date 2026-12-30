@@ -170,7 +170,7 @@ public sealed partial class OrganizationPublicationWebTests
     {
         // This entry point is compiled only in the alternate test artifact.
         RequireProcessFixture();
-        if (args is ["receiver-exit" or "receiver-resume", "before" or "after" or "neighbors"])
+        if (args is ["receiver-exit" or "receiver-resume", "before" or "after" or "neighbors" or "open-index"])
             return await ObserveChildAsync(args, () => args[0] == "receiver-exit"
                 ? PrepareReceiverExitAsync(args[1])
                 : ResumeReceiverExitAsync(args[1]));

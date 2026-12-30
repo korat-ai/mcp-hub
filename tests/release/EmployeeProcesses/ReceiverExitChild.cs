@@ -72,9 +72,9 @@ public sealed partial class OrganizationPublicationWebTests
         }
 
         await using var routes = ReceiverExitRoutes(routesDb);
-        // For the active-route case, only the supervisor can end this subscription.
+        // For live routes, only the supervisor can end this subscription.
         // A setup deadline firing during its database read must not trigger disposal.
-        var live = stage == "neighbors";
+        var live = stage is "neighbors" or "open-index";
         var lifetime = live ? CancellationToken.None : ct;
         var original = routes.BeginMemberStreamRegistration(SpaceMcpConsumerIdentity.SyntheticConnectionId(target.Handle),
             new NatsRecipientIntegrationTests.RecordingWriter(), lifetime,
@@ -82,10 +82,10 @@ public sealed partial class OrganizationPublicationWebTests
         await original.Registered.WaitAsync(ct);
         Assert.True(original.IsActive);
         await withdraw();
-        await receiver.CloseIndexAsync(ct);
+        if (stage != "open-index") await receiver.CloseIndexAsync(ct);
         if (live)
         {
-            // The index is closed. Lose the process with the local subscription still present.
+            Assert.Equal(stage == "open-index", await receiver.IsIndexedAsync(ct));
             Assert.True(original.IsActive);
             Assert.False(original.Cleanup.IsCompleted);
         }
@@ -117,6 +117,7 @@ public sealed partial class OrganizationPublicationWebTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var ct = deadline.Token;
         var registry = RecoveryRegistry();
+        Assert.Empty((await registry.ReadPageAsync(null, 1)).Entries);
         var closes = 0;
         ISpaceMcpAggregatorGrain Peer(string handle) =>
             InvalidationFake<ISpaceMcpAggregatorGrain>((method, args) =>
