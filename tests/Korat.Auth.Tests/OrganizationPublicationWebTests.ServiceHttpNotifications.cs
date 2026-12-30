@@ -79,6 +79,285 @@ public sealed partial class OrganizationPublicationWebTests
             });
         });
 
+    [Theory]
+    [InlineData("during the pause")]
+    [InlineData("before the ping")]
+    public Task ServiceHttpWithoutAStreamKeepsWorkingUntilAccessIsWithdrawn(string withdrawn) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var employee = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var gets = 0;
+            using var transport = new NotificationsHttpTransport(getResponse: async (_, _) =>
+            {
+                // After the third failure the hub asks whether requests still work.
+                if (++gets == 3 && withdrawn == "before the ping") await opening.Withdraw();
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                async Task PassAsync(int seconds)
+                {
+                    var pause = TimeSpan.FromSeconds(seconds);
+                    await clock.WaitForTimerAsync(pause, probe.Token);
+                    // Nothing is open in a pause, so it takes no place from other sessions.
+                    Assert.Equal(32, probe.AvailableNotificationSlots);
+                    opening.Clock.Now += pause;
+                    clock.Advance(pause);
+                }
+
+                probe.Initialize(employee, 10);
+                Assert.Equal(10, (await probe.ReadFrame(employee))["id"]!.GetValue<int>());
+                probe.Initialized(employee);
+                await PassAsync(1);
+                await PassAsync(2);
+                var sent = new List<string> { "initialize:10", "notifications/initialized", "GET", "GET", "GET" };
+                if (withdrawn == "during the pause")
+                {
+                    await clock.WaitForTimerAsync(TimeSpan.FromSeconds(4), probe.Token);
+                    probe.ListTools(employee, 11);
+                    var answer = await probe.ReadFrame(employee);
+                    Assert.Equal(11, answer["id"]!.GetValue<int>());
+                    AssertRunbookToolList(answer["result"], qualified: false);
+                    await opening.Withdraw();
+                    await PassAsync(4);
+                    sent.AddRange(["ping", "tools/list"]);
+                }
+
+                await probe.ExpectClosedAsync(opening, employee);
+                Assert.Equal(sent, transport.Sent.ToArray());
+                probe.AssertEmpty();
+            });
+        });
+
+    [Theory]
+    [InlineData("notifications/initialized")]
+    [InlineData("tools/list")]
+    [InlineData("ping")]
+    public Task ServiceHttpSessionEndedByTheServerSendsNothingMore(string endedOn) =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var employee = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            using var transport = new NotificationsHttpTransport(endedOn: endedOn, getResponse: (_, _) =>
+                Task.FromResult(new HttpResponseMessage(endedOn == "ping" ? HttpStatusCode.NotFound : HttpStatusCode.MethodNotAllowed)));
+
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                probe.Initialize(employee, 10);
+                Assert.Equal(10, (await probe.ReadFrame(employee))["id"]!.GetValue<int>());
+                probe.Initialized(employee);
+                if (endedOn == "tools/list")
+                {
+                    probe.ListTools(employee, 11);
+                    Assert.Equal(11, (await probe.ReadFrame(employee))["id"]!.GetValue<int>());
+                }
+                // Two pauses lead to the third refused GET, and that one to the ping.
+                foreach (var pause in endedOn == "ping" ? [1, 2] : Array.Empty<int>())
+                {
+                    await clock.WaitForTimerAsync(TimeSpan.FromSeconds(pause), probe.Token);
+                    opening.Clock.Now += TimeSpan.FromSeconds(pause);
+                    clock.Advance(TimeSpan.FromSeconds(pause));
+                }
+
+                await probe.ExpectClosedAsync(opening, employee, "upstream_session_ended");
+                var sent = transport.Sent.ToArray();
+                Assert.Equal(endedOn == "notifications/initialized"
+                    ? ["initialize:10", "notifications/initialized"]
+                    : ["initialize:10", "notifications/initialized", endedOn], sent.Where(s => s != "GET"));
+                // The GET runs beside the queue, so nothing is certain about it during a request.
+                if (endedOn != "tools/list") Assert.Equal(endedOn == "ping" ? 3 : 0, sent.Count(s => s == "GET"));
+
+                // A late request is refused by the hub itself.
+                probe.ListTools(employee, 12);
+                var refusal = await probe.ReadFrame(employee);
+                Assert.Equal(12, refusal["id"]!.GetValue<int>());
+                Assert.Equal("MCP server is not available.", refusal["error"]!["message"]!.GetValue<string>());
+                Assert.Equal(sent, transport.Sent);
+                probe.AssertEmpty();
+            });
+        });
+
+    [Fact]
+    public Task ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var checking = NewStopSignal();
+            var releaseCheck = NewStopSignal();
+            var releaseReply = NewStopSignal();
+            var authority = new AfterHttpDispatchLeaseRead(opening.Authority, async token =>
+            {
+                checking.TrySetResult();
+                await releaseCheck.Task.WaitAsync(token);
+            });
+            using var transport = new NotificationsHttpTransport(endedOn: "tools/list");
+            async Task HoldReplyAsync(ConnectionId connection, GatewayToNodeMessage message, CancellationToken ct)
+            {
+                if (connection == session.AgentConnectionId && message.Frame is { } frame &&
+                    JsonNode.Parse(frame.Ciphertext.ToByteArray())?["id"]?.GetValue<int>() == 11)
+                    await releaseReply.Task.WaitAsync(ct);
+            }
+
+            await WithNotificationProxyAsync(opening, authority, transport, new IdleNotificationClock(opening.Clock.Now),
+                async probe =>
+                {
+                    var ct = probe.Token;
+                    probe.Initialize(session, 10);
+                    Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                    probe.Initialized(session);
+                    try
+                    {
+                        await checking.Task.WaitAsync(ct);
+                        var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                        probe.ListTools(session, 11);
+                        await stopped.WaitAsync(ct);
+                        Assert.Equal(32, probe.AvailableNotificationSlots);
+                    }
+                    finally
+                    {
+                        releaseCheck.TrySetResult();
+                        releaseReply.TrySetResult();
+                    }
+                    var last = await probe.ReadFrame(session);
+                    Assert.Equal(11, last["id"]!.GetValue<int>());
+                    Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+                    await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
+                    Assert.Equal(["initialize:10", "notifications/initialized", "tools/list"], transport.Sent.ToArray());
+                    probe.AssertEmpty();
+                }, beforePublish: HoldReplyAsync);
+        });
+
+    [Fact]
+    public Task ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenHttpDispatchSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            var listening = NewStopSignal();
+            var retried = NewStopSignal();
+            var failGet = NewStopSignal();
+            var writing = NewStopSignal();
+            var release = NewStopSignal();
+            using var transport = new NotificationsHttpTransport(endedOn: "tools/list", getResponse: async (_, ct) =>
+            {
+                if (!listening.TrySetResult()) retried.TrySetResult();
+                await failGet.Task.WaitAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+            async Task HoldReplyAsync(ConnectionId connection, GatewayToNodeMessage message, CancellationToken ct)
+            {
+                if (connection != session.AgentConnectionId || message.Frame is not { } frame ||
+                    JsonNode.Parse(frame.Ciphertext.ToByteArray())?["id"]?.GetValue<int>() != 11) return;
+                writing.TrySetResult();
+                await release.Task.WaitAsync(ct);
+            }
+
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                var ct = probe.Token;
+                probe.Initialize(session, 10);
+                Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                probe.Initialized(session);
+                await listening.Task.WaitAsync(ct);
+                var stopped = Assert.IsAssignableFrom<Task>(probe.NotificationCompletion(session));
+                try
+                {
+                    probe.ListTools(session, 11);
+                    await writing.Task.WaitAsync(ct);
+                    failGet.TrySetResult();
+                    using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    var retry = clock.WaitForTimerAsync(TimeSpan.FromSeconds(1), wait.Token);
+                    var first = await Task.WhenAny(stopped, retry).WaitAsync(ct);
+                    wait.Cancel();
+                    if (first == retry)
+                    {
+                        opening.Clock.Now += TimeSpan.FromSeconds(1);
+                        clock.Advance(TimeSpan.FromSeconds(1));
+                    }
+                    await Task.WhenAny(stopped, retried.Task).WaitAsync(ct);
+                    Assert.False(retried.Task.IsCompleted, "Another GET was sent before the last reply returned.");
+                    await stopped;
+                    Assert.Equal(32, probe.AvailableNotificationSlots);
+                }
+                finally
+                {
+                    failGet.TrySetResult();
+                    release.TrySetResult();
+                }
+                var last = await probe.ReadFrame(session);
+                Assert.Equal(11, last["id"]!.GetValue<int>());
+                Assert.Equal("The MCP server ended this session.", last["error"]!["message"]!.GetValue<string>());
+                await probe.ExpectClosedAsync(opening, session, "upstream_session_ended");
+                Assert.Equal(["initialize:10", "notifications/initialized", "GET", "tools/list"], transport.Sent.ToArray());
+                probe.AssertEmpty();
+            }, beforePublish: HoldReplyAsync);
+        });
+
+    [Fact]
+    public Task ServiceHttpReconnectInvalidatesThePreviousToolList() =>
+        WithApprovedOpeningAsync(async opening =>
+        {
+            var session = await OpenCoveredHttpSessionAsync(opening);
+            var clock = new IdleNotificationClock(opening.Clock.Now);
+            using var first = new EndableNotificationStream();
+            using var restored = new EndableNotificationStream();
+            var gets = 0;
+            using var transport = new NotificationsHttpTransport(getResponse: (_, _) =>
+            {
+                if (++gets is 2 or 3)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+                var content = new StreamContent(gets == 1 ? first : restored);
+                content.Headers.ContentType = new("text/event-stream");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            });
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, clock, async probe =>
+            {
+                var ct = probe.Token;
+                async Task<MemberToolWorkerStamp> StampAsync() =>
+                    Assert.IsType<MemberToolWorkerStamp>(await probe.Proxy.ReadMemberToolStampAsync(
+                        session.Id.Value, session.AgentConnectionId.Value, opening.Pin.ActivationId, opening.Pin.GrantId, ct));
+                probe.Initialize(session, 10);
+                Assert.Equal(10, (await probe.ReadFrame(session))["id"]!.GetValue<int>());
+                probe.Initialized(session);
+                Assert.True(await first.WaitForReadAsync(ct));
+                var before = await StampAsync();
+                Assert.True(first.End());
+                foreach (var seconds in new[] { 1, 2, 4 })
+                {
+                    var pause = TimeSpan.FromSeconds(seconds);
+                    await clock.WaitForTimerAsync(pause, ct);
+                    opening.Clock.Now += pause;
+                    clock.Advance(pause);
+                }
+                Assert.True(await restored.WaitForReadAsync(ct));
+                Assert.Equal("notifications/tools/list_changed",
+                    (await probe.ReadFrame(session))["method"]!.GetValue<string>());
+                var after = await StampAsync();
+                Assert.Equal(before.ExecutionId, after.ExecutionId);
+                Assert.NotEqual(before.StreamId, after.StreamId);
+                Assert.NotEqual(before.ChangeVersion, after.ChangeVersion);
+                Assert.Equal(4, gets);
+                Assert.Single(transport.Sent, m => m == "ping");
+                probe.AssertEmpty();
+            }, toolStreams: new MemberToolStreams(opening.ReceiverDatabases));
+        });
+
+    [Fact]
+    public Task ServiceHttpEndedActionRefusesOnceAndClosesItsOriginalSession() =>
+        WithQueuedActionsAsync(async (source, queue) =>
+        {
+            var offer = QueuedOffer(await QueuedTicketAsync(source), 398);
+            source.Transport.EndOnToolCall = true;
+            await queue.SendAsync(offer);
+            await source.ExpectWorkerClosedAsync("upstream_session_ended");
+            await queue.ReplyAsync(398, allowed: false);
+            await AssertStartedAsync(source, offer);
+            Assert.Single(queue.OfferedReplies);
+            queue.AssertReceived(source, 398);
+        });
+
     private static async Task WithNotificationProxyAsync(ApprovedOpening opening, IMemberSessionAuthority authority,
         IOutboundHttpClientFactory transport, TimeProvider clock, Func<NotificationProbe, Task> run,
         Func<ConnectionId, GatewayToNodeMessage, CancellationToken, Task>? beforePublish = null,
@@ -235,13 +514,14 @@ public sealed partial class OrganizationPublicationWebTests
             return JsonNode.Parse(frame.Ciphertext.ToByteArray())!;
         }
 
-        public async Task ExpectClosedAsync(ApprovedOpening opening, RelaySession employee)
+        public async Task ExpectClosedAsync(ApprovedOpening opening, RelaySession employee,
+            string reason = "upstream_notifications_unavailable")
         {
             var (closedConnection, message) = await captured.ReadAsync(ct);
             Assert.Equal(employee.AgentConnectionId, closedConnection);
             var close = Assert.IsType<Korat.Relay.V1.CloseSession>(message.CloseSession);
             Assert.Equal(employee.Id.Value, close.SessionId);
-            Assert.Equal("upstream_notifications_unavailable", close.Reason);
+            Assert.Equal(reason, close.Reason);
             var (closed, receipt) = await ReadAdmissionReceiverAsync(opening, employee.Id);
             Assert.Equal(SessionStatus.Closed, Assert.IsType<SessionRecord>(closed).Status);
             Assert.Equal(SessionCloseReason.ServerUnavailable, closed!.CloseReason);
@@ -274,7 +554,7 @@ public sealed partial class OrganizationPublicationWebTests
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? getResponse = null,
         Func<int?, CancellationToken, Task>? beforePostResponse = null, Action<int>? clientDisposed = null,
         Func<CancellationToken, Task>? beforeGet = null, Func<JsonNode, string>? listTools = null,
-        Action<HttpRequestMessage, JsonNode?>? inspect = null)
+        Action<HttpRequestMessage, JsonNode?>? inspect = null, string? endedOn = null)
         : HttpMessageHandler, IOutboundHttpClientFactory
     {
         private int _attempts;
@@ -282,6 +562,7 @@ public sealed partial class OrganizationPublicationWebTests
         public ConcurrentQueue<string> Sent { get; } = new();
         public bool ChangeOnCall { get; set; }
         public int? OverrideCallResponseId { get; set; }
+        public bool EndOnToolCall { get; set; }
         public string? OverrideCallResult { get; set; }
         public Func<int?, JsonNode>? OverrideCallError { get; set; }
         private int _createdClients;
@@ -317,16 +598,20 @@ public sealed partial class OrganizationPublicationWebTests
             var body = JsonNode.Parse(await request.Content!.ReadAsByteArrayAsync(ct))!;
             inspect?.Invoke(request, body);
             var method = body["method"]!.GetValue<string>();
-            var id = body["id"]?.GetValue<int>();
+            // The hub's own ping has a text id, so that it cannot meet one of the app's.
+            var id = method == "ping" ? null : body["id"]?.GetValue<int>();
             Sent.Enqueue(method == "initialize" ? $"initialize:{id}" : method);
-            if (getResponse is not null && method != "initialize")
+            if ((getResponse is not null || endedOn is not null) && method != "initialize")
                 Assert.Equal("upstream-10", request.Headers.GetValues("Mcp-Session-Id").Single());
             if (beforePostResponse is not null) await beforePostResponse(id, ct);
+            if (method == endedOn || (EndOnToolCall && method == "tools/call"))
+                return new(HttpStatusCode.NotFound);
             if (method == "notifications/initialized") return new(HttpStatusCode.Accepted);
             var result = method switch
             {
                 "initialize" when id == 10 || openStream is not null => """{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}}}""",
                 "initialize" => """{"protocolVersion":"2025-06-18","capabilities":{}}""",
+                "ping" => "{}",
                 "tools/list" => listTools?.Invoke(body) ?? SyntheticRunbooks.ToolList,
                 "tools/call" when SyntheticRunbooks.Matches(body["params"]) => OverrideCallResult ?? RunbookResult,
                 _ => throw new NotSupportedException(method)
@@ -344,11 +629,12 @@ public sealed partial class OrganizationPublicationWebTests
                 var json = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["error"] = error(id) };
                 return new(HttpStatusCode.OK) { Content = new StringContent(json.ToJsonString()) };
             }
+            var responseId = method == "ping" ? body["id"]!.ToJsonString() : id.ToString();
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}}}""")
+                Content = new StringContent($$"""{"jsonrpc":"2.0","id":{{responseId}},"result":{{result}}}""")
             };
-            if (method == "initialize" && (openStream is not null || getResponse is not null))
+            if (method == "initialize" && (openStream is not null || getResponse is not null || endedOn is not null))
                 response.Headers.Add("Mcp-Session-Id", $"upstream-{id}");
             return response;
         }

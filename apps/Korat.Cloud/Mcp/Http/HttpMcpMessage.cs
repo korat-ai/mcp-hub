@@ -44,6 +44,17 @@ public sealed class HttpMcpMessage(JsonObject root)
         ["error"] = new JsonObject { ["code"] = code, ["message"] = message }
     });
 
+    /// <summary>A well-formed JSON-RPC response, either a result or an error, to exactly this request.</summary>
+    internal bool Answers(HttpMcpMessage request)
+    {
+        if (Root.ContainsKey("method") || !JsonNode.DeepEquals(Root["jsonrpc"], "2.0") || !JsonNode.DeepEquals(Id, request.Id))
+            return false;
+        if (!Root.TryGetPropertyValue("error", out var error)) return Root["result"] is JsonObject;
+        return !Root.ContainsKey("result") && error is JsonObject
+            && error["code"] is JsonValue code && code.TryGetValue<int>(out _)
+            && error["message"] is JsonValue message && message.TryGetValue<string>(out _);
+    }
+
     public byte[] ToUtf8Bytes() => System.Text.Encoding.UTF8.GetBytes(Root.ToJsonString());
 
     public override string ToString() => Root.ToJsonString();
