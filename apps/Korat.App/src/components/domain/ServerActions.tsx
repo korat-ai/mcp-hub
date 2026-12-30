@@ -18,8 +18,7 @@ import { serversMessages } from '@/i18n/servers';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
 import type { ServerAvailability } from '@/lib/presence';
-import { unfinishedTeardown } from '@/lib/api';
-import type { useDisableServer } from '@/hooks/useDisableServer';
+import { useUnfinishedDisable, type useDisableServer } from '@/hooks/useDisableServer';
 import type { useEnableServer } from '@/hooks/useEnableServer';
 import type { useDeleteServer } from '@/hooks/useDeleteServer';
 import type { useReconnectServer } from '@/hooks/useReconnectServer';
@@ -43,22 +42,16 @@ export function ServerActions(props: Props) {
 }
 
 /**
- * Disabling can succeed while a session is not confirmed as closed. The dialog and the way back to
- * it must then outlive the change to Disabled, so both are kept here and not with the buttons.
+ * Disabling can succeed while a session is not confirmed as closed. The dialog must then outlive the
+ * change to Disabled, so it is kept here and not with the buttons.
  */
 function ServerSwitch(props: Props) {
   const { serverId, displayName, availability, disable } = props;
   const t = useMessages(serversMessages);
   const [asking, setAsking] = useState(false);
-  /** The explanation of the hub, empty when it gave none. */
-  const [unfinished, setUnfinished] = useState<string>();
-  const [known, setKnown] = useState(availability);
+  const unfinished = useUnfinishedDisable(serverId);
   const pending = disable.isPending && disable.variables?.serverId === serverId;
 
-  if (availability !== known) {
-    setKnown(availability);
-    if (availability !== 'Disabled') setUnfinished(undefined);
-  }
   if (asking && !pending && availability !== 'Available' && !(availability === 'Disabled' && unfinished !== undefined)) {
     setAsking(false);
   }
@@ -85,16 +78,7 @@ function ServerSwitch(props: Props) {
         onConfirm={() => {
           disable.mutate(
             { serverId, displayName },
-            {
-              onSuccess: () => {
-                setAsking(false);
-                setUnfinished(undefined);
-              },
-              onError: (error) => {
-                const problem = unfinishedTeardown(error);
-                if (problem !== undefined) setUnfinished(problem);
-              },
-            },
+            { onSuccess: () => setAsking(false) },
           );
         }}
       >

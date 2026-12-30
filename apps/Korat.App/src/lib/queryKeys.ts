@@ -3,6 +3,8 @@ export const queryKeys = {
     all: ['space'] as const,
     detail: () => [...queryKeys.space.all] as const,
   },
+  /** Not from the hub: see useUnfinishedDisable. */
+  unfinishedDisable: (serverId: string) => ['unfinished-disable', serverId] as const,
   grants: {
     all: ['grants'] as const,
     list: () => [...queryKeys.grants.all, 'list'] as const,
