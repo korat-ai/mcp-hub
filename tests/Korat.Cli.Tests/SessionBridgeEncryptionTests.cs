@@ -149,6 +149,92 @@ public sealed class SessionBridgeEncryptionTests
         finally { Directory.Delete(home, recursive: true); }
     }
 
+    /// <summary>`korat up`, the service and `korat status` can all look for the key while one of them creates it.</summary>
+    [Fact]
+    public async Task Programs_that_start_together_find_the_key_while_it_is_being_created()
+    {
+        var home = Directory.CreateTempSubdirectory("korat-key-").FullName;
+        try
+        {
+            for (var round = 0; round < 50; round++)
+            {
+                var directory = Path.Combine(home, $"{round}");
+                Directory.CreateDirectory(directory);
+                using var together = new Barrier(8);
+                var fingerprints = await Task.WhenAll(Enumerable.Range(0, 8).Select(program => Task.Factory.StartNew(() =>
+                {
+                    together.SignalAndWait();
+                    if (program % 2 == 0)
+                    {
+                        using var own = PublisherIdentityStore.LoadOrCreate(directory);
+                        return own.Fingerprint;
+                    }
+                    while (true)
+                    {
+                        using var seen = PublisherIdentityStore.Load(directory);
+                        if (seen is not null) return seen.Fingerprint;
+                    }
+                }, TaskCreationOptions.LongRunning)));
+                Assert.Single(fingerprints.Distinct());
+            }
+        }
+        finally { Directory.Delete(home, recursive: true); }
+    }
+
+    /// <summary>Whoever has the key open for itself also has the turn, or has just had it.</summary>
+    [Fact]
+    public async Task A_publisher_key_that_cannot_be_read_for_a_moment_is_read_after_that()
+    {
+        var home = Directory.CreateTempSubdirectory("korat-key-").FullName;
+        try
+        {
+            using var created = PublisherIdentityStore.LoadOrCreate(home);
+            var path = PublisherIdentityStore.FilePath(home);
+            var content = File.ReadAllText(path);
+
+            Task<string> second;
+            using (new FileStream(path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    second = Task.Run(() =>
+                    {
+                        using var key = PublisherIdentityStore.LoadOrCreate(home);
+                        return key.Fingerprint;
+                    });
+                    await Task.WhenAny(second, Task.Delay(300));
+                    Assert.False(second.IsCompleted, second.Exception?.ToString());
+                }
+            }
+
+            Assert.Equal(created.Fingerprint, await second.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal(content, File.ReadAllText(path));
+        }
+        finally { Directory.Delete(home, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_publisher_key_that_stays_unreadable_stops_the_program(bool turnComes)
+    {
+        var home = Directory.CreateTempSubdirectory("korat-key-").FullName;
+        try
+        {
+            PublisherIdentityStore.LoadOrCreate(home).Dispose();
+            var path = PublisherIdentityStore.FilePath(home);
+            var content = File.ReadAllText(path);
+
+            using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            using (turnComes ? null : new FileStream(path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Assert.StartsWith($"Cannot read the publisher key {path}: ",
+                    Assert.Throws<InvalidOperationException>(() => PublisherIdentityStore.LoadOrCreate(home)).Message);
+
+            Assert.Equal(content, File.ReadAllText(path));
+        }
+        finally { Directory.Delete(home, recursive: true); }
+    }
+
     private sealed class Consumer : IDisposable
     {
         public const string Id = "cagg_consumer";
