@@ -153,6 +153,38 @@ public sealed class PublicationSourceRevisionTests
             Assert.Equal(rotatedCiphertext, savedCiphertext);
         });
 
+    [Fact]
+    public Task HttpCloudRename_NeedsAFreshPublicationEvenWhenTheNameComesBack() =>
+        WithRepositoryAsync(async (repository, db) =>
+        {
+            var server = new McpServer
+            {
+                Id = McpServerId.New(),
+                SpaceId = SpaceId.New(),
+                PublisherNodeId = new NodeId(string.Empty),
+                DisplayName = "Synthetic HTTP tool",
+                Transport = McpServerTransports.HttpCloud,
+                RemoteUrl = "https://fixture.invalid/mcp",
+                AuthMode = McpServerAuthModes.None,
+                CreatedAt = PublishedAt,
+                UpdatedAt = PublishedAt,
+            };
+            await repository.UpsertMcpServerAsync(server);
+            var original = await ReadPublishedAsync(db, server);
+
+            server.DisplayName = "Renamed HTTP tool";
+            await repository.UpsertMcpServerAsync(server);
+            var renamed = await ReadPublishedAsync(db, server);
+            Assert.Equal("Renamed HTTP tool", renamed.Server.DisplayName);
+            Assert.NotEqual(original.Revision, renamed.Revision);
+
+            server.DisplayName = original.Server.DisplayName;
+            await repository.UpsertMcpServerAsync(server);
+            var restored = await ReadPublishedAsync(db, server);
+            Assert.NotEqual(renamed.Revision, restored.Revision);
+            Assert.NotEqual(original.Revision, restored.Revision);
+        });
+
     private static McpServer NewStdioServer() => new()
     {
         Id = McpServerId.New(),

@@ -160,6 +160,26 @@ and proxies MCP traffic.
 OAuth failures can move the server to `NeedsReauth`, which is distinct from a
 generic unavailable state and blocks new sessions until the owner reconnects.
 
+The owner can change such a server in place. A permission belongs to the address
+and the way of signing in, not to the name or the key:
+
+| Change | Permissions and open sessions | Stored key or sign-in |
+|---|---|---|
+| Name | Stay | Stays |
+| Another address on the same host | Suspended and closed | A key stays, a sign-in has to be repeated |
+| Another host | Suspended and closed | The old key is not sent there, so a new one has to be entered or the old one removed. A sign-in has to be repeated |
+| Sign-in method or header name | Suspended and closed | A key stays unless it is removed too, a sign-in is removed |
+| New key | Stay | Replaced |
+| Client ID or client secret of a provider | Stay | Used until the new sign-in is finished |
+
+The hub renews a sign-in while the server is in use. The result is stored only
+in place of the sign-in that was renewed. So a late answer of the provider,
+also a refusal, does not undo what the owner has chosen in the meantime.
+
+A name that is taken refuses the whole change before anything is saved. Employees
+use a published revision of a server. Every change in this table makes another
+revision, which the owner has to publish again.
+
 ### Space-MCP
 
 The Space-MCP endpoint presents multiple approved backend servers behind one

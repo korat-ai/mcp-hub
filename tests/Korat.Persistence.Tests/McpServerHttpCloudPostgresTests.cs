@@ -56,6 +56,85 @@ public sealed class McpServerHttpCloudPostgresTests : IAsyncLifetime
         if (_pg is not null) await _pg.DisposeAsync();
     }
 
+    /// <summary>Two owners' tabs give two servers the same name. Each has found the name free before.</summary>
+    [SkippableFact]
+    public async Task OneNameForTwoServersAtOnce_IsRefusedAsTaken_AndChangesNothing()
+    {
+        Skip.If(_dockerUnavailableReason is not null, _dockerUnavailableReason);
+        var spaceId = SpaceId.New();
+        await SeedSpaceAsync(spaceId);
+        McpServer[] servers = [Server("first"), Server("second")];
+        foreach (var server in servers) await _repo!.UpsertMcpServerAsync(server);
+
+        for (var round = 0; round < 10; round++)
+        {
+            var results = await Task.WhenAll(servers.Select(server => Record.ExceptionAsync(() =>
+            {
+                var next = server.Copy();
+                next.DisplayName = $"both-{round}";
+                next.RemoteUrl = $"https://example.test/{round}";
+                return _repo!.UpsertMcpServerAsync(next);
+            })));
+
+            Assert.Equal(KoratErrorCode.DuplicateServerName,
+                Assert.IsType<KoratDomainException>(Assert.Single(results, error => error is not null)).Code);
+            var refused = servers[results[0] is null ? 1 : 0];
+            var saved = (await _repo!.GetMcpServerAsync(refused.Id))!;
+            Assert.Equal((refused.DisplayName, refused.RemoteUrl), (saved.DisplayName, saved.RemoteUrl));
+            for (var i = 0; i < 2; i++) servers[i] = (await _repo.GetMcpServerAsync(servers[i].Id))!;
+        }
+
+        McpServer Server(string name) => HttpServer(spaceId, name, McpServerAuthModes.None);
+    }
+
+    /// <summary>A renewed sign-in must not come back over one that was stored in the meantime.</summary>
+    [SkippableFact]
+    public async Task ASignIn_IsReplacedOnlyWhileItIsStillTheStoredOne()
+    {
+        Skip.If(_dockerUnavailableReason is not null, _dockerUnavailableReason);
+        var spaceId = SpaceId.New();
+        await SeedSpaceAsync(spaceId);
+        var (server, neighbour) = (HttpServer(spaceId, "one", McpServerAuthModes.Oauth), HttpServer(spaceId, "two", McpServerAuthModes.Oauth));
+        foreach (var each in new[] { server, neighbour })
+        {
+            await _repo!.UpsertMcpServerAsync(each);
+            Assert.False(await _repo.ReplaceMcpServerOAuthTokenAsync(each.Id, "first", "renewed"));
+            await _repo.SetMcpServerOAuthTokenAsync(each.Id, "first");
+        }
+
+        Assert.False(await _repo!.ReplaceMcpServerOAuthTokenAsync(server.Id, "older", "renewed"));
+        Assert.False(await _repo.ReplaceMcpServerOAuthTokenAsync(server.Id, "older", null));
+        Assert.Equal("first", await _repo.GetMcpServerOAuthTokenCiphertextAsync(server.Id));
+
+        var stored = "first";
+        for (var round = 0; round < 10; round++)
+        {
+            string[] next = [$"a-{round}", $"b-{round}"];
+            var done = await Task.WhenAll(next.Select(value => _repo.ReplaceMcpServerOAuthTokenAsync(server.Id, stored, value)));
+            stored = next[Array.IndexOf(done, true)];
+            Assert.Single(done, true);
+            Assert.Equal(stored, await _repo.GetMcpServerOAuthTokenCiphertextAsync(server.Id));
+        }
+
+        Assert.True(await _repo.ReplaceMcpServerOAuthTokenAsync(server.Id, stored, null));
+        Assert.Null(await _repo.GetMcpServerOAuthTokenCiphertextAsync(server.Id));
+        Assert.Equal("first", await _repo.GetMcpServerOAuthTokenCiphertextAsync(neighbour.Id));
+    }
+
+    private static McpServer HttpServer(SpaceId spaceId, string name, string authMode) => new()
+    {
+        Id = McpServerId.New(),
+        SpaceId = spaceId,
+        PublisherNodeId = new NodeId(string.Empty),
+        DisplayName = name,
+        Transport = McpServerTransports.HttpCloud,
+        RemoteUrl = "https://example.test/mcp",
+        AuthMode = authMode,
+        Status = McpServerStatus.Published,
+        CreatedAt = DateTimeOffset.UtcNow,
+        UpdatedAt = DateTimeOffset.UtcNow
+    };
+
     [SkippableFact]
     public async Task SetMcpServerSecret_SurvivesUnrelatedUpsert()
     {

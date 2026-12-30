@@ -470,6 +470,12 @@ public interface IMcpServerGrain : IGrainWithStringKey
         SpaceId spaceId, string displayName, string remoteUrl, string authMode, string? authHeaderName, string? secretHint);
 
     /// <summary>
+    /// Gives an HTTP server another name in its Space. It keeps its permissions, and its sessions go on.
+    /// Throws KoratDomainException(DuplicateServerName) and changes nothing when the name is taken.
+    /// </summary>
+    Task<McpServer> RenameAsync(string displayName);
+
+    /// <summary>
     /// Increment 1: partial update of an http_cloud server's non-secret config. null = keep
     /// existing value (mirrors IInferencePointGrain.UpdateOutboundConfigAsync's convention)
     /// EXCEPT authHeaderName/secretHint, whose explicit clear is signalled by
@@ -488,19 +494,25 @@ public interface IMcpServerGrain : IGrainWithStringKey
 
     /// <summary>
     /// Increment 2 (HTTP MCP OAuth): flips an oauth server from NeedsReauth to Published after a
-    /// successful authorize/callback token exchange. Idempotent (no-op, no repository write, if
-    /// already Published) — mirrors EnableAsync/DisableAsync's idempotency convention. Evicts the
-    /// HttpMcpProxyGrain activation on a REAL transition so the next dispatched frame reloads the
-    /// freshly-stored token instead of the stale (missing) one cached at OnActivateAsync.
+    /// successful authorize/callback token exchange. No repository write if already Published. Evicts
+    /// the HttpMcpProxyGrain activation each time, so the next dispatched frame loads the
+    /// freshly-stored token instead of the one cached at OnActivateAsync. A disabled server stays so.
     /// </summary>
     Task<McpServer> MarkOAuthConnectedAsync();
 
     /// <summary>
     /// Increment 2: flips an oauth server to NeedsReauth — the initial pre-consent state, a
     /// refresh failure, or an edit-path invalidation (RemoteUrl change / authMode switch away
-    /// from oauth then back). Idempotent; evicts the proxy grain on a real transition.
+    /// from oauth then back). Idempotent; evicts the proxy grain on a real transition. A disabled
+    /// server stays disabled.
     /// </summary>
     Task<McpServer> MarkNeedsReauthAsync();
+
+    /// <summary>
+    /// The provider has ended the sign-in stored as <paramref name="ciphertext"/>: removes it and asks for
+    /// a new one. Returns false and changes nothing when another sign-in, or none, is stored by now.
+    /// </summary>
+    Task<bool> EndSignInAsync(string ciphertext);
 }
 
 /// <summary>

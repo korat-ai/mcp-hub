@@ -53,6 +53,7 @@ public class SessionTerminatorTests
         public Task SetMcpServerOAuthTokenAsync(McpServerId id, string ciphertext, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<string?> GetMcpServerOAuthTokenCiphertextAsync(McpServerId id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task ClearMcpServerOAuthTokenAsync(McpServerId id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> ReplaceMcpServerOAuthTokenAsync(McpServerId id, string expected, string? ciphertext, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<McpServer?> GetMcpServerAsync(McpServerId serverId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<McpServer?> GetMcpServerByDisplayNameAsync(SpaceId spaceId, string displayName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<McpServer>> ListMcpServersAsync(SpaceId spaceId, CancellationToken cancellationToken = default) => throw new NotSupportedException();

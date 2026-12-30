@@ -23,71 +23,22 @@
  * owner picked. Submit waits for the probe, because a server registered with the wrong mode does
  * not work; an inconclusive result stops that one submit so the owner can pick the mode.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMessages } from '@/i18n';
 import { serversMessages } from '@/i18n/servers';
 import { Globe, Loader2Icon } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Field, HttpMcpServerFields } from '@/components/domain/HttpMcpServerFields';
 import { SecretInput } from '@/components/domain/SecretInput';
 import { useCreateHttpMcpServer } from '@/hooks/useCreateHttpMcpServer';
-import { api, ApiError } from '@/lib/api';
-import type { CreateHttpMcpServerRequest, DetectAuthModeResponse, McpServerAuthMode } from '@/types/mcpServers';
+import { api } from '@/lib/api';
+import {
+  httpMcpServerErrorKey, missingSetting, needsSecret, type HttpMcpServerSettings, type ServerMessageKey,
+} from '@/lib/httpMcpServer';
+import type { CreateHttpMcpServerRequest, DetectAuthModeResponse } from '@/types/mcpServers';
 
-const INPUT_CLASS =
-  'w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50';
-
-function Field({
-  label,
-  htmlFor,
-  hint,
-  children,
-}: {
-  label: string;
-  htmlFor: string;
-  hint?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={htmlFor} className="text-sm font-medium">
-        {label}
-      </label>
-      {children}
-      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
-    </div>
-  );
-}
-
-// Keep machine values in the request; map known validation replies to local copy.
-type ServerMessageKey = keyof typeof serversMessages.en;
-
-function mapCreateHttpMcpServerError(err: unknown): ServerMessageKey {
-  if (!(err instanceof ApiError)) return 'createFailed';
-  if (err.status === 409) return 'duplicate';
-  if (err.status === 403) return 'unauthorized';
-  if (err.status !== 400) return 'createFailed';
-  try {
-    const body = JSON.parse(err.body) as { error?: unknown } | null;
-    const reason = body?.error;
-    if (typeof reason === 'string') {
-      if (reason === 'displayName must not be empty.') return 'requiredName';
-      if (reason === "authHeaderName is required when authMode is 'header'.") return 'requiredHeader';
-      if (reason === 'remoteUrl: private address blocked') return 'privateAddressBlocked';
-      if (reason.startsWith('remoteUrl:')) return 'invalidUrl';
-      if (reason.startsWith('authHeaderName:')) return 'invalidHeader';
-    }
-  } catch {
-    // A body that is not JSON still gets a safe, local validation message.
-  }
-  return 'invalid';
-}
-
-interface FormState {
-  displayName: string;
-  remoteUrl: string;
-  authMode: McpServerAuthMode;
-  authHeaderName: string;
+interface FormState extends HttpMcpServerSettings {
   secret: string;
 }
 
@@ -99,20 +50,8 @@ const DEFAULT_FORM: FormState = {
   secret: '',
 };
 
-/** Cheap client-side mirror of the server's authoritative checks — same rationale as
- * lib/inferenceValidation.ts's validateByoForm (gates the submit button; the server remains
- * the source of truth and its `{ error }` is still surfaced via mapCreateHttpMcpServerError
- * on a 400 this client check didn't catch, e.g. SSRF-unsafe URLs). */
 function validate(form: FormState): ServerMessageKey | null {
-  if (!form.displayName.trim()) return 'requiredName';
-  if (!form.remoteUrl.trim()) return 'requiredUrl';
-  if (form.authMode === 'header' && !form.authHeaderName.trim()) {
-    return 'requiredHeader';
-  }
-  if ((form.authMode === 'bearer' || form.authMode === 'header') && !form.secret.trim()) {
-    return 'requiredSecret';
-  }
-  return null;
+  return missingSetting(form) ?? (needsSecret(form.authMode) && !form.secret.trim() ? 'requiredSecret' : null);
 }
 
 /** "Auto-detect auth mode" feature: cheap client-side pre-filter so the probe only ever fires for
@@ -173,11 +112,9 @@ export function McpServerCreateForm({ onCreated }: Props) {
     setForm((f) => ({ ...f, ...patch }));
   }
 
-  function handleAuthModeChange(next: string) {
-    if (next === 'none' || next === 'bearer' || next === 'header' || next === 'oauth') {
-      modePickedRef.current = true;
-      edit({ authMode: next });
-    }
+  function editSettings(patch: Partial<HttpMcpServerSettings>) {
+    if (patch.authMode) modePickedRef.current = true;
+    edit(patch);
   }
 
   /** Settles the auth mode for the URL in the field; one URL is probed once. */
@@ -231,7 +168,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
       remoteUrl: url,
       authMode,
       ...(authMode === 'header' ? { authHeaderName: form.authHeaderName.trim() } : {}),
-      ...(authMode === 'bearer' || authMode === 'header' ? { secret: form.secret.trim() } : {}),
+      ...(needsSecret(authMode) ? { secret: form.secret.trim() } : {}),
     };
 
     create.mutate(body, {
@@ -243,7 +180,7 @@ export function McpServerCreateForm({ onCreated }: Props) {
         }
         onCreated(created.id);
       },
-      onError: (err2) => setSubmitError(mapCreateHttpMcpServerError(err2)),
+      onError: (err2) => setSubmitError(httpMcpServerErrorKey(err2) ?? 'createFailed'),
     });
   }
 
@@ -258,75 +195,23 @@ export function McpServerCreateForm({ onCreated }: Props) {
           {t.createDescription}
         </p>
 
-        <Field label={t.name} htmlFor="mcp-http-name">
-          <input
-            id="mcp-http-name"
-            type="text"
-            value={form.displayName}
-            onChange={(e) => edit({ displayName: e.target.value })}
-            placeholder="my-remote-server"
-            maxLength={64}
-            autoComplete="off"
-            className={INPUT_CLASS}
-          />
-        </Field>
-
-        <Field label={t.remoteUrl} htmlFor="mcp-http-url" hint={t.remoteUrlHint}>
-          <input
-            id="mcp-http-url"
-            type="url"
-            value={form.remoteUrl}
-            onChange={(e) => edit({ remoteUrl: e.target.value })}
-            onBlur={handleRemoteUrlBlur}
-            onInvalid={(event) => {
-              event.preventDefault();
-              setSubmitError('invalidUrl');
-              event.currentTarget.focus();
-            }}
-            placeholder="https://example.com/mcp"
-            autoComplete="off"
-            className={INPUT_CLASS}
-          />
-        </Field>
-
-        <Field label={t.auth} htmlFor="mcp-http-auth-mode">
-          <select
-            id="mcp-http-auth-mode"
-            value={form.authMode}
-            onChange={(e) => handleAuthModeChange(e.target.value)}
-            className={`${INPUT_CLASS} max-sm:px-1`}
-          >
-            <option value="none">{t.authNone}</option>
-            <option value="bearer">{t.authBearer}</option>
-            <option value="header">{t.authHeader}</option>
-            <option value="oauth">OAuth 2.1</option>
-          </select>
-          {/* "Auto-detect auth mode" feature: non-blocking status — the select above stays fully
-              editable while a probe is in flight. */}
-          {detecting && (
+        <HttpMcpServerFields
+          settings={form}
+          onChange={editSettings}
+          onUrlBlur={handleRemoteUrlBlur}
+          onUrlInvalid={() => setSubmitError('invalidUrl')}
+          // The select stays fully editable while a probe is in flight.
+          authStatus={detecting ? (
             <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Loader2Icon className="size-3 animate-spin" aria-hidden="true" />
               {t.detecting}
             </p>
+          ) : failedUrl === url && (
+            <p role="status" className="text-xs text-muted-foreground">{t.detectFailed}</p>
           )}
-          {!detecting && failedUrl === url && <p role="status" className="text-xs text-muted-foreground">{t.detectFailed}</p>}
-        </Field>
+        />
 
-        {form.authMode === 'header' && (
-          <Field label={t.headerName} htmlFor="mcp-http-header-name">
-            <input
-              id="mcp-http-header-name"
-              type="text"
-              value={form.authHeaderName}
-              onChange={(e) => edit({ authHeaderName: e.target.value })}
-              placeholder="X-Api-Key"
-              autoComplete="off"
-              className={INPUT_CLASS}
-            />
-          </Field>
-        )}
-
-        {(form.authMode === 'bearer' || form.authMode === 'header') && (
+        {needsSecret(form.authMode) && (
           <Field label={t.secret} htmlFor="mcp-http-secret">
             <SecretInput
               id="mcp-http-secret"
