@@ -1516,6 +1516,12 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, 'ServiceHttpSessionEndedByTheServerSendsNothingMore(endedOn: "notifications/initialized")'),
             (web, 'ServiceHttpSessionEndedByTheServerSendsNothingMore(endedOn: "tools/list")'),
             (web, 'ServiceHttpSessionEndedByTheServerSendsNothingMore(endedOn: "ping")'),
+            *((web, f'ServiceHttpFinalReplyUsesItsOwnPermissionDuringNotificationDrain(scenario: "{value}")')
+              for value in ("reading", "released late", "expired reply", "withdrawn", "live")),
+            (web, 'ServiceHttpFinalReplyCancelsPendingNotificationOutput'),
+            (web, 'ServiceHttpFinalReplyRefusesAnEndedActionOnceAfterTheGetWindowExpires'),
+            *((web, f'ServiceHttpFinalReplyLeavesTheAdmittedLocalWriteAlone(owner: {value})') for value in (True, False)),
+            (web, 'ServiceHttpOwnerReceivesFinalReplyDuringNotificationDrain'),
             (web, 'ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream'),
             (web, 'ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications'),
             (web, 'ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns'),

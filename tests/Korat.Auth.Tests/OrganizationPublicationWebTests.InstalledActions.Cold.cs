@@ -190,7 +190,7 @@ public sealed partial class OrganizationPublicationWebTests
     private static async Task WithInstalledConnectionAsync(EmployeeListCard seed, Func<InstalledConnection, Task> run,
         Func<JsonNode, string>? listing = null, bool queuedReads = false,
         Func<NotificationsHttpTransport, NotificationProbe>? shareProxy = null, string replyTarget = "typed",
-        ActionTransferNetwork? network = null, string? registeredHandle = null)
+        ActionTransferNetwork? network = null, string? registeredHandle = null, TimeProvider? notificationClock = null)
     {
         var opening = seed.Opening;
         var factory = seed.WriterServices.GetRequiredService<ILoggerFactory>();
@@ -222,7 +222,7 @@ public sealed partial class OrganizationPublicationWebTests
         if (shareProxy is not null)
             await InstallAsync(shareProxy(transport));
         else
-            await WithNotificationProxyAsync(opening, opening.Authority, transport, TimeProvider.System, InstallAsync,
+            await WithNotificationProxyAsync(opening, opening.Authority, transport, notificationClock ?? TimeProvider.System, InstallAsync,
                 toolStreams: new MemberToolStreams(opening.ReceiverDatabases),
                 scenarioTimeout: TimeSpan.FromSeconds(registeredHandle is null ? 30 : 60),
                 logger: workerLog, actionScopes: queuedReads ? seed.ReaderServices.GetRequiredService<IServiceScopeFactory>() : null,

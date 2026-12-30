@@ -28,21 +28,27 @@ public sealed partial class HttpMcpProxyGrain
         }
     }
 
-    private bool Current(ConsumerUpstream consumer) =>
+    private bool Attached(ConsumerUpstream consumer) =>
         !consumer.Stopping && _consumers.TryGetValue(consumer.SessionId.Value, out var current)
-        && ReferenceEquals(current, consumer) && (consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
+        && ReferenceEquals(current, consumer);
+
+    private bool Current(ConsumerUpstream consumer) =>
+        Attached(consumer) && (consumer.Window is not { } w || w.Remaining > TimeSpan.Zero);
 
     private async Task<Func<bool>?> CheckRequestAsync(ConsumerUpstream consumer, CancellationToken ct)
     {
         var permission = await consumer.ReadPermission(false, ct);
         if (permission is null || !consumer.PinKind(permission.Employee)) return null;
-        return () => (!permission.Employee || Current(consumer)) && permission.CanSend();
+        return () => !consumer.UpstreamEnded && (!permission.Employee || Current(consumer)) && permission.CanSend();
     }
 
     private async Task<bool> CheckEmployeeAsync(ConsumerUpstream consumer, bool reserve,
-        NotificationWindow deadline, CancellationToken ct)
+        NotificationWindow deadline, CancellationToken ct, bool finalReply = false)
     {
-        if (!Current(consumer) || ct.IsCancellationRequested) return false;
+        // Only the reply to a POST that ended the session can outlive its cancelled GET.
+        // Its own authorization, deadline and original worker are still mandatory.
+        bool Eligible() => finalReply ? Attached(consumer) : Current(consumer);
+        if (!Eligible() || ct.IsCancellationRequested) return false;
 
         // Bound both synchronous and asynchronous policy work. The detached
         // read has no side effects on the consumer, even if it ignores cancellation.
@@ -58,7 +64,7 @@ public sealed partial class HttpMcpProxyGrain
             if (remaining <= TimeSpan.Zero) return false;
             var result = await consumer.Own(Task.Run(ReadAsync, ct)).WaitAsync(remaining, NotificationClock, ct);
             return result is { Employee: true } && result.CanSend() && !ct.IsCancellationRequested &&
-                deadline.Remaining > TimeSpan.Zero && Current(consumer);
+                deadline.Remaining > TimeSpan.Zero && Eligible();
         }
         catch (Exception) { return false; }
     }
@@ -179,13 +185,13 @@ public sealed partial class HttpMcpProxyGrain
     }
 
     private async Task<PushOutcome> PushActionReplyAsync(ConsumerUpstream consumer, MemberActionReply reply,
-        MemberActionRelease? release, CancellationToken ct)
+        MemberActionRelease? release, bool finalReply, CancellationToken ct)
     {
         if (!consumer.Employee) return PushOutcome.Undeliverable;
         var denied = false;
         async Task<bool> Authorize(CancellationToken token)
         {
-            denied = !await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token);
+            denied = !await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token, finalReply);
             return !denied;
         }
 
@@ -207,12 +213,15 @@ public sealed partial class HttpMcpProxyGrain
     }
 
     private async Task<PushOutcome> PushAuthorizedAsync(ConsumerUpstream consumer, byte[] bytes,
-        MemberToolDispatchStamp? evidence)
+        MemberToolDispatchStamp? evidence, bool finalReply, CancellationToken notification)
     {
-        var ct = consumer.Lifetime.Token;
+        // A retiring GET can cancel admission, never the agent's already admitted gRPC write.
+        var write = consumer.Employee ? consumer.Lifetime.Token : CancellationToken.None;
+        var admission = notification.CanBeCanceled ? notification : write;
         if (!consumer.Employee)
             return await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-                bytes, CancellationToken.None)).WaitAsync(ct) ? PushOutcome.Delivered : PushOutcome.Undeliverable;
+                bytes, admission, null, localWriteToken: write)).WaitAsync(consumer.Lifetime.Token)
+                ? PushOutcome.Delivered : PushOutcome.Undeliverable;
 
         // Authorization happens inside routing after the local writer wait,
         // or immediately before remote publication. Send any terminal notice
@@ -221,15 +230,16 @@ public sealed partial class HttpMcpProxyGrain
         var changed = false;
         async Task<bool> Authorize(CancellationToken token)
         {
-            var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token);
+            var allowed = await CheckEmployeeAsync(consumer, false, new NotificationWindow(NotificationClock), token, finalReply);
             denied = !allowed;
             changed = allowed && evidence is not null && !HasWitness(consumer, evidence);
             return allowed && !changed;
         }
 
         var delivered = await consumer.Own(routingTable.PushHttpCloudResponseAsync(consumer.SessionId, consumer.ConnectionId,
-            bytes, ct, token => consumer.Own(Authorize(token)))).WaitAsync(ct);
-        if (denied) await RetireTransportAsync(consumer);
+            bytes, admission, token => consumer.Own(Authorize(token)), localWriteToken: write))
+            .WaitAsync(consumer.Lifetime.Token);
+        if (denied) await RetireTransportAsync(consumer, notification: notification);
         if (changed) return PushOutcome.WitnessChanged;
         return delivered ? PushOutcome.Delivered : PushOutcome.Undeliverable;
     }

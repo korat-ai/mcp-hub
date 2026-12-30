@@ -116,6 +116,12 @@ PRODUCT_CASES = {
           for value in ("during the pause", "before the ping")),
         *(("ServiceHttpSessionEndedByTheServerSendsNothingMore", f'endedOn: "{value}"')
           for value in ("notifications/initialized", "tools/list", "ping")),
+        *(("ServiceHttpFinalReplyUsesItsOwnPermissionDuringNotificationDrain", f'scenario: "{value}"')
+          for value in ("reading", "released late", "expired reply", "withdrawn", "live")),
+        "ServiceHttpFinalReplyCancelsPendingNotificationOutput",
+        "ServiceHttpFinalReplyRefusesAnEndedActionOnceAfterTheGetWindowExpires",
+        *(("ServiceHttpFinalReplyLeavesTheAdmittedLocalWriteAlone", f'owner: {value}') for value in (True, False)),
+        "ServiceHttpOwnerReceivesFinalReplyDuringNotificationDrain",
         "ServiceHttpEndedRequestChecksItsReplyIndependentlyOfTheFinishedStream",
         "ServiceHttpEndedRequestKeepsItsFinalReplyWhileOpeningNotifications",
         "ServiceHttpEndedRequestStopsNotificationsBeforeTheLastReplyReturns",

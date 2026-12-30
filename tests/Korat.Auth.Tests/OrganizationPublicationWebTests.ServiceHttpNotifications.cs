@@ -402,7 +402,7 @@ public sealed partial class OrganizationPublicationWebTests
         ConnectionId? localConnection = null, TimeSpan? scenarioTimeout = null,
         MemberToolStreams? toolStreams = null, Func<GatewayToNodeMessage, bool>? dropPublish = null,
         ILogger<HttpMcpProxyGrain>? logger = null, IServiceScopeFactory? actionScopes = null,
-        ActionTransferNetwork? network = null)
+        ActionTransferNetwork? network = null, Func<SessionId, ISessionGrain>? sessionFactory = null)
     {
         var repository = new EfMetadataRepository(opening.ReceiverDatabases, authority);
         var captured = Channel.CreateUnbounded<(ConnectionId Connection, GatewayToNodeMessage Message)>();
@@ -425,7 +425,7 @@ public sealed partial class OrganizationPublicationWebTests
             return PublishAsync(connection, (GatewayToNodeMessage)args[1]!, (CancellationToken)args[2]!);
         });
 
-        ISessionGrain Session(string key) => Receiver(opening, new SessionId(key));
+        ISessionGrain Session(string key) => sessionFactory?.Invoke(new SessionId(key)) ?? Receiver(opening, new SessionId(key));
         var grainFactory = InvalidationFake<IGrainFactory>((method, args) =>
             method.Name == nameof(IGrainFactory.GetGrain) && args?[0] is string key
                 ? Session(key)
@@ -543,17 +543,19 @@ public sealed partial class OrganizationPublicationWebTests
         public void ReadRunbook(RelaySession session, int id) =>
             Enqueue(session, RunbookCall(id, qualified: false));
 
-        public async Task<JsonNode> ReadFrame(RelaySession session)
+        public Task<JsonNode> ReadFrame(RelaySession session) => ReadFrame(session.Id, session.AgentConnectionId);
+
+        public async Task<JsonNode> ReadFrame(SessionId id, ConnectionId expected)
         {
             var (connection, message) = await captured.ReadAsync(ct);
-            Assert.Equal(session.AgentConnectionId, connection);
+            Assert.Equal(expected, connection);
             var frame = Assert.IsType<RelayFrame>(message.Frame);
-            Assert.Equal(session.Id.Value, frame.SessionId);
+            Assert.Equal(id.Value, frame.SessionId);
             return JsonNode.Parse(frame.Ciphertext.ToByteArray())!;
         }
 
         public async Task ExpectClosedAsync(ApprovedOpening opening, RelaySession employee,
-            string reason = "upstream_notifications_unavailable")
+            string reason = "upstream_notifications_unavailable", bool expectMemberReceipt = true)
         {
             var (closedConnection, message) = await captured.ReadAsync(ct);
             Assert.Equal(employee.AgentConnectionId, closedConnection);
@@ -563,7 +565,8 @@ public sealed partial class OrganizationPublicationWebTests
             var (closed, receipt) = await ReadAdmissionReceiverAsync(opening, employee.Id);
             Assert.Equal(SessionStatus.Closed, Assert.IsType<SessionRecord>(closed).Status);
             Assert.Equal(SessionCloseReason.ServerUnavailable, closed!.CloseReason);
-            Assert.True(Assert.IsType<MemberSessionReceipt>(receipt).Sealed);
+            if (expectMemberReceipt) Assert.True(Assert.IsType<MemberSessionReceipt>(receipt).Sealed);
+            else Assert.Null(receipt);
         }
     }
 
