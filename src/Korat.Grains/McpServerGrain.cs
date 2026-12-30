@@ -212,6 +212,21 @@ public sealed class McpServerGrain(IMetadataRepository repository, ILogger<McpSe
         });
     }
 
+    public async Task<McpServer> RenameAsync(string displayName)
+    {
+        if (_state.Id == default)
+            throw new KoratDomainException(KoratErrorCode.NotFound);
+        if (_state.DisplayName == displayName)
+            return _state;
+        if (await repository.GetMcpServerByDisplayNameAsync(_state.SpaceId, displayName) is not null)
+            throw new KoratDomainException(KoratErrorCode.DuplicateServerName);
+
+        var next = _state.Copy();
+        next.DisplayName = displayName;
+        next.UpdatedAt = DateTimeOffset.UtcNow;
+        return await SaveAsync(next);
+    }
+
     public async Task<McpServer> UpdateHttpCloudConfigAsync(
         string? remoteUrl, string? authMode, string? authHeaderName, string? secretHint,
         bool clearAuthHeaderName = false, bool clearSecretHint = false)
@@ -258,8 +273,10 @@ public sealed class McpServerGrain(IMetadataRepository repository, ILogger<McpSe
             next.Status = McpServerStatus.Published;
             next.UpdatedAt = DateTimeOffset.UtcNow;
             await SaveAsync(next);
-            await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
         }
+        // Also when the server worked before: the proxy would go on with the sign-in that was replaced,
+        // and renewing that one later would overwrite the new one.
+        await RestartProxyAsync();
         return _state;
     }
 
@@ -267,7 +284,8 @@ public sealed class McpServerGrain(IMetadataRepository repository, ILogger<McpSe
     {
         if (_state.Id == default)
             throw new KoratDomainException(KoratErrorCode.NotFound);
-        if (_state.Status != McpServerStatus.NeedsReauth)
+        // A disabled server stays disabled. Enabling it looks for a usable sign-in.
+        if (_state.Status is not (McpServerStatus.NeedsReauth or McpServerStatus.Disabled))
         {
             var next = _state.Copy();
             next.Status = McpServerStatus.NeedsReauth;

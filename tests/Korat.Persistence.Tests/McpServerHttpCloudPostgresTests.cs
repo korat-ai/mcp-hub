@@ -56,6 +56,49 @@ public sealed class McpServerHttpCloudPostgresTests : IAsyncLifetime
         if (_pg is not null) await _pg.DisposeAsync();
     }
 
+    /// <summary>Two owners' tabs give two servers the same name. Each has found the name free before.</summary>
+    [SkippableFact]
+    public async Task OneNameForTwoServersAtOnce_IsRefusedAsTaken_AndChangesNothing()
+    {
+        Skip.If(_dockerUnavailableReason is not null, _dockerUnavailableReason);
+        var spaceId = SpaceId.New();
+        await SeedSpaceAsync(spaceId);
+        McpServer[] servers = [Server("first"), Server("second")];
+        foreach (var server in servers) await _repo!.UpsertMcpServerAsync(server);
+
+        for (var round = 0; round < 10; round++)
+        {
+            var results = await Task.WhenAll(servers.Select(server => Record.ExceptionAsync(() =>
+            {
+                var next = server.Copy();
+                next.DisplayName = $"both-{round}";
+                next.RemoteUrl = $"https://example.test/{round}";
+                return _repo!.UpsertMcpServerAsync(next);
+            })));
+
+            Assert.Equal(KoratErrorCode.DuplicateServerName,
+                Assert.IsType<KoratDomainException>(Assert.Single(results, error => error is not null)).Code);
+            var refused = servers[results[0] is null ? 1 : 0];
+            var saved = (await _repo!.GetMcpServerAsync(refused.Id))!;
+            Assert.Equal((refused.DisplayName, refused.RemoteUrl), (saved.DisplayName, saved.RemoteUrl));
+            for (var i = 0; i < 2; i++) servers[i] = (await _repo.GetMcpServerAsync(servers[i].Id))!;
+        }
+
+        McpServer Server(string name) => new()
+        {
+            Id = McpServerId.New(),
+            SpaceId = spaceId,
+            PublisherNodeId = new NodeId(string.Empty),
+            DisplayName = name,
+            Transport = McpServerTransports.HttpCloud,
+            RemoteUrl = "https://example.test/mcp",
+            AuthMode = McpServerAuthModes.None,
+            Status = McpServerStatus.Published,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+    }
+
     [SkippableFact]
     public async Task SetMcpServerSecret_SurvivesUnrelatedUpsert()
     {

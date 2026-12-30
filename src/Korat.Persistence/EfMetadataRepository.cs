@@ -2,6 +2,7 @@ using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Korat.Persistence;
 
@@ -79,7 +80,13 @@ public sealed partial class EfMetadataRepository(IDbContextFactory<KoratDbContex
             // reasoning as EncryptedSecret immediately above) — guard it the same way.
             db.Entry(existing).Property(x => x.EncryptedOAuthToken).IsModified = false;
         }
-        await db.SaveChangesAsync(cancellationToken);
+        try { await db.SaveChangesAsync(cancellationToken); }
+        // Two servers can get the same name at once. Each has looked for the other one before.
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "IX_McpServers_SpaceId_DisplayName" })
+        {
+            throw new KoratDomainException(KoratErrorCode.DuplicateServerName);
+        }
     }
 
     public async Task<McpServer?> GetMcpServerAsync(McpServerId serverId, CancellationToken cancellationToken = default)
