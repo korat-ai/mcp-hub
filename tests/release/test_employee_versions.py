@@ -50,7 +50,9 @@ class EmployeeVersionTests(unittest.TestCase):
         targets = []
         builds = []
         output = io.StringIO()
-        names = {case: "korat_orleans_" + digit * 32 for case, digit in (("pending", "1"), ("skipped", "2"))}
+        # Independent of the production case list: losing either actor must fail the rehearsal.
+        fingerprints = {"pending": "A", "skipped": "B", "owner-pending": "C", "owner-skipped": "D"}
+        names = {case: "korat_orleans_" + str(index) * 32 for index, case in enumerate(fingerprints, 1)}
         restored = []
 
         @contextmanager
@@ -129,15 +131,17 @@ class EmployeeVersionTests(unittest.TestCase):
                 for case, name in names.items():
                     (pair / f"revision-recovery-exit.{case}").write_text(current)
                     (pair / f"recovery-exit.{case}.ready").write_text(json.dumps({"Database": name}))
-                    (pair / f"restore-snapshot.{case}").write_text(("A" if case == "pending" else "B") * 64)
+                    (pair / f"restore-snapshot.{case}").write_text(fingerprints[case] * 64)
                 (pair / "recovery-exit.skipped").write_text("stale-receipt")
             elif method == "ResumeRestoredWithdrawal":
                 for case, name in names.items():
                     self.assertEqual(json.loads((pair / f"recovery-exit.{case}.ready").read_text())["Database"], name)
-                    self.assertEqual((pair / f"restore-snapshot.{case}").read_text(), ("A" if case == "pending" else "B") * 64)
+                    self.assertEqual((pair / f"restore-snapshot.{case}").read_text(), fingerprints[case] * 64)
                     (pair / f"revision-recovery-resume.{case}").write_text(current)
                 (pair / "recovery-exit.pending").write_text("confirmation-required")
                 (pair / "recovery-exit.skipped").write_text("completed-once")
+                (pair / "recovery-exit.owner-pending").write_text("confirmation-required")
+                (pair / "recovery-exit.owner-skipped").write_text("completed-once")
             elif method == "OlderAndNewerRecoveryWritesOverlap":
                 for receipt, value in {
                     "revision-recovery-exit.pending": current,
@@ -201,19 +205,25 @@ class EmployeeVersionTests(unittest.TestCase):
 
     def test_restore_refuses_missing_or_substituted_evidence(self):
         prepare, resume = "PrepareWithdrawalRestore", "ResumeRestoredWithdrawal"
-        for method, receipt, wrong in (
-            (prepare, "revision-recovery-exit.pending", versions.PREVIOUS),
-            (prepare, "restore-snapshot.pending", "not-a-snapshot"),
-            (prepare, "recovery-exit.pending.ready", '{"Database":"postgres"}'),
-            (prepare, "recovery-exit.skipped.ready", json.dumps({"Database": "korat_orleans_" + "1" * 32})),
-            (resume, "revision-recovery-resume.skipped", versions.PREVIOUS),
-            (resume, "recovery-exit.pending", "completed-once"),
-            (resume, "recovery-exit.skipped", "confirmation-required"),
-        ):
-            with self.subTest(receipt=receipt, fault="missing"), self.assertRaises(RuntimeError):
-                self.drive(missing_receipt=(method, receipt))
-            with self.subTest(receipt=receipt, fault="wrong"), self.assertRaises(RuntimeError):
-                self.drive(wrong_receipt=(method, receipt, wrong))
+        for case in ("pending", "skipped", "owner-pending", "owner-skipped"):
+            wrong_outcome = "completed-once" if case.endswith("pending") else "confirmation-required"
+            for method, receipt, wrong in (
+                (prepare, f"revision-recovery-exit.{case}", versions.PREVIOUS),
+                (prepare, f"restore-snapshot.{case}", "not-a-snapshot"),
+                (prepare, f"recovery-exit.{case}.ready", '{"Database":"postgres"}'),
+                (resume, f"revision-recovery-resume.{case}", versions.PREVIOUS),
+                (resume, f"recovery-exit.{case}", wrong_outcome),
+            ):
+                with self.subTest(receipt=receipt, fault="missing"), self.assertRaises(RuntimeError):
+                    self.drive(missing_receipt=(method, receipt))
+                with self.subTest(receipt=receipt, fault="wrong"), self.assertRaises(RuntimeError):
+                    self.drive(wrong_receipt=(method, receipt, wrong))
+
+    def test_restore_rejects_reuse_of_one_employee_database_for_another_case(self):
+        for case in ("skipped", "owner-pending", "owner-skipped"):
+            with self.subTest(case=case), self.assertRaisesRegex(RuntimeError, "Invalid withdrawal database"):
+                self.drive(wrong_receipt=("PrepareWithdrawalRestore", f"recovery-exit.{case}.ready",
+                                          json.dumps({"Database": "korat_orleans_" + "1" * 32})))
 
     def test_no_direction_can_reuse_a_result_or_omit_its_own_receipts(self):
         for method in versions.DIRECTIONS:

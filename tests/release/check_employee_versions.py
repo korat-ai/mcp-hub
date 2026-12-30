@@ -16,7 +16,12 @@ import check_employee_processes as workers
 PREVIOUS = "45ceec5e29b020c868af1285edc4b509d73baad7"
 DIRECTIONS = ("OlderStartNewerRecovery", "NewerStartOlderRecovery")
 OVERLAP = "OlderAndNewerRecoveryWritesOverlap"
-RESTORE_OUTCOMES = {"pending": b"confirmation-required", "skipped": b"completed-once"}
+RESTORE_OUTCOMES = {
+    "pending": b"confirmation-required",
+    "skipped": b"completed-once",
+    "owner-pending": b"confirmation-required",
+    "owner-skipped": b"completed-once",
+}
 BUILD_OUTPUT = Path("bin", "Korat.Auth.Tests", "debug")
 BUILD_OPTIONS = ["-p:EmployeeProcessRehearsal=true", "--disable-build-servers"]
 
@@ -178,7 +183,8 @@ def verify_restore(artifacts: Path, postgres_bin: Path, current: str) -> None:
         run_fact("ResumeRestoredWithdrawal", artifacts, database, target)
         workers.verify_exit_receipts(target, "revision-recovery-resume", revisions)
         workers.verify_exit_receipts(target, "recovery-exit", RESTORE_OUTCOMES)
-    print("Verified pending and skipped withdrawals after logical restore to a fresh cluster", flush=True)
+    print("Verified pending and skipped employee withdrawals and owner revocations after logical restore "
+          "to a fresh cluster", flush=True)
 
 
 def rehearse(previous: Path, postgres_bin: Path) -> None:

@@ -133,7 +133,7 @@ def child_failure(env: dict[str, str], method: str) -> str:
         return ""
     if not re.fullmatch(
         rb"(?:writer-exit\.(?:pending|invoked|returned|confirmed)\.(?:on|off)|start-exit\.(?:reserved|invoked|committed|running)"
-        rb"|recovery-(?:exit|resume)\.(?:held-)?(?:pending|skipped)) "
+        rb"|recovery-(?:exit|resume)\.(?:held-|owner-)?(?:pending|skipped)) "
         rb"(?:assertion|timeout|cancelled|exception|incomplete) "
         rb"(?:unknown|(?:Writer|Start|Recovery)ExitChild\.cs:[0-9]{1,6})", line,
     ):
