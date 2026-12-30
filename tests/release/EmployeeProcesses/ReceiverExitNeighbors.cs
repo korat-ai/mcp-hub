@@ -9,16 +9,29 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
-    private static Task CheckReceiverNeighborsAsync() =>
+    private sealed record ReceiverNeighborCase(string Stage, RemovalScope Removal, string Reason, string Receipt);
+
+    private static readonly ReceiverNeighborCase[] ReceiverNeighborCases =
+    [
+        new("neighbors", RemovalScope.OwnerRevocation, "owner_revoked", "fresh-replies-original-pending"),
+        new("neighbors-withdraw", RemovalScope.EmployeeWithdrawal, "withdrawn", "withdrawn-fresh-replies-original-pending"),
+        new("neighbors-rejoin", RemovalScope.Assignment, "assignment_closed", "assignment-closed-fresh-replies-original-pending")
+    ];
+
+    private static ReceiverNeighborCase? NeighborCase(string stage) =>
+        ReceiverNeighborCases.SingleOrDefault(sample => sample.Stage == stage);
+
+    private static Task CheckReceiverNeighborsAsync(ReceiverNeighborCase sample) =>
         WithRegisteredEntryAsync(async (writer, reader, _, clock) =>
         {
+            var stage = sample.Stage;
             using var owner = await SignInAsync(writer, "owner");
             using var reviewer = await SignInAsync(writer, "reviewer");
             using var employee = await SignInAsync(writer, "employee");
             using var colleague = await SignInAsync(writer, "colleague");
             using var client = CreateRenewalClient(reader);
             var accounts = await OpenQueuedRemovalAccountsAsync(writer, reader, client, owner, reviewer,
-                employee, colleague, clock, RemovalScope.OwnerRevocation);
+                employee, colleague, clock, sample.Removal);
             var old = accounts.Member.Opening;
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
             var ct = deadline.Token;
@@ -50,7 +63,7 @@ public sealed partial class OrganizationPublicationWebTests
             await using var db = Database(reader);
             var plan = new ReceiverNeighborPlan(db.Database.GetDbConnection().Database, clock.Now,
                 old.Pin, old.Consumer.Value);
-            Signal("neighbors.plan", JsonSerializer.Serialize(plan));
+            Signal($"{stage}.plan", JsonSerializer.Serialize(plan));
             var peerOutput = new Broker.RecordingWriter();
             var freshOutput = new Broker.RecordingWriter();
             var peerReply = await OpenNeighborAsync(accounts.Peer.Opening, peerOutput);
@@ -58,7 +71,7 @@ public sealed partial class OrganizationPublicationWebTests
             RegisteredRunbookApproval? fresh = null;
             async Task BeforeExitAsync(Task exit)
             {
-                Assert.Equal("active", await AwaitSignalAsync("neighbors.registered", 45, exit));
+                Assert.Equal("active", await AwaitSignalAsync($"{stage}.registered", 45, exit));
                 await accounts.Revoke();
                 fresh = await accounts.Reapprove();
                 freshReply = await OpenNeighborAsync(fresh.Opening, freshOutput);
@@ -66,10 +79,9 @@ public sealed partial class OrganizationPublicationWebTests
                 await freshReply(0x31);
                 Assert.False(peerOutput.HasPendingMessages);
                 Assert.False(freshOutput.HasPendingMessages);
-                Signal("neighbors.close", "revoked");
+                Signal($"{stage}.close", "revoked");
             }
 
-            const string stage = "neighbors";
             var (ready, original) = await CheckProcessExitAsync<ReceiverExitReady, (DateTimeOffset, DateTimeOffset?)>(
                 ReceiverReadyFile(stage), ["receiver-exit", stage],
                 (item, snapshot, _, token) => ReadReceiverExitAsync(item, snapshot, stage, resumed: false, token), prepare: BeforeExitAsync);

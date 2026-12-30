@@ -170,8 +170,14 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   The new check time must reach the previous due time. The next check is
   scheduled an hour out and the owner still has no completion event.
 - The [live receiver test](../../tests/release/EmployeeProcesses/ReceiverExitNeighbors.cs)
-  keeps two routes in the supervising process. The owner revokes the first
-  approval and issues a new one to the same employee. The colleague and
+  repeats the loss of a receiver after three different actions. The owner
+  revokes an approval, the employee withdraws a request, or the owner ends
+  membership and the employee rejoins by invitation. In each case the employee receives
+  a new approval. The supervisor checks the recorded reason on the original
+  activation before and after recovery. Each case uses its own handshake
+  and must produce its own result.
+
+  The supervisor keeps two routes open. The colleague and
   the newly approved employee receive distinct replies before the original
   receiver exits. Its index is closed, its local subscription is still
   active and there is no receipt. Another receiver on the new
