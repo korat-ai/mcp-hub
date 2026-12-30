@@ -25,6 +25,7 @@ export const queryKeys = {
   },
   pendingLink: {
     all: ['pendingLink'] as const,
+    view: (viewId: string) => [...queryKeys.pendingLink.all, viewId] as const,
   },
   // Account UI (SP3) — auth self-service + CLI token management
   auth: {

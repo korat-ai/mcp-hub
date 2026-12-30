@@ -5,9 +5,11 @@ using System.Text.Json;
 using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Auth.Services;
 using Korat.Domain.Auth;
+using Korat.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -40,13 +42,13 @@ public sealed class EmailSignInPageTests : IClassFixture<KoratIntegrationFixture
     public async Task TheLinkOpensThePageInAnotherBrowser()
     {
         var email = NewAddress();
-        await RequestLinkAsync(email, "/app/approve/r1");
+        await RequestLinkAsync(email, "/app/approve/r1?filter=mine#pending");
         // Anybody can ask for a link to this address. A later request sends no letter, so it must
         // not change where the letter already sent leads.
         await RequestLinkAsync(email, "/app/grants");
 
         var link = Assert.Single(_mailbox.Links);
-        Assert.Equal(["token"], System.Web.HttpUtility.ParseQueryString(link.Query).AllKeys);
+        Assert.Equal("token", Assert.Single(System.Web.HttpUtility.ParseQueryString(link.Query).AllKeys));
 
         using var anotherBrowser = NewBrowser();
         using var response = await anotherBrowser.GetAsync(link.PathAndQuery);
@@ -85,7 +87,7 @@ public sealed class EmailSignInPageTests : IClassFixture<KoratIntegrationFixture
         using var browser = NewBrowser();
         using var response = await browser.GetAsync(Assert.Single(_mailbox.Links).PathAndQuery);
         Assert.Equal("/app/signin/link-confirm", response.Headers.Location?.OriginalString);
-        Assert.Equal("/app/approve/r1", await PageAfterLinkingAsync(PendingCookie(response.Headers.GetValues("Set-Cookie"))));
+        Assert.Equal("/app/approve/r1", await ConfirmAndReadPageAsync(PendingCookies(response.Headers.GetValues("Set-Cookie"))));
     }
 
     [Fact]
@@ -100,7 +102,8 @@ public sealed class EmailSignInPageTests : IClassFixture<KoratIntegrationFixture
         _fixture.AttachAntiforgeryTokens(browser, _hub);
         using var refused = await browser.PostAsync("/api/auth/pending-link/cancel", null);
         Assert.Equal(HttpStatusCode.NoContent, refused.StatusCode);
-        Assert.Equal("", PendingCookie(refused.Headers.GetValues("Set-Cookie")));
+        using var cleared = await browser.GetAsync("/api/auth/pending-link");
+        Assert.Equal(HttpStatusCode.NotFound, cleared.StatusCode);
         Assert.DoesNotContain(first.Headers.GetValues("Set-Cookie").Concat(refused.Headers.GetValues("Set-Cookie")),
             c => c.StartsWith(CanonicalSigninHandler.SessionCookieName + "=", StringComparison.Ordinal));
 
@@ -108,26 +111,119 @@ public sealed class EmailSignInPageTests : IClassFixture<KoratIntegrationFixture
         await RequestLinkAsync(email, "/app/grants");
         using var second = await browser.GetAsync(_mailbox.Links.Last().PathAndQuery);
         Assert.Equal("/app/signin/link-confirm", second.Headers.Location?.OriginalString);
-        Assert.Equal("/app/grants", await PageAfterLinkingAsync(PendingCookie(second.Headers.GetValues("Set-Cookie"))));
+        Assert.Equal("/app/grants", await ConfirmAndReadPageAsync(PendingCookies(second.Headers.GetValues("Set-Cookie"))));
     }
 
     [Theory]
-    [InlineData("/app/approve/r1", "/app/approve/r1")]
-    [InlineData("/connect/authorize?client_id=app", "/connect/authorize?client_id=app")]
-    [InlineData("https://evil.example/app/", "/app/")]
-    public async Task AProviderSignInKeepsThePageThroughThatStepToo(string page, string expected)
+    [InlineData(LoginProvider.GitHub, "/app/approve/r1", "/app/approve/r1")]
+    [InlineData(LoginProvider.Google, "/app/approve/r1", "/app/approve/r1")]
+    [InlineData(LoginProvider.GitHub, "/connect/authorize?client_id=app", "/connect/authorize?client_id=app")]
+    [InlineData(LoginProvider.Google, "/connect/authorize?client_id=app", "/connect/authorize?client_id=app")]
+    [InlineData(LoginProvider.GitHub, "https://evil.example/app/", "/app/")]
+    public async Task AProviderSignInKeepsThePageThroughThatStepToo(LoginProvider provider, string page, string expected)
     {
-        Assert.Equal(expected, await PageAfterLinkingAsync(await ProviderSignInAsync(page)));
+        Assert.Equal(expected, await ConfirmAndReadPageAsync(await ProviderSignInAsync(provider, page)));
     }
 
     [Fact]
     public async Task APageTooLongForTheCookieIsDroppedAndTheStepStillWorks()
     {
-        var cookie = await ProviderSignInAsync("/connect/authorize?" + new string('&', 2000));
+        var cookie = await ProviderSignInAsync(LoginProvider.GitHub, "/connect/authorize?" + new string('&', 2000));
 
         // Browsers refuse a cookie over 4096 bytes together with its name and attributes.
-        Assert.InRange(cookie.Length, 1, 3900);
-        Assert.Equal("/app/", await PageAfterLinkingAsync(cookie));
+        Assert.Equal(2, cookie.Count);
+        Assert.All(cookie.GetAllCookies().Cast<Cookie>(), c => Assert.InRange(c.Value.Length, 1, 3900));
+        Assert.Equal("/app/", await ConfirmAndReadPageAsync(cookie));
+    }
+
+    [Theory]
+    [InlineData("confirm", false)]
+    [InlineData("cancel", false)]
+    [InlineData("confirm", true)]
+    [InlineData("cancel", true)]
+    public async Task ADecisionInAnOlderTabLeavesTheNewerPageAlone(string decision, bool beforeUpgrade)
+    {
+        using var first = NewBrowser();
+        var original = beforeUpgrade ? await PreUpgradeQuestionAsync()
+            : await ProviderSignInAsync(LoginProvider.GitHub, "/app/grants");
+        first.DefaultRequestHeaders.Add("Cookie", original.GetCookieHeader(Origin));
+        var shown = await first.GetFromJsonAsync<JsonElement>("/api/auth/pending-link");
+        Assert.Equal("/app/grants", shown.GetProperty("returnUrl").GetString());
+        Assert.True(Guid.TryParseExact(shown.GetProperty("promptId").GetString(), "N", out _));
+
+        // The other tab started a different ordinary sign-in before the first tab answered.
+        var current = await ProviderSignInAsync(LoginProvider.Google, "/app/servers", original);
+        using var browser = NewBrowser();
+        browser.DefaultRequestHeaders.Add("Cookie", current.GetCookieHeader(Origin));
+        var replacement = await browser.GetFromJsonAsync<JsonElement>("/api/auth/pending-link");
+        Assert.NotEqual(shown.GetProperty("promptId").GetString(), replacement.GetProperty("promptId").GetString());
+        _fixture.AttachAntiforgeryTokens(browser, _hub);
+        browser.DefaultRequestHeaders.Add("X-Korat-Link-Prompt", shown.GetProperty("promptId").GetString());
+        using var stale = await browser.PostAsync($"/api/auth/pending-link/{decision}", null);
+        Assert.Equal(HttpStatusCode.BadRequest, stale.StatusCode);
+        Assert.Equal("replaced", (await stale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        if (stale.Headers.TryGetValues("Set-Cookie", out var cookies))
+        {
+            Assert.DoesNotContain(cookies, c => c.StartsWith(CanonicalSigninHandler.SessionCookieName + "=", StringComparison.Ordinal)
+                || c.StartsWith(CanonicalSigninHandler.PendingLinkCookieName, StringComparison.Ordinal));
+            PendingCookies(cookies, current);
+        }
+        using var scope = _hub.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+        var firstAddress = shown.GetProperty("email").GetString();
+        var nextAddress = replacement.GetProperty("email").GetString();
+        var links = db.ExternalLogins.Where(x => x.EmailAtLink == firstAddress || x.EmailAtLink == nextAddress);
+        Assert.False(await links.AnyAsync());
+        Assert.Equal("/app/servers", await ConfirmAndReadPageAsync(current));
+        Assert.Equal(nextAddress, (await links.SingleAsync()).EmailAtLink);
+    }
+
+    [Theory]
+    [InlineData("confirm")]
+    [InlineData("cancel")]
+    public async Task OlderConsoleCanStillAnswerWithoutSendingAnIdentifier(string decision)
+    {
+        var jar = await ProviderSignInAsync(LoginProvider.Google, "/app/grants");
+        using var browser = NewBrowser();
+        browser.DefaultRequestHeaders.Add("Cookie", jar.GetCookieHeader(Origin));
+        using var question = await browser.GetAsync("/api/auth/pending-link");
+        Assert.True(question.Headers.CacheControl?.NoStore);
+        var shown = await question.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("/app/grants", shown.GetProperty("returnUrl").GetString());
+        _fixture.AttachAntiforgeryTokens(browser, _hub);
+        using var answer = await browser.PostAsync($"/api/auth/pending-link/{decision}", null);
+        Assert.Equal(HttpStatusCode.NoContent, answer.StatusCode);
+        var cookies = answer.Headers.GetValues("Set-Cookie");
+        Assert.Equal(decision == "confirm", cookies.Any(c =>
+            c.StartsWith(CanonicalSigninHandler.SessionCookieName + "=", StringComparison.Ordinal)));
+        PendingCookies(cookies, jar);
+        using var next = NewBrowser();
+        next.DefaultRequestHeaders.Add("Cookie", jar.GetCookieHeader(Origin));
+        using var cleared = await next.GetAsync("/api/auth/pending-link");
+        Assert.Equal(HttpStatusCode.NotFound, cleared.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("confirm", false)]
+    [InlineData("cancel", false)]
+    [InlineData("confirm", true)]
+    [InlineData("cancel", true)]
+    public async Task ALateDecisionResponseKeepsTheNewerPage(string decision, bool beforeUpgrade)
+    {
+        var jar = beforeUpgrade ? await PreUpgradeQuestionAsync()
+            : await ProviderSignInAsync(LoginProvider.GitHub, "/app/grants");
+        using var first = NewBrowser();
+        first.DefaultRequestHeaders.Add("Cookie", jar.GetCookieHeader(Origin));
+        var shown = await first.GetFromJsonAsync<JsonElement>("/api/auth/pending-link");
+        first.DefaultRequestHeaders.Add("X-Korat-Link-Prompt", shown.GetProperty("promptId").GetString());
+        _fixture.AttachAntiforgeryTokens(first, _hub);
+        using var response = await first.PostAsync($"/api/auth/pending-link/{decision}", null);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        // Apply the response to the shared browser only after the next prompt arrived.
+        await ProviderSignInAsync(LoginProvider.Google, "/app/servers", jar);
+        PendingCookies(response.Headers.GetValues("Set-Cookie"), jar);
+        Assert.Equal("/app/servers", await ConfirmAndReadPageAsync(jar));
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
@@ -147,29 +243,55 @@ public sealed class EmailSignInPageTests : IClassFixture<KoratIntegrationFixture
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
     }
 
-    /// <summary>A GitHub sign-in with the address of an existing account. Returns the cookie of the linking step.</summary>
-    private async Task<string> ProviderSignInAsync(string returnUrl)
+    // The old server stored only the protected question, without an identifier.
+    private async Task<CookieContainer> PreUpgradeQuestionAsync()
+    {
+        var email = NewAddress();
+        var user = await _fixture.SeedUserAsync(email, "Signed up another way");
+        using var scope = _hub.Services.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<IPendingLinkService>();
+        var value = service.Issue(new PendingLink(user.UserId, LoginProvider.GitHub, $"subject-{Guid.NewGuid():N}",
+            email, "Somebody", DateTimeOffset.UtcNow.AddMinutes(10), "/app/grants"));
+        return PendingCookies([$"{CanonicalSigninHandler.PendingLinkCookieName}={value}; Path=/; Secure; HttpOnly"]);
+    }
+
+    /// <summary>A provider sign-in with the address of an existing account. Returns the cookies of the linking step.</summary>
+    private async Task<CookieContainer> ProviderSignInAsync(LoginProvider provider, string returnUrl, CookieContainer? jar = null)
     {
         var email = NewAddress();
         await _fixture.SeedUserAsync(email, "Signed up another way");
         using var scope = _hub.Services.CreateScope();
         var ctx = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
+        if (jar is not null) ctx.Request.Headers.Cookie = jar.GetCookieHeader(Origin);
         await scope.ServiceProvider.GetRequiredService<CanonicalSigninHandler>().CompleteAsync(ctx,
-            new CanonicalSigninRequest(LoginProvider.GitHub, $"gh-{Guid.NewGuid():N}", email, true, "Somebody", returnUrl), default);
-        return PendingCookie(ctx.Response.Headers.SetCookie!);
+            new CanonicalSigninRequest(provider, $"subject-{Guid.NewGuid():N}", email, true, "Somebody", returnUrl), default);
+        return PendingCookies(ctx.Response.Headers.SetCookie!, jar);
     }
 
-    private static string PendingCookie(IEnumerable<string?> setCookies) =>
-        Microsoft.Net.Http.Headers.SetCookieHeaderValue.ParseList(setCookies.OfType<string>().ToList())
-            .Single(c => c.Name == CanonicalSigninHandler.PendingLinkCookieName).Value.Value!;
+    private static readonly Uri Origin = new("https://localhost");
 
-    /// <summary>What the console reads before it asks to link the accounts.</summary>
-    private async Task<string?> PageAfterLinkingAsync(string cookie)
+    private static CookieContainer PendingCookies(IEnumerable<string?> setCookies, CookieContainer? jar = null)
+    {
+        jar ??= new CookieContainer();
+        foreach (var header in setCookies.OfType<string>()) jar.SetCookies(Origin, header);
+        return jar;
+    }
+
+    /// <summary>The console reads the destination, then explicitly confirms the link.</summary>
+    private async Task<string?> ConfirmAndReadPageAsync(CookieContainer cookie)
     {
         using var browser = NewBrowser();
-        browser.DefaultRequestHeaders.Add("Cookie", $"{CanonicalSigninHandler.PendingLinkCookieName}={cookie}");
+        browser.DefaultRequestHeaders.Add("Cookie", cookie.GetCookieHeader(Origin));
         var pending = await browser.GetFromJsonAsync<JsonElement>("/api/auth/pending-link");
-        return pending.TryGetProperty("returnUrl", out var page) ? page.GetString() : null;
+        var promptId = pending.GetProperty("promptId").GetString();
+        Assert.True(Guid.TryParseExact(promptId, "N", out _));
+        browser.DefaultRequestHeaders.Add("X-Korat-Link-Prompt", promptId);
+        _fixture.AttachAntiforgeryTokens(browser, _hub);
+        using var confirmed = await browser.PostAsync("/api/auth/pending-link/confirm", null);
+        Assert.Equal(HttpStatusCode.NoContent, confirmed.StatusCode);
+        Assert.Contains(confirmed.Headers.GetValues("Set-Cookie"),
+            c => c.StartsWith(CanonicalSigninHandler.SessionCookieName + "=", StringComparison.Ordinal));
+        return pending.GetProperty("returnUrl").GetString();
     }
 
     private sealed class Mailbox : IEmailSender

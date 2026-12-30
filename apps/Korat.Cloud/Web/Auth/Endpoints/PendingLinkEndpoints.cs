@@ -11,15 +11,15 @@ public static class PendingLinkEndpoints
     {
         app.MapGet("/api/auth/pending-link", (HttpContext ctx, IPendingLinkService pending) =>
         {
-            if (!ctx.Request.Cookies.TryGetValue(CanonicalSigninHandler.PendingLinkCookieName, out var raw))
-                return Results.NotFound();
-            var link = pending.TryRead(raw);
+            ctx.Response.Headers.CacheControl = "private, no-store";
+            var link = PendingLinkCookies.Read(ctx, pending);
             if (link is null) return Results.NotFound();
             return Results.Ok(new
             {
                 provider = link.Provider.ToString(),
                 email = link.Email,
                 displayName = link.DisplayName,
+                promptId = PendingLinkCookies.DisplayId(ctx, link),
                 // Where the console goes once the accounts are linked.
                 returnUrl = IsSafeReturnUrl.Check(link.ReturnUrl) ? link.ReturnUrl : "/app/",
             });
@@ -28,10 +28,12 @@ public static class PendingLinkEndpoints
         app.MapPost("/api/auth/pending-link/confirm",
             async (HttpContext ctx, IPendingLinkService pending, ISessionService sessions, Korat.Persistence.KoratDbContext db, ILogger<PendingLinkEndpointsLog> logger, TimeProvider time, CancellationToken ct) =>
         {
-            if (!ctx.Request.Cookies.TryGetValue(CanonicalSigninHandler.PendingLinkCookieName, out var raw))
+            if (!PendingLinkCookies.HasPrompt(ctx))
                 return Results.BadRequest(new { error = "no-pending-link" });
-            var link = pending.TryRead(raw);
+            var link = PendingLinkCookies.Read(ctx, pending);
             if (link is null) return Results.BadRequest(new { error = "expired" });
+            if (!PendingLinkCookies.MatchesDisplayedPrompt(ctx, link))
+                return Results.BadRequest(new { error = "replaced" });
 
             var primaryEmail = await db.Users
                 .Where(u => u.Id == link.ExistingUserId && u.Status == UserStatus.Active)
@@ -87,21 +89,17 @@ public static class PendingLinkEndpoints
                 Path = "/",
                 MaxAge = SessionService.SlidingWindow,
             });
-            // __Host- cookie delete requires Secure+Path=/ to be accepted by browser
-            ctx.Response.Cookies.Delete(CanonicalSigninHandler.PendingLinkCookieName, new CookieOptions
-            {
-                Path = "/", Secure = true, HttpOnly = true, SameSite = SameSiteMode.Lax,
-            });
+            PendingLinkCookies.Clear(ctx, link);
             return Results.NoContent();
         }).RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy)
           .RequireAntiforgeryValidation();
 
-        app.MapPost("/api/auth/pending-link/cancel", (HttpContext ctx) =>
+        app.MapPost("/api/auth/pending-link/cancel", (HttpContext ctx, IPendingLinkService pending) =>
         {
-            ctx.Response.Cookies.Delete(CanonicalSigninHandler.PendingLinkCookieName, new CookieOptions
-            {
-                Path = "/", Secure = true, HttpOnly = true, SameSite = SameSiteMode.Lax,
-            });
+            var link = PendingLinkCookies.Read(ctx, pending);
+            if (!PendingLinkCookies.MatchesDisplayedPrompt(ctx, link))
+                return Results.BadRequest(new { error = link is null ? "expired" : "replaced" });
+            PendingLinkCookies.Clear(ctx, link);
             return Results.NoContent();
         }).RequireRateLimiting(RateLimiterRegistration.AuthDefaultPolicy)
           .RequireAntiforgeryValidation();

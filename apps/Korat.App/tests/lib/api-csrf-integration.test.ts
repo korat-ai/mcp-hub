@@ -88,6 +88,34 @@ describe('CSRF header — GET requests', () => {
   });
 });
 
+describe('Pending account link headers', () => {
+  const promptId = '1a2b3c4d5e6f7890abcdef1234567890';
+  const path = '/api/auth/pending-link';
+
+  it('reads a fresh prompt without a decision or CSRF header', async () => {
+    setCsrfCookie(TEST_TOKEN);
+    server.use(http.get(path, ({ request }) => {
+      expect(request.headers.get('X-Korat-Link-Prompt')).toBeNull();
+      expect(request.headers.get('X-XSRF-TOKEN')).toBeNull();
+      return HttpResponse.json({ provider: 'MagicLink', email: 'fixture@example.test', displayName: null, promptId });
+    }));
+    expect((await api.auth.pendingLink.read(new AbortController().signal)).promptId).toBe(promptId);
+  });
+
+  it.each(['confirm', 'cancel'] as const)('sends the displayed prompt ID and CSRF header for %s, including legacy responses', async action => {
+    setCsrfCookie(TEST_TOKEN);
+    const headers: Array<[string | null, string | null]> = [];
+    server.use(http.post(`${path}/${action}`, ({ request }) => {
+      headers.push([request.headers.get('X-Korat-Link-Prompt'), request.headers.get('X-XSRF-TOKEN')]);
+      return new HttpResponse(null, { status: 204 });
+    }));
+    await api.auth.pendingLink[action](promptId);
+    await api.auth.pendingLink[action]();
+    await api.auth.pendingLink[action](null);
+    expect(headers).toEqual([[promptId, TEST_TOKEN], [null, TEST_TOKEN], [null, TEST_TOKEN]]);
+  });
+});
+
 // ── Content-Type header ────────────────────────────────────────────────────────
 
 describe('Content-Type header', () => {
