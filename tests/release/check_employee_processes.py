@@ -135,7 +135,8 @@ def child_failure(env: dict[str, str], method: str) -> str:
     if not re.fullmatch(
         rb"(?:writer-exit\.(?:pending|invoked|returned|confirmed)\.(?:on|off)|start-exit\.(?:reserved|invoked|committed|running)"
         rb"|recovery-(?:exit|resume)\.(?:held-)?(?:pending|skipped)) "
-        rb"|receiver-(?:exit|resume)\.(?:before|after|neighbors|open-index) ", checkpoint + separator,
+        rb"|receiver-(?:exit|resume)\.(?:before|after|neighbors|open-index) "
+        rb"|receiver-retry\.open-index ", checkpoint + separator,
     ) or not re.fullmatch(
         rb"(?:assertion|timeout|cancelled|exception|incomplete) "
         rb"(?:unknown|(?:Writer|Start|Recovery|Receiver)ExitChild\.cs:[0-9]{1,6})", detail,
@@ -277,7 +278,7 @@ def verify_receiver_exit(pair: Path) -> None:
         "before": b"confirmation-required",
         "after": b"completed-once",
         "neighbors": b"fresh-replies-original-pending",
-        "open-index": b"recovery-closed-index-confirmation-required",
+        "open-index": b"rechecked-closed-index-confirmation-required",
     })
 
 
@@ -332,6 +333,8 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
         print("Verified recovery in a new process for pending and skipped actions with released and expired claims", file=sys.stderr)
         print("Verified receiver recovery before and after the original drain confirmation", file=sys.stderr)
         print("Verified recovery closed the lost receiver index and kept confirmation pending", file=sys.stderr)
+        print("Verified a fresh worker retried the closed receiver at its due time without completing withdrawal",
+              file=sys.stderr)
         print("Verified fresh replies to the colleague and new approval while the original receiver stayed pending",
               file=sys.stderr)
     print(json.dumps(discovery, sort_keys=True, separators=(",", ":")))

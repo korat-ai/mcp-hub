@@ -106,7 +106,7 @@ public sealed partial class OrganizationPublicationWebTests
         await Task.Delay(Timeout.InfiniteTimeSpan, lifetime);
     }
 
-    private static async Task<int> ResumeReceiverExitAsync(string stage)
+    private static async Task<int> ResumeReceiverExitAsync(string stage, bool retry = false)
     {
         var ready = JsonSerializer.Deserialize<ReceiverExitReady>(await AwaitSignalAsync(ReceiverReadyFile(stage)))!;
         Assert.NotEqual(ready.Pid, Environment.ProcessId);
@@ -128,11 +128,13 @@ public sealed partial class OrganizationPublicationWebTests
                 Interlocked.Increment(ref closes);
                 return Task.FromResult(true);
             });
+        var followUp = stage == "open-index" && !retry;
         var runner = new MemberInvalidationRunner(new(factory),
             new(factory, _ => registry, Peer, (_, _) => throw new InvalidOperationException()),
             RecoveryPublications(factory, TimeProvider.System))
         {
-            CompletionEnabled = true, CompletionTimeout = TimeSpan.FromSeconds(10), RetryDelay = TimeSpan.FromHours(1)
+            CompletionEnabled = true, CompletionTimeout = TimeSpan.FromSeconds(10),
+            RetryDelay = followUp ? FirstReceiverRetry : TimeSpan.FromHours(1)
         };
 
         var confirmed = stage == "after";
@@ -153,7 +155,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(1, closes);
             Assert.Equal(confirmed ? (0, 1) : (1, 0), (pending, drained));
             Assert.Equal(confirmed, turn.Completed);
-            Assert.Null(await runner.RunOnceAsync(ct));
+            // On a slow host the short retry may already be due. Only a fresh worker may take it.
+            if (!followUp) Assert.Null(await runner.RunOnceAsync(ct));
             return 0;
         }
         throw new InvalidOperationException("The receiver recovery pass did not finish.");

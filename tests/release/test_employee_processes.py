@@ -71,7 +71,7 @@ def receiver_exit_fixture(pair):
     (pair / "receiver-exit.before").write_bytes(b"confirmation-required")
     (pair / "receiver-exit.after").write_bytes(b"completed-once")
     (pair / "receiver-exit.neighbors").write_bytes(b"fresh-replies-original-pending")
-    (pair / "receiver-exit.open-index").write_bytes(b"recovery-closed-index-confirmation-required")
+    (pair / "receiver-exit.open-index").write_bytes(b"rechecked-closed-index-confirmation-required")
 
 
 def discovery_fixture(rounds):
@@ -521,6 +521,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     self.assertNotIn("Verified receiver recovery", errors.getvalue())
                     self.assertNotIn("Verified recovery closed the lost receiver index", errors.getvalue())
                     self.assertNotIn("Verified fresh replies", errors.getvalue())
+                    self.assertNotIn("Verified a fresh worker retried", errors.getvalue())
                 else:
                     writer_exit.assert_called_once_with(pair)
                     start_exit.assert_called_once_with(pair)
@@ -530,6 +531,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     self.assertIn("Verified recovery in a new process for pending and skipped actions with released and expired claims\n", errors.getvalue())
                     self.assertIn("Verified receiver recovery before and after the original drain confirmation\n", errors.getvalue())
                     self.assertIn("Verified recovery closed the lost receiver index and kept confirmation pending\n", errors.getvalue())
+                    self.assertIn("Verified a fresh worker retried the closed receiver at its due time without completing withdrawal\n", errors.getvalue())
                     self.assertIn("Verified fresh replies to the colleague and new approval while the original receiver "
                                   "stayed pending\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
@@ -624,6 +626,11 @@ class EmployeeProcessTests(unittest.TestCase):
                             receipt.write_bytes((pair / f"receiver-exit.{other}").read_bytes())
                             self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected receiver exit confirmation for {stage}$")
                     receipt.write_bytes(expected)
+            receipt = pair / "receiver-exit.open-index"
+            receipt.write_bytes(b"recovery-closed-index-confirmation-required")
+            self.assert_rehearsal_rejects_receipt(pair, "^Unexpected receiver exit confirmation for open-index$")
+            receipt.write_bytes(b"rechecked-closed-index-confirmation-required")
+            runner.verify_receiver_exit(pair)
 
     def test_failure_cleans_both_processes_without_waiting(self):
         failed = Mock()
@@ -668,13 +675,16 @@ class EmployeeProcessTests(unittest.TestCase):
                            b"receiver-resume.neighbors timeout unknown",
                            b"receiver-exit.open-index incomplete unknown",
                            b"receiver-resume.open-index exception ReceiverExitChild.cs:116",
+                           b"receiver-retry.open-index incomplete unknown",
                            b"writer-exit.pending.off timeout WriterExitChild.cs:47",
                            b"start-exit.running assertion StartExitChild.cs:92",
                            b"recovery-exit.pending cancelled unknown",
                            b"recovery-resume.held-skipped exception RecoveryExitChild.cs:112"):
                 path.write_bytes(detail)
                 self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
-            for invalid in (detail + b"\nprivate", b"private " + detail, detail + b"\xff",
+            for invalid in (b"receiver-retry.before timeout unknown", b"receiver-retry.neighbors timeout unknown",
+                            b"receiver-retry.after timeout unknown", b"receiver-retry.other timeout unknown",
+                            detail + b"\nprivate", b"private " + detail, detail + b"\xff",
                             detail.replace(b"112", b"1" * 100), detail.replace(b"exception", b"private"),
                             detail.replace(b"held-skipped", b"private"), detail.replace(b"Recovery", b"/tmp/Recovery")):
                 path.write_bytes(invalid)
