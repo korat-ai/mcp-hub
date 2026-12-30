@@ -85,14 +85,12 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task<(TCheckpoint Ready, THistory History)> CheckProcessExitAsync<TCheckpoint, THistory>(
         string readyFile, string[] arguments,
         Func<TCheckpoint, KoratDbContext, IDbContextFactory<KoratDbContext>, CancellationToken, Task<THistory>> read,
-        bool previousVersion = false)
+        bool previousVersion = false, Func<Task, Task>? prepare = null)
         where TCheckpoint : IExitCheckpoint =>
         WithTestChildAsync(arguments, async (child, exit) =>
         {
-            var signal = AwaitSignalAsync(readyFile, 60);
-            if (await Task.WhenAny(signal, exit) == exit)
-                throw new InvalidOperationException($"Child exited before {readyFile}.");
-            var ready = JsonSerializer.Deserialize<TCheckpoint>(await signal)!;
+            if (prepare is not null) await prepare(exit);
+            var ready = JsonSerializer.Deserialize<TCheckpoint>(await AwaitSignalAsync(readyFile, 60, exit))!;
             Assert.Equal(child.Id, ready.Pid);
             Assert.NotEqual(Environment.ProcessId, ready.Pid);
             var before = await ReadExitSnapshotAsync(ready, read);
