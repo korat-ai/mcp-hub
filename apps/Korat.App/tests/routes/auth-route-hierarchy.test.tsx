@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { routeTree } from '@/routeTree.gen'
 import { ThemeProvider } from '@/components/layout/ThemeProvider'
 import { server } from '../setup'
+import { catchPageLoads } from '../test-utils'
 
 const PENDING_LINK = {
   provider: 'google',
@@ -96,23 +97,12 @@ describe('authentication in the generated route hierarchy', () => {
     )
   })
 
-  it('confirms a pending link and clears the cached 401 before entering the app', async () => {
-    let signedIn = false
-    let authenticatedReads = 0
+  it('confirms a pending link and loads the app anew, without the cached 401', async () => {
+    const loaded = catchPageLoads()
     server.use(
-      http.get('/api/space', () => {
-        if (!signedIn) return new HttpResponse(null, { status: 401 })
-        authenticatedReads++
-        return HttpResponse.json({
-          id: { value: 'default' }, displayName: 'Test Space',
-          nodes: [], mcpServers: [], pendingAccessRequests: [],
-        })
-      }),
-      http.get('/api/auth/pending-link', () => HttpResponse.json(PENDING_LINK)),
-      http.post('/api/auth/pending-link/confirm', () => {
-        signedIn = true
-        return new HttpResponse(null, { status: 204 })
-      }),
+      http.get('/api/space', () => new HttpResponse(null, { status: 401 })),
+      http.get('/api/auth/pending-link', () => HttpResponse.json({ ...PENDING_LINK, returnUrl: '/app/grants' })),
+      http.post('/api/auth/pending-link/confirm', () => new HttpResponse(null, { status: 204 })),
       http.get('/api/auth/me', () => new HttpResponse(null, { status: 401 })),
       http.get('/api/version', () => HttpResponse.json({ version: 'test' })),
     )
@@ -121,8 +111,8 @@ describe('authentication in the generated route hierarchy', () => {
 
     await user.click(await screen.findByRole('button', { name: /yes, link my accounts/i }))
 
-    await waitFor(() => expect(authenticatedReads).toBeGreaterThan(0))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/'))
+    await waitFor(() => expect(loaded).toEqual([['/app/grants']]))
+    expect(router.state.location.pathname).toBe('/signin/link-confirm')
     expect(screen.queryByRole('heading', { name: /sign in to korat/i })).toBeNull()
   })
 

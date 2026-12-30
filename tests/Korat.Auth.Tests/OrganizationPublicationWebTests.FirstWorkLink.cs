@@ -7,6 +7,7 @@ using Korat.Domain.Auth;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing.Handlers;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
@@ -75,10 +76,11 @@ public sealed partial class OrganizationPublicationWebTests
         return attempt;
     }
 
-    private static async Task<HttpResponseMessage> LinkRequestAsync(HttpClient browser, string? attempt, string action = "")
+    private static async Task<HttpResponseMessage> LinkRequestAsync(HttpClient browser, string? attempt, string action = "", string? promptId = null)
     {
         using var request = new HttpRequestMessage(action == "" ? HttpMethod.Get : HttpMethod.Post, LinkApi + action);
         if (attempt is not null) request.Headers.Add(AttemptHeader, attempt);
+        if (promptId is not null) request.Headers.Add("X-Korat-Link-Prompt", promptId);
         if (action != "") request.Headers.Add(CsrfHeader, await browser.GetStringAsync("/test/csrf"));
         return await browser.SendAsync(request);
     }
@@ -107,6 +109,13 @@ public sealed partial class OrganizationPublicationWebTests
             using var b = LinkBrowser(next, jar);
             var original = ConsentUrl();
             var attempt = await BeginLinkAsync(first, a, original);
+            // The browser carries the attempt identifier. The original app request stays on the server.
+            var cookieContext = new DefaultHttpContext();
+            cookieContext.Request.Headers.Cookie = jar.GetCookieHeader(new Uri(ConsentOrigin));
+            cookieContext.Request.Headers[AttemptHeader] = attempt;
+            var cookie = PendingLinkCookies.Read(cookieContext, next.Services.GetRequiredService<IPendingLinkService>());
+            Assert.Equal(Guid.Parse(attempt), cookie!.WorkAppAttempt);
+            Assert.Null(cookie.ReturnUrl);
             await using var db = Database(next);
             using var prompt = await LinkRequestAsync(b, attempt);
             Assert.Equal(OK, prompt.StatusCode);
@@ -114,6 +123,8 @@ public sealed partial class OrganizationPublicationWebTests
             using var description = await prompt.Content.ReadFromJsonAsync<JsonDocument>();
             Assert.Equal("KoratSso", description!.RootElement.GetProperty("provider").GetString());
             Assert.False(description.RootElement.TryGetProperty("workReturnUrl", out _));
+            Assert.False(description.RootElement.TryGetProperty("returnUrl", out _));
+            Assert.False(description.RootElement.TryGetProperty("promptId", out _));
             Assert.Single(await db.ExternalLogins.AsNoTracking().ToListAsync());
             using var confirmation = await LinkRequestAsync(b, attempt, "/confirm");
             Assert.Equal(OK, confirmation.StatusCode);
@@ -222,7 +233,12 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal("/app/signin/link-confirm", await ChooseWorkAsync(host, browser, "/app/"));
             using var prompt = await LinkRequestAsync(browser, null);
             Assert.Equal(OK, prompt.StatusCode);
-            using var confirmed = await LinkRequestAsync(browser, null, "/confirm");
+            var profile = await prompt.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.False(profile.TryGetProperty("workReturnUrl", out _));
+            Assert.False(profile.TryGetProperty("returnUrl", out _));
+            var promptId = profile.GetProperty("promptId").GetString();
+            Assert.True(Guid.TryParseExact(promptId, "N", out _));
+            using var confirmed = await LinkRequestAsync(browser, null, "/confirm", promptId);
             Assert.Equal(NoContent, confirmed.StatusCode);
             // The account session after a personal confirmation carries no work proof.
             // This second signed-in entry point also offers fresh work sign-in.

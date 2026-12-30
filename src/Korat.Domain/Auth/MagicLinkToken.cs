@@ -20,4 +20,6 @@ public sealed record MagicLinkToken
     public string? IssuedUaHash { get; init; }
     public string? ConsumedFromIp { get; init; }
     public string? ConsumedUaHash { get; init; }
+    /// <summary>The console page to open after sign-in. Null opens the Overview, as in rows an older Hub wrote.</summary>
+    public string? ReturnPath { get; init; }
 }

@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { usePendingLink, useConfirmPendingLink, useCancelPendingLink } from '@/hooks/usePendingLink'
 import { useMessages } from '@/i18n'
 import { signinMessages } from '@/i18n/signin'
-import { ApiError } from '@/lib/api'
+import { ApiError, apiErrorCode } from '@/lib/api'
 import { queryKeys } from '@/lib/queryKeys'
 
 export const Route = createFileRoute('/signin/link-confirm')({
@@ -14,14 +14,8 @@ export const Route = createFileRoute('/signin/link-confirm')({
 /** Exported for test harness — allows mounting LinkConfirmPage in a minimal router. */
 export { LinkConfirmPage }
 
-function isUnavailableLink(error: unknown): boolean {
-  if (!(error instanceof ApiError) || error.status !== 400) return false
-  try {
-    const code = (JSON.parse(error.body) as { error?: unknown } | null)?.error
-    return code === 'expired' || code === 'no-pending-link'
-  } catch {
-    return false
-  }
+function isUnavailableLink(code: unknown): boolean {
+  return code === 'expired' || code === 'no-pending-link' || code === 'replaced'
 }
 
 function LinkConfirmPage() {
@@ -129,9 +123,23 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
   const confirm = useConfirmPendingLink(attempt, view, onWorkConfirmed)
   const cancel = useCancelPendingLink(attempt, view)
 
-  // A previous successful read can remain cached after a failed or paused recheck.
-  // Never show the previous account details or confirmation during that interval.
-  if (pending.isFetching) {
+  const confirmCode = apiErrorCode(confirm.error, 400)
+  const cancelCode = apiErrorCode(cancel.error, 400)
+  const expiredConfirm = isUnavailableLink(confirmCode)
+  const expiredCancel = isUnavailableLink(cancelCode) &&
+    (attempt !== null || cancel.variables?.promptId != null || cancelCode === 'replaced')
+  const expired = expiredConfirm || expiredCancel
+  const replaced = (expiredConfirm && confirmCode === 'replaced') || (expiredCancel && cancelCode === 'replaced')
+
+  const decision = expiredConfirm || confirm.isPending || confirm.isSuccess ? confirm.variables
+    : expiredCancel || cancel.isPending || cancel.isSuccess ? cancel.variables : undefined
+  const promptChanged = !attempt && decision !== undefined && (
+    pending.data?.promptId !== decision.promptId || pending.data?.returnUrl !== decision.returnUrl
+  )
+
+  // A recheck can replace a prompt while a decision is being submitted.
+  // Keep its new details hidden until the old decision has an outcome.
+  if (!expired && (pending.isFetching || promptChanged)) {
     return (
       <div className="signin-result">
         <p role="status" className="text-muted-foreground text-sm">{t.linkLoading}</p>
@@ -139,10 +147,18 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
     )
   }
 
-  const expired = isUnavailableLink(confirm.error) || (attempt !== null && isUnavailableLink(cancel.error))
+  function backToSignIn() {
+    if (isCurrentLocation()) {
+      void navigate({
+        to: '/signin',
+        search: { returnUrl: attempt || replaced || promptChanged ? undefined : pending.data?.returnUrl ?? undefined },
+      })
+    }
+  }
+
   if (!pending.isSuccess || pending.isPaused || !pending.data || expired) {
-    const loadFailed = pending.isPaused || (pending.isError &&
-      !(pending.error instanceof ApiError && pending.error.status === 404))
+    const loadFailed = !expired && (pending.isPaused || (pending.isError &&
+      !(pending.error instanceof ApiError && pending.error.status === 404)))
     if (attempt && (expired || !loadFailed)) return <WorkLinkUnavailable />
     return (
       <div className="signin-result">
@@ -151,7 +167,7 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
           <p role={expired || loadFailed ? 'alert' : undefined} className="text-muted-foreground text-sm">
             {expired ? t.linkExpired : loadFailed ? t.linkLoadFailedHint : t.noPendingLink}
           </p>
-          <Button variant="outline" onClick={() => void navigate({ to: '/signin' })}>{t.backToSignIn}</Button>
+          <Button variant="outline" onClick={backToSignIn}>{t.backToSignIn}</Button>
           {loadFailed && (
             <Button onClick={() => void pending.refetch()} disabled={pending.isFetching}>{t.retry}</Button>
           )}
@@ -160,23 +176,23 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
     )
   }
 
-  const { provider, email, displayName } = pending.data
+  const { provider, email, displayName, returnUrl, promptId } = pending.data
+  const providerLabel = provider === 'KoratSso' ? t.workAccountProvider : provider === 'MagicLink' ? t.email : provider
+  const busy = confirm.isPending || confirm.isSuccess || cancel.isPending || cancel.isSuccess
 
   function handleConfirm() {
     if (!isCurrentLocation()) return
-    confirm.mutate(undefined, {
+    confirm.mutate(attempt ? undefined : { promptId, returnUrl }, {
       onSuccess: () => {
-        if (!attempt && isCurrentLocation()) void navigate({ to: '/' })
+        if (!attempt && isCurrentLocation()) window.location.replace(returnUrl ?? '/app/')
       },
     })
   }
 
   function handleCancel() {
     if (!isCurrentLocation()) return
-    cancel.mutate(undefined, {
-      onSuccess: () => {
-        if (isCurrentLocation()) void navigate({ to: '/signin' })
-      },
+    cancel.mutate(attempt ? undefined : { promptId, returnUrl }, {
+      onSuccess: backToSignIn,
     })
   }
 
@@ -193,7 +209,7 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
         <dl className="min-w-0 rounded-lg border border-border bg-muted/40 p-4 space-y-3 text-sm">
           <div className="grid gap-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             <dt className="text-muted-foreground">{t.newProvider}</dt>
-            <dd className={`font-medium [overflow-wrap:anywhere] sm:text-right ${provider === 'KoratSso' ? '' : 'capitalize'}`}>{provider === 'KoratSso' ? t.workAccountProvider : provider}</dd>
+            <dd className={`font-medium [overflow-wrap:anywhere] sm:text-right ${providerLabel === provider ? 'capitalize' : ''}`}>{providerLabel}</dd>
           </div>
           <div className="grid gap-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             <dt className="text-muted-foreground">{t.email}</dt>
@@ -211,15 +227,15 @@ function LinkConfirmView({ attempt, isCurrentLocation, onWorkConfirmed }: {
           <Button
             className="w-full min-h-11 h-auto whitespace-normal px-4 py-2"
             onClick={handleConfirm}
-            disabled={confirm.isPending || cancel.isPending}
+            disabled={busy}
           >
-            {confirm.isPending ? t.linking : t.confirmLink}
+            {confirm.isPending || confirm.isSuccess ? t.linking : t.confirmLink}
           </Button>
           <Button
             variant="outline"
             className="w-full min-h-11 h-auto whitespace-normal px-4 py-2"
             onClick={handleCancel}
-            disabled={confirm.isPending || cancel.isPending}
+            disabled={busy}
           >
             {cancel.isPending ? t.cancelling : t.cancel}
           </Button>

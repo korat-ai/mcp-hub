@@ -101,18 +101,47 @@ describe('SignIn page', () => {
   })
 
   it.each([
+    ['/app/approve/r1', '/app/approve/r1'],
+    ['/app/grants?filter=active#section', '/app/grants'],
+    ['/app/account/sharing?invite=fixture#fixture', '/app/account/sharing'],
+    ['/app/', '/app/'],
+    ['/app', undefined],
+  ])('sends only the console path with the email request (%s)', async (returnUrl, expected) => {
+    let body: unknown
+    server.use(http.post('/signin/magic-link', async ({ request }) => {
+      body = await request.json()
+      return new HttpResponse(null, { status: 204 })
+    }))
+    const user = userEvent.setup()
+    renderSignIn(`/signin?${new URLSearchParams({ returnUrl })}`)
+    await user.type(await screen.findByLabelText(/email address/i), 'test@example.com')
+    expect(screen.queryByText(/opens the Overview/)).toBeNull()
+    await user.click(screen.getByRole('button', { name: /send sign-in link/i }))
+    expect(await screen.findByText(/a sign-in link is on its way/i)).toBeInTheDocument()
+    expect(screen.queryByText(/opens the Overview/)).toBeNull()
+    expect(body).toEqual(expected ? { email: 'test@example.com', returnUrl: expected } : { email: 'test@example.com' })
+  })
+
+  it.each([
     ['en', /GitHub and Google bring you back.*The email link opens the Overview/, 'Email address', 'Send sign-in link', /The link opens the Overview/],
     ['ru', /GitHub или Google вы вернётесь.*Ссылка из письма откроет обзор/, 'Адрес электронной почты', 'Отправить ссылку для входа', /Ссылка откроет обзор/],
     ['es', /GitHub o Google volverás.*El enlace del correo abre el resumen/, 'Dirección de correo electrónico', 'Enviar enlace de acceso', /El enlace abre el resumen/],
-  ] as const)('promises a return only for the providers that make it (%s)', async (locale, before, email, submit, after) => {
+  ] as const)('keeps application consent requests out of the email request (%s)', async (locale, before, email, submit, after) => {
     setLanguage(locale)
+    let body: unknown
+    server.use(http.post('/signin/magic-link', async ({ request }) => {
+      body = await request.json()
+      return new HttpResponse(null, { status: 204 })
+    }))
     const user = userEvent.setup()
-    renderSignIn('/signin?returnUrl=%2Fapp%2Fapprove%2Fr1')
+    const returnUrl = '/connect/authorize?client_id=fixture&state=fixture'
+    renderSignIn(`/signin?${new URLSearchParams({ returnUrl })}`)
 
     expect(await screen.findByText(before)).toBeInTheDocument()
     await user.type(screen.getByLabelText(email), 'test@example.com')
     await user.click(screen.getByRole('button', { name: submit }))
     expect(await screen.findByText(after)).toBeInTheDocument()
+    expect(body).toEqual({ email: 'test@example.com' })
   })
 
   it.each([
