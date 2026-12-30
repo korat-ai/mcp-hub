@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Korat.Cloud.Gateways.Admission;
+using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Auth.Services;
 using Korat.Domain;
@@ -17,6 +18,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Korat.Persistence;
 
 namespace Korat.Cloud.IntegrationTests;
 
@@ -59,6 +61,15 @@ public sealed class HttpServerEditTests(KoratIntegrationFixture fixture) : IClas
         Assert.Equal(stays ? SessionStatus.Active : SessionStatus.Closed, session.Status);
         if (stays) Assert.IsType<AdmissionResult.Opened>(await AdmitAsync(r, id));
         else Assert.IsType<AdmissionResult.Pending>(await AdmitAsync(r, id));
+
+        using var scope = fixture.Factory.Services.CreateScope();
+        var report = Assert.Single(scope.ServiceProvider.GetRequiredService<KoratDbContext>().AuditEvents.AsEnumerable(),
+            e => e.Action == AuditActions.McpServerPatch && e.TargetId == id.Value).DetailsJson!;
+        using var details = JsonDocument.Parse(report);
+        Assert.Equal((sent.ContainsKey("displayName"), sent.ContainsKey("secret"), stays ? 0 : 1),
+            (details.RootElement.GetProperty("nameChanged").GetBoolean(), details.RootElement.GetProperty("secretChanged").GetBoolean(),
+                details.RootElement.GetProperty("terminatedSessions").GetInt32()));
+        Assert.DoesNotContain("synthetic-key", report);
     }
 
     /// <summary>A name can only be refused after everything else has been checked, and still nothing may change.</summary>
