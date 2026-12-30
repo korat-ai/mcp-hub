@@ -362,12 +362,12 @@ esac""")
         def check(rows, required=required):
             definitions = "".join(
                 f'<UnitTest id="{number}" name="{defined}">'
-                f'<TestMethod className="{defined.partition("(")[0].rpartition(".")[0]}" /></UnitTest>'
-                for number, (defined, _) in enumerate(rows)
+                f'<TestMethod className="{ran.rpartition(".")[0]}" name="{ran.rpartition(".")[2]}" /></UnitTest>'
+                for number, (ran, defined, _) in enumerate(rows)
             )
             results = "".join(
                 f'<UnitTestResult testId="{number}" testName="{reported}" outcome="Passed" />'
-                for number, (_, reported) in enumerate(rows)
+                for number, (_, _, reported) in enumerate(rows)
             )
             report.write_text(
                 f'<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'
@@ -375,19 +375,23 @@ esac""")
             )
             check_trx(report, required)
 
-        complete = [(title, title) for title in titles]
+        complete = [(title.partition("(")[0], title, title) for title in titles]
         check(complete)
         # Windows runs only the first class.
         check(complete[:2], {"Korat.Cli.Tests.ConnectorOutputTests"})
         for number, title in enumerate(titles):
             others = complete[:number] + complete[number + 1:]
             twin = titles[number ^ 1]
+            method = title.partition("(")[0]
+            other_class, other_method = complete[number ^ 2][0].rpartition(".")[::2]
             for name, rows in {
                 "missing": others,
-                "replaced by its twin": others + [(twin, twin)],
-                "reported as its twin": others + [(title, twin)],
-                "defined as its twin": others + [(twin, title)],
-                "reported twice": complete + [(title, title)],
+                "replaced by its twin": others + [(method, twin, twin)],
+                "reported as its twin": others + [(method, title, twin)],
+                "defined as its twin": others + [(method, twin, title)],
+                "reported twice": complete + [(method, title, title)],
+                "another method ran": others + [(f"{method.rpartition('.')[0]}.{other_method}", title, title)],
+                "another class ran": others + [(f"{other_class}.{method.rpartition('.')[2]}", title, title)],
             }.items():
                 with self.subTest(title=title, rows=name), self.assertRaises(ValueError):
                     check(rows)

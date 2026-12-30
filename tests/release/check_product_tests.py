@@ -54,12 +54,13 @@ CASES = {
 def check_trx(path: Path, required: set[str]) -> None:
     root = ET.parse(path).getroot()
     definitions = {}
-    titles = {}
+    cases = {}
     for test in root.findall("./{*}TestDefinitions/{*}UnitTest"):
         method = test.find("{*}TestMethod")
         if method is not None:
-            definitions[test.attrib["id"]] = method.attrib["className"].split(",")[0]
-            titles[test.attrib["id"]] = test.get("name")
+            name = method.attrib["className"].split(",")[0]
+            definitions[test.attrib["id"]] = name
+            cases[test.attrib["id"]] = (f"{name}.{method.get('name')}", test.get("name"))
 
     passed = Counter()
     rows = Counter()
@@ -68,8 +69,8 @@ def check_trx(path: Path, required: set[str]) -> None:
         if name not in required or result.get("outcome") != "Passed":
             raise ValueError(f"{path.name} has an unexpected result for {name}: {result.get('outcome')}")
         passed[name] += 1
-        # The definition and the result name the same case, so neither can stand in for another one.
-        rows[titles[result.attrib["testId"]], result.get("testName")] += 1
+        # What ran, its title and the title of the result. All have to name the same case.
+        rows[(*cases[result.attrib["testId"]], result.get("testName"))] += 1
     missing = required.difference(passed)
     if missing:
         raise ValueError(f"{path.name} lacks passing results for {', '.join(sorted(missing))}")
@@ -77,7 +78,7 @@ def check_trx(path: Path, required: set[str]) -> None:
         if method.rpartition(".")[0] not in required:
             continue
         for title in (f"{method}({values})" for values in arguments):
-            if rows[title, title] != 1:
+            if rows[method, title, title] != 1:
                 raise ValueError(f"{path.name} needs one passing result for {title}")
     for name, count in sorted(passed.items()):
         print(f"{name} passed {count} cases")
