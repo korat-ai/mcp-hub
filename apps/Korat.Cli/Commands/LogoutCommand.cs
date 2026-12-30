@@ -53,6 +53,8 @@ public static class LogoutCommand
 
         if (!store.Exists)
         {
+            // A login that was interrupted may have left its tokens beside the file.
+            await store.DeleteAsync();
             await output.WriteLineAsync("Not logged in — no credentials found.");
             return true;
         }
