@@ -17,9 +17,9 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<int> PrepareReceiverExitAsync(string stage)
     {
-        if (stage == "neighbors")
+        if (stage == "neighbors" || IsTransferExit(stage))
         {
-            var plan = JsonSerializer.Deserialize<ReceiverNeighborPlan>(await AwaitSignalAsync("neighbors.plan"))!;
+            var plan = JsonSerializer.Deserialize<ReceiverNeighborPlan>(await AwaitSignalAsync($"{stage}.plan"))!;
             Assert.Matches("^korat_orleans_[0-9a-f]{32}$", plan.Database);
             var address = new NpgsqlConnectionStringBuilder(RequireProcessFixture()) { Database = plan.Database, Pooling = false };
             var clock = new ReviewClock { Now = plan.Now };
@@ -29,6 +29,8 @@ public sealed partial class OrganizationPublicationWebTests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var receiver = Assert.IsType<MemberReceiverReservation>(await policy.ReserveReceiverAsync(
                 plan.Pin, new(plan.Consumer), MintIntentHandle(), deadline.Token));
+            if (IsTransferExit(stage))
+                return await HoldClaimedTransferAsync(stage, plan, receiver, databases, deadline.Token);
             await HoldReceiverExitAsync(stage, receiver, databases, databases, plan.Pin.ActivationId, async () =>
             {
                 Signal("neighbors.registered", "active");
@@ -138,8 +140,11 @@ public sealed partial class OrganizationPublicationWebTests
         };
 
         var confirmed = stage == "after";
+        var claimed = IsTransferExit(stage);
         var pending = 0;
         var drained = 0;
+        var transfers = 0;
+        var terminals = 0;
         for (var page = 0; page < 5; page++)
         {
             var turn = Assert.IsType<MemberInvalidationRunner.Turn>(await runner.RunOnceAsync(ct));
@@ -147,13 +152,19 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal((ready.Organization, ready.Activation), (turn.OrganizationId, turn.ActivationId));
             // The runner catches failed close calls. Do not let an unexpected
             // call against a live neighbor disappear into a pending result.
-            Assert.Equal(0, turn.Page.Unknown);
+            // An admitted backend counts as a pending child even when its session is terminal.
+            // Its opening must still have both the original receiver and the unfinished transfer.
+            Assert.Equal(claimed ? turn.Page.PendingTransfers : 0, turn.Page.Unknown);
+            Assert.Equal(0, turn.Page.UnknownTransfers);
+            transfers += turn.Page.PendingTransfers;
+            terminals += turn.Page.StoredTerminal;
             Assert.Equal(0, turn.Page.BackendAttempts);
             pending += turn.Page.PendingReceivers;
             drained += turn.Page.DrainedReceivers;
             if (!turn.PassEnded) continue;
             Assert.Equal(1, closes);
             Assert.Equal(confirmed ? (0, 1) : (1, 0), (pending, drained));
+            Assert.Equal(claimed ? (1, 1) : (0, 0), (transfers, terminals));
             Assert.Equal(confirmed, turn.Completed);
             // On a slow host the short retry may already be due. Only a fresh worker may take it.
             if (!followUp) Assert.Null(await runner.RunOnceAsync(ct));

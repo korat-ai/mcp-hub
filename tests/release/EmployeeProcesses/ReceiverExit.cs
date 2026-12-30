@@ -74,7 +74,7 @@ public sealed partial class OrganizationPublicationWebTests
         ReceiverExitReady ready, KoratDbContext db, string stage, bool resumed, CancellationToken ct,
         TimeSpan? expectedDelay = null, DateTimeOffset? retryDueAt = null)
     {
-        var neighbors = stage == "neighbors";
+        var neighbors = stage == "neighbors" || IsTransferExit(stage);
         var confirmed = stage == "after";
         var opening = await db.Set<MemberHandleIntent>().AsNoTracking()
             .SingleAsync(h => !neighbors || h.ActivationId == ready.Activation, ct);
@@ -89,9 +89,12 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.NotNull(receiver.StartedAt);
         Assert.Null(receiver.BlockedAt);
         Assert.Equal(confirmed, receiver.DrainedAt.HasValue);
-        Assert.False(await db.Set<MemberBackendIntent>().AnyAsync(b => !neighbors || b.Handle == ready.Handle, ct));
         Assert.False(await db.Set<MemberResponseWrite>().AnyAsync(ct));
-        Assert.False(await db.Set<MemberTransferAttempt>().AnyAsync(ct));
+        if (!IsTransferExit(stage))
+        {
+            Assert.False(await db.Set<MemberBackendIntent>().AnyAsync(b => !neighbors || b.Handle == ready.Handle, ct));
+            Assert.False(await db.Set<MemberTransferAttempt>().AnyAsync(ct));
+        }
 
         var check = await db.Set<MemberInvalidationObservation>().AsNoTracking().SingleOrDefaultAsync(ct);
         if (resumed && confirmed)

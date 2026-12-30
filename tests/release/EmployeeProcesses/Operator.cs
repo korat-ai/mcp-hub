@@ -143,6 +143,7 @@ public sealed partial class OrganizationPublicationWebTests
         await CheckStartExitAsync();
         await CheckRecoveryExitAsync();
         await CheckReceiverExitAsync();
+        foreach (var sample in TransferLossCases) await CheckTransferExitAsync(sample);
     }
 
     // A private third process exits after the UPDATE and before COMMIT. The
@@ -172,7 +173,8 @@ public sealed partial class OrganizationPublicationWebTests
         RequireProcessFixture();
         if (args is ["receiver-retry", "open-index"])
             return await ObserveChildAsync(args, () => ResumeReceiverExitAsync(args[1], retry: true));
-        if (args is ["receiver-exit" or "receiver-resume", "before" or "after" or "neighbors" or "open-index"])
+        if (args is ["receiver-exit" or "receiver-resume", var receiverStage] &&
+            (receiverStage is "before" or "after" or "neighbors" or "open-index" || IsTransferExit(receiverStage)))
             return await ObserveChildAsync(args, () => args[0] == "receiver-exit"
                 ? PrepareReceiverExitAsync(args[1])
                 : ResumeReceiverExitAsync(args[1]));

@@ -158,6 +158,24 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   peer in both cases. Without the receipt, the owner still sees a pending
   confirmation with a scheduled retry. With it, exactly one completion event
   is recorded.
+- [Loss during an admitted write](../../tests/release/EmployeeProcesses/TransferExit.cs)
+  uses a [child process](../../tests/release/EmployeeProcesses/TransferExitChild.cs)
+  with a simulated NATS inbox and the receiver's normal frame handler. The
+  first frame reaches a writer that never returns. The second remains in
+  the same inbox. The owner revokes the approval in one run and the employee
+  withdraws it in another. The backend ends and the index closes. The
+  child verifies that only one write began and the original second frame
+  is still queued before it signals readiness.
+  The supervisor checks the two PostgreSQL attempts before revocation,
+  before and after process loss, and after a new worker runs. The first
+  retains its claim and cannot be claimed again. The second has no claim.
+  Neither has a final outcome. A terminal session and a successful close
+  from a simulated peer cannot replace the missing drain receipt. The
+  owner still has a pending retry and no completion event. A colleague
+  receives distinct frames on one local route throughout. A new approval
+  for the original employee receives only fresh frames on another route
+  before and after recovery. Neither run uses a network broker or observes
+  a device displaying a reply.
 - In the open-index case, the employee withdraws access while the original
   route is active. The supervisor reads the open registration and missing
   receiver receipt from PostgreSQL on both sides of the child's forced exit.

@@ -74,6 +74,11 @@ def receiver_exit_fixture(pair):
     (pair / "receiver-exit.open-index").write_bytes(b"rechecked-closed-index-confirmation-required")
 
 
+def transfer_exit_fixture(pair):
+    (pair / "transfer-exit.claimed").write_bytes(b"owner-revoked-first-unfinished-next-unclaimed-peer-and-fresh-replied")
+    (pair / "transfer-exit.claimed-withdraw").write_bytes(b"withdrawn-first-unfinished-next-unclaimed-peer-and-fresh-replied")
+
+
 def discovery_fixture(rounds):
     result = {"rounds": rounds}
     for mode in ("off", "on"):
@@ -490,6 +495,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     start_exit_fixture(pair)
                     recovery_exit_fixture(pair)
                     receiver_exit_fixture(pair)
+                    transfer_exit_fixture(pair)
                 build = Mock()
                 build.wait.return_value = 0
                 output = io.StringIO()
@@ -522,6 +528,7 @@ class EmployeeProcessTests(unittest.TestCase):
                     self.assertNotIn("Verified recovery closed the lost receiver index", errors.getvalue())
                     self.assertNotIn("Verified fresh replies", errors.getvalue())
                     self.assertNotIn("Verified a fresh worker retried", errors.getvalue())
+                    self.assertNotIn("Verified owner revocation and withdrawal during claimed transfer", errors.getvalue())
                 else:
                     writer_exit.assert_called_once_with(pair)
                     start_exit.assert_called_once_with(pair)
@@ -534,6 +541,8 @@ class EmployeeProcessTests(unittest.TestCase):
                     self.assertIn("Verified a fresh worker retried the closed receiver at its due time without completing withdrawal\n", errors.getvalue())
                     self.assertIn("Verified fresh replies to the colleague and new approval while the original receiver "
                                   "stayed pending\n", errors.getvalue())
+                    self.assertIn("Verified owner revocation and withdrawal during claimed transfer left the first unfinished "
+                                  "and next unclaimed, with replies to the peer control and fresh request\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
                 self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
@@ -632,6 +641,30 @@ class EmployeeProcessTests(unittest.TestCase):
             receipt.write_bytes(b"rechecked-closed-index-confirmation-required")
             runner.verify_receiver_exit(pair)
 
+    def test_claimed_transfer_exit_requires_its_own_result(self):
+        with TemporaryDirectory() as directory:
+            pair = Path(directory)
+            writer_exit_fixture(pair)
+            start_exit_fixture(pair)
+            recovery_exit_fixture(pair)
+            receiver_exit_fixture(pair)
+            transfer_exit_fixture(pair)
+            stages = ("claimed", "claimed-withdraw")
+            for stage in stages:
+                with self.subTest(stage=stage):
+                    receipt = pair / f"transfer-exit.{stage}"
+                    expected = receipt.read_bytes()
+                    receipt.unlink()
+                    self.assert_rehearsal_rejects_receipt(pair, f"^Missing transfer exit confirmation for {stage}$")
+                    (pair / f"receiver-exit.{stage}.ready").write_bytes(expected)
+                    self.assert_rehearsal_rejects_receipt(pair, f"^Missing transfer exit confirmation for {stage}$")
+                    other = stages[1] if stage == stages[0] else stages[0]
+                    for value in (expected + b"\n", (pair / f"transfer-exit.{other}").read_bytes(),
+                                  (pair / "receiver-exit.neighbors").read_bytes()):
+                        receipt.write_bytes(value)
+                        self.assert_rehearsal_rejects_receipt(pair, f"^Unexpected transfer exit confirmation for {stage}$")
+                    receipt.write_bytes(expected)
+
     def test_failure_cleans_both_processes_without_waiting(self):
         failed = Mock()
         failed.poll.return_value = 1
@@ -676,6 +709,11 @@ class EmployeeProcessTests(unittest.TestCase):
                            b"receiver-exit.open-index incomplete unknown",
                            b"receiver-resume.open-index exception ReceiverExitChild.cs:116",
                            b"receiver-retry.open-index incomplete unknown",
+                           b"receiver-exit.claimed timeout TransferExitChild.cs:43",
+                           b"receiver-resume.claimed assertion TransferExitChild.cs:89",
+                           b"receiver-resume.claimed incomplete unknown",
+                           b"receiver-exit.claimed-withdraw assertion TransferExitChild.cs:43",
+                           b"receiver-resume.claimed-withdraw exception TransferExitChild.cs:89",
                            b"writer-exit.pending.off timeout WriterExitChild.cs:47",
                            b"start-exit.running assertion StartExitChild.cs:92",
                            b"recovery-exit.owner-pending assertion RecoveryExitChild.cs:21",
@@ -686,6 +724,14 @@ class EmployeeProcessTests(unittest.TestCase):
                 self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
             for invalid in (b"receiver-retry.before timeout unknown", b"receiver-retry.neighbors timeout unknown",
                             b"receiver-retry.after timeout unknown", b"receiver-retry.other timeout unknown",
+                            b"receiver-retry.claimed timeout unknown", b"transfer-exit.claimed timeout unknown",
+                            b"receiver-exit.claimed.other timeout unknown",
+                            b"receiver-retry.claimed-withdraw timeout unknown",
+                            b"receiver-exit.claimed-withdraw.other timeout unknown",
+                            b"receiver-resume.claimed-withdrawn timeout unknown",
+                            b"receiver-resume.claimed timeout /tmp/TransferExitChild.cs:43",
+                            b"receiver-exit.claimed timeout TransferExitChild.cs:1234567",
+                            b"receiver-exit.claimed timeout OtherExitChild.cs:43",
                             detail + b"\nprivate", b"private " + detail, detail + b"\xff",
                             detail.replace(b"112", b"1" * 100), detail.replace(b"exception", b"private"),
                             detail.replace(b"held-skipped", b"private"), detail.replace(b"Recovery", b"/tmp/Recovery")):
