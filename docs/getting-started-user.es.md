@@ -177,24 +177,32 @@ actualiza la lista. La decisión guardada sigue vigente.
 
 ## Conecta un cliente a tu Espacio
 
-1. Como propietario, abre **Instrucciones para conectar el Espacio** desde un
-   resultado compatible en **Tus servicios**. También puedes abrir
-   **Servidores MCP → Conecta un cliente MCP a este Espacio**. Copia la URL del
-   Espacio y agrégala a Codex u otro cliente MCP como servidor remoto
-   **Streamable HTTP** con OAuth. Los clientes que solo admiten stdio no
-   pueden conectarse directamente.
+1. En **Servidores MCP**, copia la URL de **Conecta un cliente MCP a este
+   Espacio**. Para una conexión personal, usa la dirección de tu Hub terminada
+   en `/mcp`, por ejemplo `https://hub.korat.ai/mcp`.
 
    ```text
-   https://<cloud-host>/mcp/<space>
+   https://<cloud-host>/mcp
    ```
 
-2. Inicia OAuth en el cliente. En **Autorizar acceso**, comprueba la aplicación
-   y el Espacio antes de elegir **Permitir** o **Denegar**. El consentimiento
-   conecta la aplicación al Espacio. La aplicación solo puede usar herramientas
-   de los servidores a los que se le haya concedido acceso por separado.
-3. En el cliente, usa `request-access__<server>` cuando esté disponible.
-   Después de que el propietario apruebe la solicitud, usa una herramienta
-   conocida de solo lectura y comprueba el resultado.
+   Añádela a Codex u otro cliente como servidor remoto **Streamable HTTP** con
+   OAuth. Para ver un ejemplo de TOML, abre **Instrucciones para Codex y otros
+   clientes**. Los clientes que solo admiten stdio no pueden conectarse
+   directamente.
+2. Inicia OAuth en el cliente. En el navegador, elige un solo Espacio. En
+   **Autorizar acceso**, comprueba la aplicación y el Espacio antes de elegir
+   **Permitir** o **Denegar**. Para usar otro Espacio, añade una entrada con
+   otro nombre en la configuración de MCP y autorízala por separado.
+3. Cada servidor requiere una autorización aparte. Si el Espacio está vacío,
+   añade primero un servidor. En el cliente, usa `request-access__<server>`
+   cuando esté disponible. Cuando el propietario lo apruebe, usa una
+   herramienta conocida de solo lectura y comprueba el resultado.
+
+Para conectar con un Espacio concreto, marca **Usar una URL específica de este
+Espacio** en las instrucciones y copia la URL generada con el formato
+`https://<cloud-host>/mcp/<space>`. Como propietario, también encontrarás esa
+URL en **Instrucciones para conectar el Espacio** en las entradas compatibles
+de **Tus servicios**. Las conexiones existentes pueden conservar sus URL.
 
 ## Revisa y revoca el acceso
 
@@ -227,7 +235,8 @@ sesión vinculados.
 ## Configura un publicador local
 
 Ejecuta estos comandos en el equipo que publicará el servidor MCP local.
-Los clientes MCP remotos se conectan con la URL del Espacio.
+Para una conexión personal, añade la dirección del Hub terminada en `/mcp` al
+cliente MCP remoto y elige un Espacio al iniciar sesión.
 
 Sustituye `<cloud-url>` por la dirección HTTPS del Hub. Reemplaza
 `<server launch command>` por el comando que inicia tu servidor MCP
