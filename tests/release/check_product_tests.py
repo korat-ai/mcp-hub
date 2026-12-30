@@ -333,6 +333,8 @@ PRODUCT_CASES = {
         *(("ActionTransferIncompatibleRemotePeerCannotReceiveRestrictedReply", f'target: "{target}"')
           for target in ("ordinary", "unbound")),
         "ActionTransferExactAndAlteredPacketsCannotRepeatCallback",
+        *(("ActionTransferRetriesOnlyTheOriginalFinishAfterAStorageFailure", f'loss: "{loss}"')
+          for loss in ("before", "after", "both")),
         "ActionTransferFaultedReceiverCannotRepeatOrSettleFromPublisherReturn",
         *(("ActionTransferReservationOrdersTheEditUntilItsInvocation", f'stage: "{stage}"')
           for stage in ("publication", "receiver")),
