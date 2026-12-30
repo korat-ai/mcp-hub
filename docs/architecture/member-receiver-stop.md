@@ -58,7 +58,18 @@ or attest to cleanup. There is no timeout that promotes a start to a drain.
    The [grain bridge](../../apps/Korat.Cloud/Gateways/CallbackServerStreamWriter.cs)
    reports a failed call to this path while retaining its public stream contract.
 3. The [NATS adapter](../../apps/Korat.Cloud/Gateways/NatsRelayBackplane.cs)
-   limits caller cancellation to subscription setup for tracked connections.
+   confirms each tracked connection, transfer, reply and readiness subscription
+   before exposing it to a sender. SUB and a subsequent PING on the same
+   connection share one command timeout per inbox. The client retains the SUB
+   token, so the adapter detaches that token before waiting for PONG. Cancellation
+   or failure during confirmation waits for unsubscribe and fails registration.
+   PONG orders SUB on the connected broker. It cannot prove authorization
+   or guarantee delivery across reconnects. The adapter rejects an already
+   ended inbox after PONG. Under the registration lock, the routing table
+   checks every tracked reader again because an earlier inbox can end while
+   the last one is being set up. A failed group is disposed before registration
+   fails and cannot attest to a drained receiver. Later failures remain subject
+   to the shutdown checks below.
    Cleanup stops the local reader, waits for its loop, awaits client disposal
    and checks the remaining channel and subscription end state. Unexpected
    termination or an observed disposal failure prevents confirmation.

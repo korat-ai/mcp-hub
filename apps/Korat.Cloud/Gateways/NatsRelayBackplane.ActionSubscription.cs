@@ -104,8 +104,11 @@ public sealed partial class NatsRelayBackplane
         }
     }
 
-    private sealed class ReplySubscriptions(ReplyInbox inbox, ReplyInbox readiness) : IAsyncDisposable
+    private sealed class ReplySubscriptions(ReplyInbox inbox, ReplyInbox readiness) : IAsyncDisposable, IObservedSubscription
     {
+        public bool Listening => inbox.Listening && readiness.Listening;
+        public ValueTask DisposeObservedAsync() => DisposeAsync();
+
         public ValueTask DisposeAsync() =>
             new(Task.WhenAll(inbox.DisposeAsync().AsTask(), readiness.DisposeAsync().AsTask()));
     }
@@ -116,32 +119,23 @@ public sealed partial class NatsRelayBackplane
         private readonly CancellationTokenSource _stop = new();
         private Task? _reader;
 
-        internal bool Listening => _reader is { IsCompleted: false } && !_stop.IsCancellationRequested &&
-            !sub.Msgs.Completion.IsCompleted && sub is not NatsSubBase { EndReason: not NatsSubEndReason.None };
+        internal bool Listening => _reader is { IsCompleted: false } && !_stop.IsCancellationRequested && InboxOpen(sub);
 
         internal static async Task<ReplyInbox> SubscribeAsync(INatsConnection connection, string subject,
             Func<NatsMsg<byte[]>, bool, CancellationToken, Task> handle, bool drain, CancellationToken ct)
         {
-            // NATS retains the SUB token. Disconnect it from the registering
-            // caller before installing a reader with its own observed teardown.
+            // Detach the retained SUB token before waiting for PONG, as for the connection inbox.
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(connection.Opts.CommandTimeout);
             INatsSub<byte[]> sub;
-            CancellationToken token;
-            using (var setup = CancellationTokenSource.CreateLinkedTokenSource(ct))
-            {
-                setup.CancelAfter(connection.Opts.CommandTimeout);
-                token = setup.Token;
+            using (var setup = CancellationTokenSource.CreateLinkedTokenSource(budget.Token))
                 sub = await connection.SubscribeCoreAsync<byte[]>(subject,
                     // Keep accepted messages in the bounded tail without blocking
                     // the connection's shared reader when another message arrives.
                     opts: new NatsSubOpts { ChannelOpts = new() { Capacity = 16, FullMode = BoundedChannelFullMode.DropWrite } },
-                    cancellationToken: token);
-            }
+                    cancellationToken: setup.Token);
             var inbox = new ReplyInbox(sub, handle, drain);
-            if (token.IsCancellationRequested)
-            {
-                await inbox.DisposeAsync();
-                token.ThrowIfCancellationRequested();
-            }
+            await ConfirmInboxAsync(connection, sub, budget.Token, inbox.DisposeAsync);
             inbox._reader = Task.Run(inbox.ReadAsync);
             return inbox;
         }

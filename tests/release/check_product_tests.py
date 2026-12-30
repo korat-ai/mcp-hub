@@ -575,7 +575,21 @@ PRODUCT_CASES = {
            f"permitted: {permitted}, current: {current}, expectedPosts: {posts}")
           for permitted, current, posts in ((True, True, 1), (True, False, 0), (False, True, 0))),
     ),
+    f"{AUTH_PROJECT}.NatsRecipientIntegrationTests": (
+        "TransferInboxReceivesImmediatelyAfterSubscription",
+        "ObservedConnectionInboxReceivesImmediatelyAfterSubscription",
+        "TransferFramesShareTheOrderedConnectionInbox",
+        "TransferInboxSkipsIneligibleEnvelopesAndKeepsReading",
+    ),
     f"{AUTH_PROJECT}.SessionRoutingTableTests": (
+        *(("NatsEmployeeRegistrationWaitsForConfirmationAndCancelsOnlyItsOwnInboxes", f'stage: "{stage}"')
+          for stage in ("connection", "transfer", "reply", "readiness")),
+        *(("NatsEmployeeRegistrationRejectsAnInboxClosedDuringFinalConfirmation", f'closed: "{closed}"')
+          for closed in ("transfer", "reply", "readiness")),
+        "NatsObservedInboxClosedDuringConfirmationIsRejected",
+        "NatsObservedConfirmationTimeoutAwaitsUnsubscribe",
+        "NatsObservedConfirmationFailureSurfacesFailedCleanup",
+        "TransferCloseCanceledSetupDoesNotReportUnreadTransfers",
         "ActionReceiptRpcUsesOneGrainIdentityAndPreservesCompleteReply",
         "ActionReceiptRejectsWrongDigestIncompleteIdentityOversizeAndFalseRefusal",
         "ActionReceiptCallbackPreservesTrackedOrdinaryDeliveryAndTypedRpcOutcome",

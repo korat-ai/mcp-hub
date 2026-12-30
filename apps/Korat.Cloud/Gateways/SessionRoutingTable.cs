@@ -701,9 +701,12 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
                     nats.SubscribeObservedConnectionAsync(entry.Connection, Receive, cancellationToken),
                 _ => _backplane.SubscribeConnectionAsync(entry.Connection, Receive, cancellationToken)
             }).ConfigureAwait(false);
+            bool ended;
             lock (_agentRegistrationGate)
             {
-                if (!cancellationToken.IsCancellationRequested && IsCurrentAgentRegistration(entry))
+                // The first inbox may have ended while the final one was being confirmed.
+                ended = entry.ConfirmDrained is not null && subscription is IObservedSubscription { Listening: false };
+                if (!ended && !cancellationToken.IsCancellationRequested && IsCurrentAgentRegistration(entry))
                 {
                     entry.Subscription = subscription;
                     entry.Registered.SetResult();
@@ -713,6 +716,8 @@ public sealed partial class SessionRoutingTable : IAsyncDisposable
             // A closed or canceled attempt owns its late subscription until disposal.
             await DisposeSubscriptionAsync(entry, subscription).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            if (ended)
+                throw new InvalidOperationException("A receiver inbox ended before registration completed.");
             entry.Registered.SetResult();
         }
         catch (OperationCanceledException ex)

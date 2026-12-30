@@ -69,6 +69,9 @@ public sealed partial class SessionRoutingTable
     private sealed class AgentTransferSubscriptions(AgentStreamEntry entry, IAsyncDisposable ordinary,
         IAsyncDisposable replies) : IAsyncDisposable, IObservedSubscription
     {
+        public bool Listening => ordinary is IObservedSubscription { Listening: true } &&
+            replies is IObservedSubscription { Listening: true };
+
         public ValueTask DisposeObservedAsync() => DisposeAsync();
 
         public ValueTask DisposeAsync() =>

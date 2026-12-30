@@ -116,7 +116,6 @@ public partial class SessionRoutingTableTests
             var reservation = ActionReceiver(d, _ => Task.CompletedTask);
             var registration = table.BeginMemberStreamRegistration(address, new ReplyOnlyWriter(), ct, reservation);
             await registration.Registered.WaitAsync(ct);
-            await sink.PingAsync(ct);
             Assert.False(await sender.CheckReplyReceiverAsync(original, ct));
             Assert.True(registration.TryBindBackend(d.Evidence.SessionId));
             Assert.True(await sender.CheckReplyReceiverAsync(original, ct));
@@ -131,7 +130,6 @@ public partial class SessionRoutingTableTests
             await replacement.Registered.WaitAsync(ct);
             await registration.Cleanup.WaitAsync(ct);
             Assert.True(replacement.TryBindBackend(d.Evidence.SessionId));
-            await sink.PingAsync(ct);
             Assert.False(await sender.CheckReplyReceiverAsync(original, ct));
             Assert.True(await sender.CheckReplyReceiverAsync(next, ct));
         });
@@ -156,6 +154,7 @@ public partial class SessionRoutingTableTests
         var nats = ActionStub<INatsConnection>((method, args) => method.Name switch
         {
             "get_Opts" => NatsOpts.Default,
+            nameof(INatsConnection.PingAsync) => ValueTask.FromResult(TimeSpan.Zero),
             nameof(INatsConnection.SubscribeCoreAsync) => Subscribe((string)args![0]!, Assert.IsType<NatsSubOpts>(args[3])),
             nameof(INatsConnection.PublishAsync) => Respond((string)args![0]!, (byte[])args[1]!, (CancellationToken)args[^1]!),
             _ => throw new NotSupportedException(method.Name)
@@ -246,6 +245,7 @@ public partial class SessionRoutingTableTests
         var nats = ActionStub<INatsConnection>((method, args) => method.Name switch
         {
             "get_Opts" => NatsOpts.Default with { CommandTimeout = TimeSpan.FromSeconds(20) },
+            nameof(INatsConnection.PingAsync) => ValueTask.FromResult(TimeSpan.Zero),
             nameof(INatsConnection.SubscribeCoreAsync) => SubscribeAsync((string)args![0]!),
             _ => throw new NotSupportedException(method.Name)
         });
@@ -323,6 +323,7 @@ public partial class SessionRoutingTableTests
         var nats = ActionStub<INatsConnection>((method, args) => method.Name switch
         {
             "get_Opts" => NatsOpts.Default,
+            nameof(INatsConnection.PingAsync) => ValueTask.FromResult(TimeSpan.Zero),
             nameof(INatsConnection.SubscribeCoreAsync) => Subscribe((string)args![0]!),
             _ => throw new NotSupportedException(method.Name)
         });

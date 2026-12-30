@@ -8,6 +8,7 @@ namespace Korat.Cloud.Gateways;
 
 internal interface IObservedSubscription
 {
+    bool Listening { get; }
     ValueTask DisposeObservedAsync();
 }
 
@@ -169,28 +170,43 @@ public sealed partial class NatsRelayBackplane(INatsConnection nats, ILogger<Nat
         CancellationToken cancellationToken,
         Func<Guid, string, CancellationToken, Task>? onWithheld = null)
     {
-        using var timeout = new CancellationTokenSource(nats.Opts.CommandTimeout);
-        CancellationToken setupToken;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(nats.Opts.CommandTimeout);
         INatsSub<byte[]> sub;
         // NATS retains the SUB token for the subscription's lifetime and starts UNSUB
-        // without awaiting it when that token is canceled. Forward request cancellation
-        // only during setup so that an installed inbox has one awaited shutdown path.
-        using (var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token))
-        {
-            setupToken = setup.Token;
-            sub = await nats.SubscribeCoreAsync<byte[]>(NatsSubjects.Conn(connectionId), cancellationToken: setupToken);
-        }
+        // without awaiting it on cancellation. Detach that token before waiting for PONG.
+        using (var setup = CancellationTokenSource.CreateLinkedTokenSource(budget.Token))
+            sub = await nats.SubscribeCoreAsync<byte[]>(NatsSubjects.Conn(connectionId), cancellationToken: setup.Token);
 
         var subscription = new NodeSubscription(sub, key: null, onMessage, logger, readTransfers, onWithheld,
             nats.Opts.SubPendingChannelCapacity);
-        if (setupToken.IsCancellationRequested)
-        {
-            await subscription.DisposeObservedAsync();
-            setupToken.ThrowIfCancellationRequested();
-        }
+        await ConfirmInboxAsync(nats, sub, budget.Token, subscription.DisposeObservedAsync);
         subscription.Start();
         return subscription;
     }
+
+    // As in SubscribeConfirmedAsync, the broker must process SUB before a peer can send.
+    // A tracked receiver also owes its caller observed cleanup if confirmation fails.
+    private static async Task ConfirmInboxAsync(INatsConnection connection, INatsSub<byte[]> sub,
+        CancellationToken token, Func<ValueTask> discard)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            await connection.PingAsync(token);
+            token.ThrowIfCancellationRequested();
+            if (!InboxOpen(sub))
+                throw new InvalidOperationException("The NATS inbox ended during registration.");
+        }
+        catch
+        {
+            await discard();
+            throw;
+        }
+    }
+
+    private static bool InboxOpen(INatsSub<byte[]> sub) =>
+        !sub.Msgs.Completion.IsCompleted && sub is not NatsSubBase { EndReason: not NatsSubEndReason.None };
 
     // ── 029: inference data plane ─────────────────────────────────────────────────────────────────
 
@@ -238,6 +254,8 @@ public sealed partial class NatsRelayBackplane(INatsConnection nats, ILogger<Nat
             _onWithheld = onWithheld;
             _capacity = capacity;
         }
+
+        public bool Listening => _loop is { IsCompleted: false } && !_cts.IsCancellationRequested && InboxOpen(_sub);
 
         public void Start() => _loop = Task.Run(() => RunAsync(_cts.Token));
 
