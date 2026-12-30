@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../apps/Korat.Cli/Util/PrivateFile.cs" Link="PrivateFile.cs" />
+    <Compile Include="../../../apps/Korat.Cli/Connector/ConnectorOutput.cs" Link="ConnectorOutput.cs" />
   </ItemGroup>
 </Project>

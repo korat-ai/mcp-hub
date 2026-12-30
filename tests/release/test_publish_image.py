@@ -7,13 +7,14 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import yaml
 
-from check_product_tests import AUTH_PROJECT, SUITES, check_trx, main
+from check_product_tests import AUTH_PROJECT, CASES, SUITES, check_trx, main
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/publish-image.yml"
@@ -123,7 +124,10 @@ class ProductSuiteTests(unittest.TestCase):
             f"{project}.SessionBridgeRoutingTests",
             f"{project}.ResolvedSpaceIdTests",
             f"{project}.PublisherProcessExitTests",
+            f"{project}.ConnectorOutputTests",
         }
+        if sys.platform in ("linux", "darwin"):
+            required.add(f"{project}.UnixConnectorOutputTests")
         with patch("check_product_tests.subprocess.run") as run:
             main(self.results, project=project)
         self.spawn.assert_not_called()
@@ -348,6 +352,49 @@ esac""")
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 write(rows)
                 check_trx(report, required)
+
+    def test_each_connector_output_case_is_required_once(self):
+        report = self.root / "suite.trx"
+        required = {f"Korat.Cli.Tests.{name}" for name in ("ConnectorOutputTests", "UnixConnectorOutputTests")}
+        self.assertEqual({method.rpartition(".")[0] for method in CASES}, required)
+        titles = [f"{method}({values})" for method in CASES for values in ("closeReader: False", "closeReader: True")]
+
+        def check(rows, required=required):
+            definitions = "".join(
+                f'<UnitTest id="{number}" name="{defined}">'
+                f'<TestMethod className="{ran.rpartition(".")[0]}" name="{ran.rpartition(".")[2]}" /></UnitTest>'
+                for number, (ran, defined, _) in enumerate(rows)
+            )
+            results = "".join(
+                f'<UnitTestResult testId="{number}" testName="{reported}" outcome="Passed" />'
+                for number, (_, _, reported) in enumerate(rows)
+            )
+            report.write_text(
+                f'<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'
+                f'<TestDefinitions>{definitions}</TestDefinitions><Results>{results}</Results></TestRun>'
+            )
+            check_trx(report, required)
+
+        complete = [(title.partition("(")[0], title, title) for title in titles]
+        check(complete)
+        # Windows runs only the first class.
+        check(complete[:2], {"Korat.Cli.Tests.ConnectorOutputTests"})
+        for number, title in enumerate(titles):
+            others = complete[:number] + complete[number + 1:]
+            twin = titles[number ^ 1]
+            method = title.partition("(")[0]
+            other_class, other_method = complete[number ^ 2][0].rpartition(".")[::2]
+            for name, rows in {
+                "missing": others,
+                "replaced by its twin": others + [(method, twin, twin)],
+                "reported as its twin": others + [(method, title, twin)],
+                "defined as its twin": others + [(method, twin, title)],
+                "reported twice": complete + [(method, title, title)],
+                "another method ran": others + [(f"{method.rpartition('.')[0]}.{other_method}", title, title)],
+                "another class ran": others + [(f"{other_class}.{method.rpartition('.')[2]}", title, title)],
+            }.items():
+                with self.subTest(title=title, rows=name), self.assertRaises(ValueError):
+                    check(rows)
 
     def test_transfer(self):
         self.assert_passes(self.step("publish", "Validate transfer"))
