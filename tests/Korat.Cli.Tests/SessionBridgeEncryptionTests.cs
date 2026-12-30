@@ -154,6 +154,8 @@ public sealed class SessionBridgeEncryptionTests
     public async Task Programs_that_start_together_find_the_key_while_it_is_being_created()
     {
         var home = Directory.CreateTempSubdirectory("korat-key-").FullName;
+        // Also ends the readers when no program could create the key. The test then shows why.
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
         {
             for (var round = 0; round < 50; round++)
@@ -161,24 +163,40 @@ public sealed class SessionBridgeEncryptionTests
                 var directory = Path.Combine(home, $"{round}");
                 Directory.CreateDirectory(directory);
                 using var together = new Barrier(8);
+                // All of them have ended after this, so nothing reads in the folder any more.
                 var fingerprints = await Task.WhenAll(Enumerable.Range(0, 8).Select(program => Task.Factory.StartNew(() =>
                 {
-                    together.SignalAndWait();
-                    if (program % 2 == 0)
+                    try
                     {
-                        using var own = PublisherIdentityStore.LoadOrCreate(directory);
-                        return own.Fingerprint;
+                        together.SignalAndWait(stop.Token);
+                        return program % 2 == 0 ? Create(directory) : Read(directory, stop.Token);
                     }
-                    while (true)
+                    catch
                     {
-                        using var seen = PublisherIdentityStore.Load(directory);
-                        if (seen is not null) return seen.Fingerprint;
+                        stop.Cancel();
+                        throw;
                     }
-                }, TaskCreationOptions.LongRunning)));
+                }, stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
                 Assert.Single(fingerprints.Distinct());
             }
         }
         finally { Directory.Delete(home, recursive: true); }
+
+        static string Create(string directory)
+        {
+            using var own = PublisherIdentityStore.LoadOrCreate(directory);
+            return own.Fingerprint;
+        }
+
+        static string Read(string directory, CancellationToken stop)
+        {
+            while (true)
+            {
+                stop.ThrowIfCancellationRequested();
+                using var seen = PublisherIdentityStore.Load(directory);
+                if (seen is not null) return seen.Fingerprint;
+            }
+        }
     }
 
     /// <summary>Whoever has the key open for itself also has the turn, or has just had it.</summary>
