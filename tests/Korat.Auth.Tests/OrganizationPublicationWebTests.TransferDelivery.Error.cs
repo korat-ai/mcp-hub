@@ -14,6 +14,13 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData(false)]
     [InlineData(true)]
     public Task TransferDeliveryWithholdsTheQueuedHttpErrorAcrossReapproval(bool self) =>
+        QueuedHttpErrorAsync(self ? RemovalScope.EmployeeWithdrawal : RemovalScope.Assignment);
+
+    [SkippableFact]
+    public Task TransferDeliveryWithholdsTheQueuedHttpErrorAfterOwnerRevokesOneApproval() =>
+        QueuedHttpErrorAsync(RemovalScope.OwnerRevocation);
+
+    private static Task QueuedHttpErrorAsync(RemovalScope removal) =>
         Broker.WithBrokerAsync(url => WithRegisteredEntryAsync(async (writer, reader, _, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
@@ -22,7 +29,7 @@ public sealed partial class OrganizationPublicationWebTests
             using var colleague = await SignInAsync(writer, "colleague");
             using var client = CreateRenewalClient(reader);
             var accounts = await OpenQueuedRemovalAccountsAsync(writer, reader, client, owner, reviewer,
-                employee, colleague, clock, self ? RemovalScope.EmployeeWithdrawal : RemovalScope.Assignment);
+                employee, colleague, clock, removal);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var dispatches = new List<(ConnectionId, SessionId)>();
             await WithTransferExampleAsync(url, accounts.Member.Opening, async old =>
@@ -85,6 +92,8 @@ public sealed partial class OrganizationPublicationWebTests
         AssertSettled(Assert.Single(completed, a => a.AttemptId == queued.AttemptId), withheld: true);
         AssertSettled(Assert.Single(await TransferAttemptsAsync(fresh)), withheld: false);
         AssertSettled(Assert.Single(await TransferAttemptsAsync(peer)), withheld: false);
+        // Finishing the old callback must not disturb the replacement approval or the peer.
+        await accounts.CheckReapproved();
 
         static void AssertSettled(MemberTransferAttempt attempt, bool withheld)
         {

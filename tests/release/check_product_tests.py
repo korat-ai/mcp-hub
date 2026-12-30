@@ -450,6 +450,7 @@ PRODUCT_CASES = {
         "TransferDeliveryTracksAnErrorWhenTheHttpWorkerCannotAcceptARequest",
         ("TransferDeliveryWithholdsTheQueuedHttpErrorAcrossReapproval", "self: False"),
         ("TransferDeliveryWithholdsTheQueuedHttpErrorAcrossReapproval", "self: True"),
+        "TransferDeliveryWithholdsTheQueuedHttpErrorAfterOwnerRevokesOneApproval",
         "EmployeeMaintenanceGateAllowsConcurrentObserversAndSkipsTheirActivation",
         "EmployeeMaintenanceGateCancellationLeavesNoObservationOrMaintenanceLease",
         "EmployeeMaintenanceGateCancellationRacingMaintenanceReleaseHasNoLeakedLease",

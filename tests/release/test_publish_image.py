@@ -1670,6 +1670,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "TransferDeliveryTracksAnErrorWhenTheHttpWorkerCannotAcceptARequest"),
             (web, "TransferDeliveryWithholdsTheQueuedHttpErrorAcrossReapproval(self: False)"),
             (web, "TransferDeliveryWithholdsTheQueuedHttpErrorAcrossReapproval(self: True)"),
+            (web, "TransferDeliveryWithholdsTheQueuedHttpErrorAfterOwnerRevokesOneApproval"),
             (web, "EmployeeMaintenanceGateAllowsConcurrentObserversAndSkipsTheirActivation"),
             (web, "EmployeeMaintenanceGateCancellationLeavesNoObservationOrMaintenanceLease"),
             (web, "EmployeeMaintenanceGateCancellationRacingMaintenanceReleaseHasNoLeakedLease"),
