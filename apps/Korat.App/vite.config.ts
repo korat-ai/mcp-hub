@@ -21,6 +21,9 @@ const sentryAuthToken = process.env.SENTRY_AUTH_TOKEN;
 const sentryOrg = process.env.SENTRY_ORG;
 const sentryProject = process.env.SENTRY_PROJECT;
 const sentryUrl = process.env.SENTRY_URL;
+// The Sentry command line that the plugin uses reports about itself to sentry.io
+// unless this is set, whatever service the maps go to.
+if (sentryAuthToken) process.env.SENTRY_CLI_NO_TELEMETRY = '1';
 const sentryPlugin =
   sentryAuthToken && sentryOrg && sentryProject && sentryUrl
     ? [
@@ -32,8 +35,10 @@ const sentryPlugin =
           // Release tag matches the runtime VITE_COMMIT_SHA so stack traces
           // resolve to the correct source revision in the configured service.
           release: { name: commitSha },
-          // Plugin manages hidden source maps; we keep sourcemap:'hidden' below.
-          sourcemaps: { filesToDeleteAfterUpload: ['../Korat.Cloud/wwwroot/app/**/*.map'] },
+          // The maps go to that service only. The application never contains them,
+          // also when the upload fails.
+          sourcemaps: { delete: true },
+          telemetry: false,
           // A source-map upload failure must not fail the application build:
           // the bundle remains valid without uploaded maps.
           errorHandler: (err) => {

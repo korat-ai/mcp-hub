@@ -138,7 +138,11 @@ Source-map upload requires all of:
 - `SENTRY_PROJECT`
 - `SENTRY_URL`
 
-A token by itself must never select an implicit service or project.
+A token by itself must never select an implicit service or project. The build
+sends the maps to that service only and reports nothing about itself to Sentry.
+The application never contains the maps. When the upload fails, the build goes
+on without it. `npm run test:source-maps` checks this with a made-up service on
+the same computer.
 
 The frontend scrubber removes credentials, sensitive query parameters, email
 addresses, and local home paths before an event is sent. It does not attach
