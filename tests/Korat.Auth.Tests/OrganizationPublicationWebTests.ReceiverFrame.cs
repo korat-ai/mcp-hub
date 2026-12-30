@@ -211,13 +211,19 @@ public sealed partial class OrganizationPublicationWebTests
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var first = await InstallAsync(member.Opening, new PausedFrameWriter(employeeMessages, release.Task, ct));
             var second = await InstallAsync(peer.Opening, peerMessages);
-            await consumer.PingAsync(ct);
             var before = TransferFrame(first.Session, 0x11);
             var late = TransferFrame(first.Session, 0x12);
             await using var evidence = await member.Opening.Databases.CreateDbContextAsync(ct);
             var original = evidence.Set<MemberTransferAttempt>().AsNoTracking()
                 .Where(a => a.SessionId == first.Session.Value);
             Guid queued;
+            var limit = new GatewayToNodeMessage
+            {
+                PayloadLimitExceeded = new PayloadLimitExceeded
+                {
+                    SessionId = first.Session.Value, LimitName = "session_hard_limit", LimitBytes = 1024
+                }
+            };
             var end = new GatewayToNodeMessage
             {
                 CloseSession = new CloseSession { SessionId = first.Session.Value, Reason = "synthetic-close" }
@@ -226,9 +232,10 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 Assert.True(await SendTransferAsync(sender, first.Address, first.Reservation, before, ct));
                 Assert.Equal(before, await employeeMessages.ReadAsync(ct));
-                // Publish both messages before the owner removes the employee.
+                // Publish the queued frame and both controls before the owner removes the employee.
                 // The first callback is still holding this subscription's reader.
                 Assert.True(await SendTransferAsync(sender, first.Address, first.Reservation, late, ct));
+                Assert.True(await sender.SendToConnectionAsync(first.Address, limit, ct));
                 Assert.True(await sender.SendToConnectionAsync(first.Address, end, ct));
                 await publisher.PingAsync(ct);
                 var inFlight = await original.ToListAsync(ct);
@@ -245,8 +252,8 @@ public sealed partial class OrganizationPublicationWebTests
             }
             finally { release.TrySetResult(); }
 
-            // Observe the end on the same subject. Silence alone is not evidence.
-            Assert.Equal(new[] { end }, await employeeMessages.ReadThroughAsync(end, ct));
+            // Both matching controls pass the original receiver after the queued data is withheld.
+            Assert.Equal(new[] { limit, end }, await employeeMessages.ReadThroughAsync(end, ct));
             var finished = await original.ToListAsync(ct);
             Assert.Equal(2, finished.Count);
             Assert.All(finished, a =>
@@ -264,15 +271,25 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(member.Opening.Pin.ActivationId, fresh.Opening.Pin.ActivationId);
             var freshMessages = new Broker.RecordingWriter();
             var third = await InstallAsync(fresh.Opening, freshMessages);
-            await consumer.PingAsync(ct);
+            Assert.NotEqual(first.Address, third.Address);
+            Assert.NotEqual(first.Session, third.Session);
             Assert.True(first.Route.IsActive);
             Assert.False(await recipient.SendToConnectionAsync(first.Address, late, ct));
             Assert.True(await sender.SendToConnectionAsync(third.Address, late, ct));
             var broker = new NatsRelayBackplane(publisher, Microsoft.Extensions.Logging.Abstractions.NullLogger<NatsRelayBackplane>.Instance);
             Assert.True(await broker.PublishTransferAsync(third.Address, late, queued, ct));
+            Assert.True(await sender.SendToConnectionAsync(third.Address, limit, ct));
+            Assert.True(await sender.SendToConnectionAsync(third.Address, end, ct));
             var freshReply = TransferFrame(third.Session, 0x33);
             Assert.True(await SendTransferAsync(sender, third.Address, third.Reservation, freshReply, ct));
-            Assert.Equal(freshReply, await freshMessages.ReadAsync(ct));
+            // Matching controls follow the fresh reply on the same publisher and subject.
+            var freshLimit = limit.Clone();
+            freshLimit.PayloadLimitExceeded.SessionId = third.Session.Value;
+            var freshEnd = end.Clone();
+            freshEnd.CloseSession.SessionId = third.Session.Value;
+            Assert.True(await sender.SendToConnectionAsync(third.Address, freshLimit, ct));
+            Assert.True(await sender.SendToConnectionAsync(third.Address, freshEnd, ct));
+            Assert.Equal(new[] { freshReply, freshLimit, freshEnd }, await freshMessages.ReadThroughAsync(freshEnd, ct));
             var peerReply = TransferFrame(second.Session, 0x23);
             Assert.True(await SendTransferAsync(sender, second.Address, second.Reservation, peerReply, ct));
             Assert.Equal(peerReply, await peerMessages.ReadAsync(ct));
