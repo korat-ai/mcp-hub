@@ -92,12 +92,22 @@ so the service does not capture a transient `dotnet run` command.
 
 ## 4. Connect an MCP client and approve access
 
-On **MCP servers**, copy your Space endpoint from **Connect an MCP client to
-this Space**. Add it to a client that supports Streamable HTTP and MCP OAuth.
-For a local development build the URL is
-`http://localhost:5191/mcp/<space>`; use a client that permits loopback HTTP.
-Deployed instances use HTTPS. Approve the client and any tool access requests
-in the console; then list and invoke tools from that client.
+On **MCP servers**, copy the URL from **Connect an MCP client to this Space**.
+For a personal connection, add your Hub address ending in `/mcp` to a client
+that supports Streamable HTTP and MCP OAuth. Use HTTPS for a deployed Hub
+(for example, `https://hub.korat.ai/mcp`). For this local build, use
+`http://localhost:5191/mcp` with a client that permits loopback HTTP.
+
+Start OAuth in the client, choose one Space in the browser and approve the
+connection. For another Space, create a new entry with a different name in
+your MCP settings and authorize it separately. Each server needs separate
+permission. List tools in the client, use
+`request-access__<server>` if offered, and approve the request in the console.
+Then invoke a known read-only tool and check the result.
+
+For a Space-specific URL, open **Setup details for Codex and other clients**,
+select **Use a URL specific to this Space** and copy the generated
+`/mcp/<space>` URL. Existing connections can keep their URLs.
 
 Use a separate client registration when you need a separately revocable
 identity. A publisher CLI token is not an OAuth credential for the MCP endpoint.

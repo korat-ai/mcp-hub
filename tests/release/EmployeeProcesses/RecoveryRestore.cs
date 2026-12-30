@@ -9,6 +9,8 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    private const string RestoreCaseMarker = "checking.restore";
+
     private sealed record WithdrawalRestoreSnapshot(VersionedWithdrawalStart Withdrawal, string DecisionHash,
         string? RecoveryEvidenceHash)
     {
@@ -21,11 +23,15 @@ public sealed partial class OrganizationPublicationWebTests
         RequireProcessFixture();
         foreach (var sample in RecoveryCases.Where(item => !item.Held))
         {
+            // The supervisor can fail outside the lifetime of a child. Keep only the fixed
+            // case name until all checks for that case have passed.
+            Signal(RestoreCaseMarker, sample.Name);
             var (_, before) = await CheckProcessExitAsync<RecoveryReady, WithdrawalRestoreSnapshot>(
                 sample.ReadyFile, ["recovery-exit", sample.Name],
                 (item, db, factory, ct) => ReadRestoreWithdrawalAsync(item, sample, db, factory, resumed: false, ct));
             // CheckProcessExitAsync has confirmed abrupt worker loss and an unchanged fresh read.
             Signal($"restore-snapshot.{sample.Name}", RestoreFingerprint(before));
+            File.Delete(Handshake(RestoreCaseMarker));
         }
     }
 
@@ -35,6 +41,7 @@ public sealed partial class OrganizationPublicationWebTests
         RequireProcessFixture();
         foreach (var sample in RecoveryCases.Where(item => !item.Held))
         {
+            Signal(RestoreCaseMarker, sample.Name);
             var ready = JsonSerializer.Deserialize<RecoveryReady>(await AwaitSignalAsync(sample.ReadyFile))!;
             var fingerprint = await AwaitSignalAsync($"restore-snapshot.{sample.Name}");
             Assert.True(fingerprint.Length == 64 && fingerprint.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'F'));
@@ -53,6 +60,7 @@ public sealed partial class OrganizationPublicationWebTests
             };
             Assert.True(expected == after, "Recovery changed the original withdrawal history.");
             SignalRecoveryResult(sample);
+            File.Delete(Handshake(RestoreCaseMarker));
         }
     }
 

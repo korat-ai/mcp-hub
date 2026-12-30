@@ -72,9 +72,9 @@ public sealed partial class OrganizationPublicationWebTests
         }
 
         await using var routes = ReceiverExitRoutes(routesDb);
-        // For the active-route case, only the supervisor can end this subscription.
+        // For live routes, only the supervisor can end this subscription.
         // A setup deadline firing during its database read must not trigger disposal.
-        var live = stage == "neighbors";
+        var live = stage is "neighbors" or "open-index";
         var lifetime = live ? CancellationToken.None : ct;
         var original = routes.BeginMemberStreamRegistration(SpaceMcpConsumerIdentity.SyntheticConnectionId(target.Handle),
             new NatsRecipientIntegrationTests.RecordingWriter(), lifetime,
@@ -82,10 +82,10 @@ public sealed partial class OrganizationPublicationWebTests
         await original.Registered.WaitAsync(ct);
         Assert.True(original.IsActive);
         await withdraw();
-        await receiver.CloseIndexAsync(ct);
+        if (stage != "open-index") await receiver.CloseIndexAsync(ct);
         if (live)
         {
-            // The index is closed. Lose the process with the local subscription still present.
+            Assert.Equal(stage == "open-index", await receiver.IsIndexedAsync(ct));
             Assert.True(original.IsActive);
             Assert.False(original.Cleanup.IsCompleted);
         }
@@ -106,7 +106,7 @@ public sealed partial class OrganizationPublicationWebTests
         await Task.Delay(Timeout.InfiniteTimeSpan, lifetime);
     }
 
-    private static async Task<int> ResumeReceiverExitAsync(string stage)
+    private static async Task<int> ResumeReceiverExitAsync(string stage, bool retry = false)
     {
         var ready = JsonSerializer.Deserialize<ReceiverExitReady>(await AwaitSignalAsync(ReceiverReadyFile(stage)))!;
         Assert.NotEqual(ready.Pid, Environment.ProcessId);
@@ -117,6 +117,7 @@ public sealed partial class OrganizationPublicationWebTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var ct = deadline.Token;
         var registry = RecoveryRegistry();
+        Assert.Empty((await registry.ReadPageAsync(null, 1)).Entries);
         var closes = 0;
         ISpaceMcpAggregatorGrain Peer(string handle) =>
             InvalidationFake<ISpaceMcpAggregatorGrain>((method, args) =>
@@ -127,11 +128,13 @@ public sealed partial class OrganizationPublicationWebTests
                 Interlocked.Increment(ref closes);
                 return Task.FromResult(true);
             });
+        var followUp = stage == "open-index" && !retry;
         var runner = new MemberInvalidationRunner(new(factory),
             new(factory, _ => registry, Peer, (_, _) => throw new InvalidOperationException()),
             RecoveryPublications(factory, TimeProvider.System))
         {
-            CompletionEnabled = true, CompletionTimeout = TimeSpan.FromSeconds(10), RetryDelay = TimeSpan.FromHours(1)
+            CompletionEnabled = true, CompletionTimeout = TimeSpan.FromSeconds(10),
+            RetryDelay = followUp ? FirstReceiverRetry : TimeSpan.FromHours(1)
         };
 
         var confirmed = stage == "after";
@@ -152,7 +155,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(1, closes);
             Assert.Equal(confirmed ? (0, 1) : (1, 0), (pending, drained));
             Assert.Equal(confirmed, turn.Completed);
-            Assert.Null(await runner.RunOnceAsync(ct));
+            // On a slow host the short retry may already be due. Only a fresh worker may take it.
+            if (!followUp) Assert.Null(await runner.RunOnceAsync(ct));
             return 0;
         }
         throw new InvalidOperationException("The receiver recovery pass did not finish.");

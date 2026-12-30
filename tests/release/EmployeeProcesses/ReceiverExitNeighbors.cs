@@ -72,8 +72,7 @@ public sealed partial class OrganizationPublicationWebTests
             const string stage = "neighbors";
             var (ready, original) = await CheckProcessExitAsync<ReceiverExitReady, (DateTimeOffset, DateTimeOffset?)>(
                 ReceiverReadyFile(stage), ["receiver-exit", stage],
-                (item, snapshot, _, token) => ReadReceiverExitAsync(item, snapshot, confirmed: false,
-                    resumed: false, token, neighbors: true), prepare: BeforeExitAsync);
+                (item, snapshot, _, token) => ReadReceiverExitAsync(item, snapshot, stage, resumed: false, token), prepare: BeforeExitAsync);
             Assert.Equal((plan.Database, accounts.Organization, old.Pin.ActivationId),
                 (ready.Database, ready.Organization, ready.Activation));
             Assert.NotNull(fresh);
@@ -106,7 +105,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.True(await fresh.Principal.CanDeliverAsync(ct));
             Assert.False(await accounts.Member.Principal.CanDeliverAsync(ct));
             var after = await ReadExitSnapshotAsync(ready, (item, snapshot, _, token) =>
-                ReadReceiverExitAsync(item, snapshot, confirmed: false, resumed: true, token, neighbors: true));
+                ReadReceiverExitAsync(item, snapshot, stage, resumed: true, token));
             Assert.Equal(original, after);
         });
 }
