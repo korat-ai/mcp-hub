@@ -42,19 +42,20 @@ export function useEditHttpMcpServer() {
     ...immediateWrite,
     mutationFn: async ({ serverId, changes }: EditArgs) => {
       const answer = await api.mcpServers.patch(serverId, changes);
-      return { connect: answer.connect, answer, notSaved: settingsNotSaved(changes, answer) };
+      return { answer, notSaved: settingsNotSaved(changes, answer) };
     },
     onSuccess: ({ answer, notSaved }, vars) => {
-      const { displayName, remoteUrl, authMode, authHeaderName, hasSecret, secretHint } = answer;
+      const { displayName, status, remoteUrl, authMode, authHeaderName, hasSecret, secretHint } = answer;
       qc.setQueryData(spaceQueryOptions().queryKey, (space) => space && {
         ...space,
         mcpServers: space.mcpServers.map((server) => getIdValue(server.id) !== vars.serverId ? server
-          : { ...server, displayName, remoteUrl, authMode, authHeaderName, hasSecret, secretHint }),
+          : { ...server, displayName, status, remoteUrl, authMode, authHeaderName, hasSecret, secretHint }),
       });
       refresh();
       const t = serversMessages[getLocale()];
-      if (notSaved.length === 0) toastReceipt('good', t.saved, displayName);
-      else if (!formOpen.current) toastReceipt('bad', t.savedPartly, displayName);
+      // The form goes on to the sign-in, or says why it did not start.
+      if (notSaved.length === 0 && !answer.connect) toastReceipt('good', t.saved, displayName);
+      else if (!formOpen.current) toastReceipt('bad', notSaved.length > 0 ? t.savedPartly : t.signInUnfinished, displayName);
     },
     onError: (error, vars) => {
       const reason = editFailure(error);

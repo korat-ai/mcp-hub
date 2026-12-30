@@ -6,6 +6,8 @@
 // remoteUrl/authMode/authHeaderName/hasSecret/secretHint, which the catalog projection doesn't.
 // Naming mirrors types/inference.ts's Create.../Created.../Patch.../Patched... split.
 
+import type { McpServerStatus } from './api';
+
 export type McpServerAuthMode = 'none' | 'bearer' | 'header' | 'oauth';
 
 export interface CreateHttpMcpServerRequest {
@@ -50,7 +52,7 @@ export interface CreatedHttpMcpServerDto {
   authHeaderName: string | null;
   hasSecret: boolean;
   secretHint: string | null;
-  status: string;
+  status: McpServerStatus;
   createdAt?: string;
   connect?: ConnectActionDto | null;
 }

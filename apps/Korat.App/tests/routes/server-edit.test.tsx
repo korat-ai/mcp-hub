@@ -17,7 +17,10 @@ const t = serversMessages.en;
 const url = 'https://one.example.test/mcp';
 const secret = 'synthetic-new-value';
 
-/** A hub with one server. It saves what it is sent, except for the settings in `ignores`. */
+const started = { authorizeUrl: 'https://provider.example.test/authorize', error: null };
+const notStarted = { authorizeUrl: null, error: 'synthetic' };
+
+/** A hub with one server. It saves what it is sent, except for the settings in `ignores`. A sign-in ends as `connect`. */
 function openForm(saved: Partial<McpServerDto> = {}, ignores: (keyof PatchHttpMcpServerRequest)[] = [], connect: unknown = null) {
   let current = httpServer({ displayName: 'notes', remoteUrl: url, authMode: 'none', authHeaderName: null, hasSecret: false, secretHint: null, ...saved });
   const sent: PatchHttpMcpServerRequest[] = [];
@@ -29,16 +32,19 @@ function openForm(saved: Partial<McpServerDto> = {}, ignores: (keyof PatchHttpMc
       const body = await request.json() as PatchHttpMcpServerRequest;
       sent.push(body);
       const known = Object.fromEntries(Object.entries(body).filter(([key]) => !ignores.includes(key as never))) as PatchHttpMcpServerRequest;
+      const authMode = known.authMode ?? current.authMode;
+      const signsIn = authMode === 'oauth' && (known.authMode ?? known.remoteUrl) !== undefined;
       current = {
         ...current,
+        status: signsIn ? 'NeedsReauth' : authMode === 'oauth' ? current.status : 'Published',
         displayName: known.displayName ?? current.displayName,
         remoteUrl: known.remoteUrl ?? current.remoteUrl,
-        authMode: known.authMode ?? current.authMode,
+        authMode,
         authHeaderName: known.clearAuthHeaderName ? null : known.authHeaderName ?? current.authHeaderName,
         hasSecret: known.secret === undefined ? current.hasSecret : known.secret !== '',
         secretHint: known.secret === undefined ? current.secretHint : known.secret === '' ? null : '…alue',
       };
-      return HttpResponse.json({ ...current, id: 'notes', connect });
+      return HttpResponse.json({ ...current, id: 'notes', connect: signsIn || known.clientId ? connect : null });
     }),
   );
   const app = renderApp('/app/servers/notes/edit');
@@ -99,6 +105,19 @@ describe('editing an HTTP server', () => {
     await user.click(saveButton());
     await waitFor(() => expect(history.location.pathname).toBe('/app/servers/notes'));
     expect(await screen.findByRole('heading', { name: 'other notes' })).toBeInTheDocument();
+  });
+
+  it('shows at once that a server without a sign-in works again', async () => {
+    const { user, history } = openForm({ authMode: 'oauth', status: 'NeedsReauth' });
+    act(() => history.push('/app/servers/notes'));
+    expect(await screen.findByRole('button', { name: t.reconnect })).toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: t.edit }));
+    await user.selectOptions(await screen.findByLabelText(t.auth), 'none');
+    server.use(http.get('/api/space', async () => { await delay('infinite'); }));
+    await user.click(saveButton());
+    await waitFor(() => expect(history.location.pathname).toBe('/app/servers/notes'));
+    expect(await screen.findByRole('button', { name: t.disable })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: t.reconnect })).not.toBeInTheDocument();
   });
 
   it('is not offered for a server that a runtime publishes', async () => {
@@ -170,7 +189,7 @@ describe('editing an HTTP server', () => {
   });
 
   it('starts the sign-in with a client that was entered by hand', async () => {
-    const { user, sent } = openForm({ authMode: 'oauth' }, [], { authorizeUrl: 'https://provider.example.test/authorize', error: null });
+    const { user, sent } = openForm({ authMode: 'oauth' }, [], started);
     await fill(user, t.clientSecret, 'synthetic-client-secret');
     expect(screen.getByText(t.requiredClientId)).toBeInTheDocument();
     await fill(user, t.clientId, 'client-1');
@@ -178,16 +197,29 @@ describe('editing an HTTP server', () => {
     expect(screen.getByText(t.effectKeep)).toBeInTheDocument();
     const left = catchLeaving();
     await user.click(saveButton());
-    await waitFor(() => expect(left).toHaveBeenCalledExactlyOnceWith('https://provider.example.test/authorize'));
+    await waitFor(() => expect(left).toHaveBeenCalledExactlyOnceWith(started.authorizeUrl));
     expect(sent).toEqual([{ clientId: 'client-1', clientSecret: 'synthetic-client-secret' }]);
+    expect(toastReceipt).not.toHaveBeenCalled(); // nothing is saved until the sign-in is finished
   });
 
   it('keeps the client and says so when the sign-in cannot start', async () => {
-    const { user } = openForm({ authMode: 'oauth' }, [], { authorizeUrl: null, error: 'synthetic' });
+    const { user, sent } = openForm({ authMode: 'oauth' }, [], notStarted);
     await fill(user, t.clientId, 'client-1');
+    await fill(user, t.clientSecret, 'synthetic-client-secret');
     await user.click(saveButton());
-    expect(await screen.findByText(t.signInNotStarted)).toBeInTheDocument();
-    expect(screen.getByLabelText(t.clientId)).toHaveValue('client-1');
+    expect((await screen.findByRole('alert')).textContent).toBe(t.signInNotStartedClient);
+    expect(screen.queryByRole('link', { name: t.signInContinue })).not.toBeInTheDocument();
+    expect(toastReceipt).not.toHaveBeenCalled();
+    await user.click(saveButton());
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toEqual({ clientId: 'client-1', clientSecret: 'synthetic-client-secret' });
+  });
+
+  it('asks for a client when the sign-in cannot start without one', async () => {
+    const { user } = openForm({}, [], notStarted);
+    await user.selectOptions(await screen.findByLabelText(t.auth), 'oauth');
+    await user.click(saveButton());
+    expect((await screen.findByRole('alert')).textContent).toBe(`Saved: ${t.auth}.${t.signInNotStarted}`);
   });
 });
 
@@ -216,6 +248,8 @@ describe('a save that does not go through', () => {
     ['cannot be confirmed', () => new HttpResponse(null, { status: 502 }), t.saveUnconfirmedShort],
     ['is refused', () => HttpResponse.json({ error: 'taken' }, { status: 409 }), t.saveFailed],
     ['is saved in part', () => HttpResponse.json({ ...httpServer({ displayName: 'notes' }), id: 'notes' }), t.savedPartly],
+    ['needs a sign-in', () => HttpResponse.json({ ...httpServer({ displayName: 'other' }), id: 'notes', connect: started }), t.signInUnfinished],
+    ['cannot start the sign-in', () => HttpResponse.json({ ...httpServer({ displayName: 'other' }), id: 'notes', connect: notStarted }), t.signInUnfinished],
   ])('is reported on the next page when it %s after the owner has left the form', async (_, answer, message) => {
     const { user, history } = openForm();
     await fill(user, t.name, 'other');
@@ -226,7 +260,7 @@ describe('a save that does not go through', () => {
     act(() => history.push('/app/servers'));
     await waitFor(() => expect(screen.queryByLabelText(t.name)).not.toBeInTheDocument());
     release();
-    await waitFor(() => expect(toastReceipt).toHaveBeenCalledExactlyOnceWith('bad', message, 'notes'));
+    await waitFor(() => expect(toastReceipt).toHaveBeenCalledExactlyOnceWith('bad', message, message === t.signInUnfinished ? 'other' : 'notes'));
   });
 
   it('is not sent later when there is no connection', async () => {
@@ -299,12 +333,57 @@ describe('an older hub that cannot change everything', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: Client ID.');
   });
 
-  it('lets the owner go on to sign in when only the name is missing', async () => {
-    const { user } = openForm({}, ['displayName'], { authorizeUrl: 'https://provider.example.test/authorize', error: null });
+  /** Renames the server and switches it to a sign-in with a client that is entered by hand. */
+  async function renameAndSignIn(user: ReturnType<typeof openForm>['user']) {
     await fill(user, t.name, 'other');
     await user.selectOptions(screen.getByLabelText(t.auth), 'oauth');
+    await fill(user, t.clientId, 'client-1');
+    await fill(user, t.clientSecret, 'synthetic-client-secret');
     await user.click(saveButton());
-    expect(await screen.findByRole('link', { name: t.signInContinue })).toHaveAttribute('href', 'https://provider.example.test/authorize');
+    return screen.findByRole('alert');
+  }
+
+  it('does not call a client saved, sends only the name again, and keeps the sign-in on offer', async () => {
+    const ignores: (keyof PatchHttpMcpServerRequest)[] = ['displayName'];
+    const { user, sent } = openForm({}, ignores, started);
+    const text = `Saved: ${t.auth}.Not saved: ${t.name}.${t.notSavedHint}`;
+    expect((await renameAndSignIn(user)).textContent).toBe(text);
+    const link = () => screen.getByRole('link', { name: t.signInContinue });
+    expect(link()).toHaveAttribute('href', started.authorizeUrl);
+    for (const label of [t.clientId, t.clientSecret]) expect(screen.getByLabelText(label)).toHaveValue('');
+
+    await user.click(saveButton());
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(`Not saved: ${t.name}.${t.notSavedHint}`));
+    expect(sent.slice(1)).toEqual([{ displayName: 'other' }]);
+    expect(link()).toHaveAttribute('href', started.authorizeUrl);
+
+    // The hub has been updated meanwhile. With the name saved, only the sign-in is left.
+    ignores.length = 0;
+    const left = catchLeaving();
+    await user.click(saveButton());
+    await waitFor(() => expect(left).toHaveBeenCalledExactlyOnceWith(started.authorizeUrl));
+    expect(sent.slice(2)).toEqual([{ displayName: 'other' }]);
+  });
+
+  it('forgets the sign-in on offer when the server needs none any more', async () => {
+    const { user, history, sent } = openForm({}, ['displayName'], started);
+    await renameAndSignIn(user);
+    await user.selectOptions(screen.getByLabelText(t.auth), 'none');
+    await user.click(saveButton());
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect((await screen.findByRole('alert')).textContent).toBe(`Saved: ${t.auth}.Not saved: ${t.name}.${t.notSavedHint}`);
+    expect(screen.queryByRole('link', { name: t.signInContinue })).not.toBeInTheDocument();
+    expect(history.location.pathname).toBe('/app/servers/notes/edit');
+  });
+
+  it('keeps the entered client for another try when the sign-in did not start', async () => {
+    const { user, sent } = openForm({}, ['displayName'], notStarted);
+    expect((await renameAndSignIn(user)).textContent)
+      .toBe(`Saved: ${t.auth}.Not saved: ${t.name}.${t.notSavedHint}${t.signInNotStartedClient}`);
+    expect(screen.queryByRole('link', { name: t.signInContinue })).not.toBeInTheDocument();
+    await user.click(saveButton());
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toEqual({ displayName: 'other', clientId: 'client-1', clientSecret: 'synthetic-client-secret' });
   });
 });
 

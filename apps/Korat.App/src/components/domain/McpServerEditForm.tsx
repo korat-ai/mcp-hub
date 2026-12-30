@@ -12,21 +12,21 @@ import {
   type HttpMcpServerEdits, type ServerMessageKey,
 } from '@/lib/httpMcpServer';
 import type { McpServerDto } from '@/types/api';
-import type { ConnectActionDto, PatchHttpMcpServerRequest } from '@/types/mcpServers';
+import type { PatchHttpMcpServerRequest } from '@/types/mcpServers';
 
 interface Outcome {
   saved: ServerMessageKey[];
   notSaved: ServerMessageKey[];
-  connect?: ConnectActionDto | null;
+  signInFailed: ServerMessageKey | null;
 }
 
+/** A client is not here: the hub keeps it only after the owner has signed in. */
 const LABELS = {
   displayName: 'name',
   remoteUrl: 'remoteUrl',
   authMode: 'auth',
   authHeaderName: 'headerName',
   secret: 'secret',
-  clientId: 'clientId',
 } as const satisfies Partial<Record<keyof PatchHttpMcpServerRequest, ServerMessageKey>>;
 
 const sentLabels = (changes: PatchHttpMcpServerRequest) =>
@@ -58,6 +58,8 @@ export function McpServerEditForm({ server, onSaved }: Props) {
   const [edits, setEdits] = useState<HttpMcpServerEdits>({});
   const [refused, setRefused] = useState<ServerMessageKey | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  // A sign-in that has begun stays on offer while the owner saves the rest.
+  const [signInUrl, setSignInUrl] = useState<string | null>(null);
   const save = useEditHttpMcpServer();
 
   const settings = { ...savedSettings(server), ...edits };
@@ -79,17 +81,29 @@ export function McpServerEditForm({ server, onSaved }: Props) {
     setRefused(null);
     setOutcome(null);
     save.mutate({ serverId: getIdValue(server.id), displayName: server.displayName, changes }, {
-      onSuccess: ({ connect, notSaved }) => {
-        if (notSaved.length === 0 && connect?.authorizeUrl) {
-          window.location.href = connect.authorizeUrl;
+      onSuccess: ({ answer, notSaved }) => {
+        const { connect } = answer;
+        const url = connect ? connect.authorizeUrl : answer.authMode === 'oauth' ? signInUrl : null;
+        if (notSaved.length === 0 && url) {
+          window.location.href = url;
           return;
         }
         if (notSaved.length === 0 && !connect) {
           onSaved();
           return;
         }
-        setOutcome({ saved: sentLabels(changes).filter((label) => !notSaved.includes(label)), notSaved, connect });
-        if (!notSaved.includes('secret')) setEdits((before) => ({ ...before, secret: undefined, secretChoice: undefined }));
+        setSignInUrl(url);
+        setOutcome({
+          saved: sentLabels(changes).filter((label) => !notSaved.includes(label)),
+          notSaved,
+          signInFailed: !connect || url ? null : changes.clientId ? 'signInNotStartedClient' : 'signInNotStarted',
+        });
+        // What has reached its place is not sent again.
+        setEdits((before) => ({
+          ...before,
+          ...(!notSaved.includes('secret') && { secret: undefined, secretChoice: undefined }),
+          ...(connect?.authorizeUrl && { clientId: undefined, clientSecret: undefined }),
+        }));
       },
       onError: (error) => setRefused(editFailure(error)),
     });
@@ -165,19 +179,17 @@ export function McpServerEditForm({ server, onSaved }: Props) {
           {refused && <p role="alert" className="text-sm text-destructive wrap-anywhere">{t[refused]}</p>}
           {outcome && (
             <div role="alert" className="space-y-1.5 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm wrap-anywhere">
+              {outcome.saved.length > 0 && <p>{formatMessage(t.savedList, { fields: list(outcome.saved) })}</p>}
               {outcome.notSaved.length > 0 && (
                 <>
-                  {outcome.saved.length > 0 && <p>{formatMessage(t.savedList, { fields: list(outcome.saved) })}</p>}
                   <p className="font-semibold text-destructive">{formatMessage(t.notSavedList, { fields: list(outcome.notSaved) })}</p>
                   <p>{t.notSavedHint}</p>
                 </>
               )}
-              {outcome.connect && !outcome.connect.authorizeUrl && <p>{t.signInNotStarted}</p>}
-              {outcome.connect?.authorizeUrl && (
-                <a className="font-medium underline" href={outcome.connect.authorizeUrl}>{t.signInContinue}</a>
-              )}
+              {outcome.signInFailed && <p className="font-semibold text-destructive">{t[outcome.signInFailed]}</p>}
             </div>
           )}
+          {signInUrl && <a className="w-fit text-sm font-medium underline" href={signInUrl}>{t.signInContinue}</a>}
           {!refused && missing && missing !== 'secretNewHost' && <p className="text-xs text-muted-foreground">{t[missing]}</p>}
 
           <div className="flex justify-end">

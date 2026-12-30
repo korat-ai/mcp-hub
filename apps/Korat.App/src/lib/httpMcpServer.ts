@@ -127,7 +127,10 @@ export function missingInEdits(server: McpServerDto, edits: HttpMcpServerEdits):
   return settings.authMode === savedSettings(server).authMode ? null : 'requiredSecret';
 }
 
-/** The labels of the sent settings that the answer of the hub does not have. An older hub ignores some. */
+/**
+ * The labels of the sent settings that the answer of the hub does not have. An older hub ignores some.
+ * A client is missing here only when the hub ignored it. It is not saved either while the sign-in is open.
+ */
 export function settingsNotSaved(sent: PatchHttpMcpServerRequest, answer: PatchedHttpMcpServerDto): ServerMessageKey[] {
   const keys: ServerMessageKey[] = [];
   if (sent.displayName !== undefined && sent.displayName !== answer.displayName) keys.push('name');
