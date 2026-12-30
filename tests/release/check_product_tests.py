@@ -592,6 +592,11 @@ PRODUCT_CASES = {
         ("OpeningAnotherPageBeforeOrAfterADecisionKeepsItsOwnPrompt", "provider: GitHub"),
         ("OpeningAnotherPageBeforeOrAfterADecisionKeepsItsOwnPrompt", "provider: KoratSso"),
         "AnExistingOrdinaryPromptStillOpensAndCanBeDismissed",
+        "UpgradedConsoleIdentifiesThePreUpgradeQuestionAcrossRequests",
+        "ADelayedResponseFromBeforeTheUpgradeCannotClearANewQuestion",
+        "AQuestionWithTheOriginalPointerNameSurvivesAnUpgrade",
+        "AnOrdinaryAnswerDoesNotCarryOverToAnApplicationQuestion",
+        "ConsecutiveQuestionsForTheSamePageHaveIndependentAnswers",
     ),
     f"{AUTH_PROJECT}.MagicLinkConcurrentIssueTests": (
         "ConcurrentRequestsForOneMailboxKeepFirstPageAndReleaseLockBeforeDelivery",
@@ -604,13 +609,14 @@ PRODUCT_CASES = {
         *(("AProviderSignInKeepsThePageThroughThatStepToo", f'provider: {provider}, page: "{page}", expected: "{page}"')
           for provider in ("GitHub", "Google") for page in ("/app/approve/r1", "/connect/authorize?client_id=app")),
         ("AProviderSignInKeepsThePageThroughThatStepToo", 'provider: GitHub, page: "https://evil.example/app/", expected: "/app/"'),
-        ("ALateDecisionResponseKeepsTheNewerPage", 'decision: "cancel"'),
-        ("ALateDecisionResponseKeepsTheNewerPage", 'decision: "confirm"'),
+        ("OlderConsoleCanStillAnswerWithoutSendingAnIdentifier", 'decision: "cancel"'),
+        ("OlderConsoleCanStillAnswerWithoutSendingAnIdentifier", 'decision: "confirm"'),
         "ThePageSurvivesTheStepThatLinksTwoAccounts",
         "RefusingThatStepLinksNothing_AndTheNextLetterOpensItsOwnPage",
         "APageTooLongForTheCookieIsDroppedAndTheStepStillWorks",
-        ("ADecisionInAnOlderTabLeavesTheNewerPageAlone", 'decision: "cancel"'),
-        ("ADecisionInAnOlderTabLeavesTheNewerPageAlone", 'decision: "confirm"'),
+        *((method, f'decision: "{decision}", beforeUpgrade: {before}')
+          for method in ("ADecisionInAnOlderTabLeavesTheNewerPageAlone", "ALateDecisionResponseKeepsTheNewerPage")
+          for decision in ("cancel", "confirm") for before in (False, True)),
     ),
     f"{AUTH_PROJECT}.HttpMcpClientNotificationTests": (
         *(("Sse_ReportsTransportAndLoopOwnershipIndependently", f'operation: "{operation}", expectedOfLoop: {loop}')

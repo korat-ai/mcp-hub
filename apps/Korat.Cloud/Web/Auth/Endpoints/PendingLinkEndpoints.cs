@@ -17,7 +17,7 @@ public static class PendingLinkEndpoints
             var provider = link.Provider.ToString();
             if (link.WorkAppAttempt is not null)
                 return Results.Ok(new { provider, email = link.Email, displayName = link.DisplayName });
-            var promptId = link.PromptId?.ToString("N");
+            var promptId = PendingLinkCookies.DisplayId(ctx, link);
             if (link.Provider == LoginProvider.KoratSso)
                 return Results.Ok(new { provider, email = link.Email, displayName = link.DisplayName, promptId });
             return Results.Ok(new
@@ -31,7 +31,7 @@ public static class PendingLinkEndpoints
         app.MapPost("/api/auth/pending-link/confirm",
             async (HttpContext ctx, IPendingLinkService pending, ISessionService sessions, Korat.Persistence.KoratDbContext db, ILogger<PendingLinkEndpointsLog> logger, TimeProvider time, CancellationToken ct) =>
         {
-            if (!ctx.Request.Cookies.ContainsKey(CanonicalSigninHandler.PendingLinkCookieName)
+            if (!PendingLinkCookies.HasOrdinaryPrompt(ctx)
                 && !PendingLinkCookies.HasWorkPrompt(ctx))
                 return Results.BadRequest(new { error = "no-pending-link" });
             var link = PendingLinkCookies.Read(ctx, pending);
