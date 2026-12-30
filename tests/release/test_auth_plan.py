@@ -126,6 +126,27 @@ class AuthPlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 make_plan(rows)
 
+    def test_receiver_scenarios_cannot_be_omitted_or_replaced_by_a_duplicate(self):
+        labels = (
+            "ReceiverBrokerRestartWaitsForTheOriginalWriteAcrossRoutingTables",
+            "ReceiverFrameChecksTheOriginalReceiverAndItsOwnBackendAcrossReapproval",
+            *(f'ReceiverFrameOrdersAdmissionBeforeConcurrentCloseAndRechecksExpiry(change: "{change}")'
+              for change in ("withdraw", "index", "cleanup", "expiry")),
+        )
+        expected = [f"{PILOT_WEB_CLASS}.{label}" for label in labels]
+        rows = [row for row in self.rows if row["DisplayName"] in expected]
+        self.assertCountEqual([row["DisplayName"] for row in rows], expected)
+        for victim in rows:
+            # Substitute another input of the same theory when available.
+            others = [row for row in rows if row != victim]
+            same_method = [row for row in others if row["FullyQualifiedName"] == victim["FullyQualifiedName"]]
+            replacement = dict((same_method or others)[0], Id=victim["Id"])
+            remaining = [row for row in self.rows if row != victim]
+            for changed in (remaining, remaining + [replacement]):
+                with self.subTest(victim=victim["DisplayName"], size=len(changed)):
+                    with self.assertRaisesRegex(ValueError, "does not match the required scenarios"):
+                        make_plan(changed)
+
     def test_filter_ambiguities_are_not_silently_omitted_or_double_selected(self):
         for fqn in (f"Prefix.{PILOT_WEB_CLASS}.Nested", THEORY.lower(), THEORY[:-1] + "Y"):
             with self.assertRaises(ValueError):

@@ -1613,6 +1613,10 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "WithdrawalCheckKeepsTheInboxReadableAcrossHistoryUpgradeAndRollback"),
             (web, "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders"),
             (web, "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed"),
+            (web, "ReceiverBrokerRestartWaitsForTheOriginalWriteAcrossRoutingTables"),
+            (web, "ReceiverFrameChecksTheOriginalReceiverAndItsOwnBackendAcrossReapproval"),
+            *((web, f'ReceiverFrameOrdersAdmissionBeforeConcurrentCloseAndRechecksExpiry(change: "{change}")')
+              for change in ("withdraw", "index", "cleanup", "expiry")),
             (web, "ReceiverFrameOwnerRemovalWithholdsQueuedDataWhilePeerContinuesOverNats"),
             *((web, f'ReceiverRegistrationKeepsRemovalPendingUntilTheOriginalInboxReturns(self: {self_removal}, setup: "{setup}")')
               for self_removal in (False, True)

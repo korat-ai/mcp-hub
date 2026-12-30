@@ -159,6 +159,10 @@ PRODUCT_CASES = {
         "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders",
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
         "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
+        "ReceiverBrokerRestartWaitsForTheOriginalWriteAcrossRoutingTables",
+        "ReceiverFrameChecksTheOriginalReceiverAndItsOwnBackendAcrossReapproval",
+        *(("ReceiverFrameOrdersAdmissionBeforeConcurrentCloseAndRechecksExpiry", f'change: "{change}"')
+          for change in ("withdraw", "index", "cleanup", "expiry")),
         "ReceiverFrameOwnerRemovalWithholdsQueuedDataWhilePeerContinuesOverNats",
         *(("ReceiverRegistrationKeepsRemovalPendingUntilTheOriginalInboxReturns", f'self: {self_removal}, setup: "{setup}"')
           for self_removal in (False, True)
