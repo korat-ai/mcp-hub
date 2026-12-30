@@ -27,18 +27,21 @@ public sealed class SpaceMcpDisableTests(KoratIntegrationFixture fixture) : ICla
     [Theory]
     [InlineData("computer")]
     [InlineData("http")]
+    [InlineData("http, and its proxy fails to restart each time at first")]
     public async Task DisabledServer_LeavesTheOpenApp_AndReturnsWithItsPermission(string kind)
     {
         // The periodic check brings the enabled server back.
         var reconcile = SpaceMcpAggregatorGrain.ReconcileInterval;
         SpaceMcpAggregatorGrain.ReconcileInterval = TimeSpan.FromSeconds(1);
         await using var upstream = new Upstream();
+        var http = kind != "computer";
+        var fails = kind.Contains("fails");
         try
         {
             var seeded = await fixture.SeedUserAsync($"space-mcp-disable-{Guid.NewGuid():N}@example.com", "Space MCP Disable");
             var space = fixture.ClusterClient.GetGrain<ISpaceGrain>(seeded.SpaceId);
             var node = NodeId.New();
-            var server = kind == "http"
+            var server = http
                 ? await space.CreateHttpMcpServerAsync("switched", await upstream.StartAsync(), McpServerAuthModes.None, null, null)
                 : (await space.PublishMcpServerAsync(node, "switched", "echo", "demo"))!;
             var neighbour = (await space.PublishMcpServerAsync(node, "neighbour", "echo", "demo"))!;
@@ -68,17 +71,31 @@ public sealed class SpaceMcpDisableTests(KoratIntegrationFixture fixture) : ICla
             var other = Tool(neighbour);
             Assert.Equal(new[] { other, tool }.Order(), await ToolsAsync());
             Assert.Null((await CallAsync(tool))["error"]);
-            if (kind == "http") await upstream.Listening.WaitAsync(Wait);
+            if (http) await upstream.Listening.WaitAsync(Wait);
             Assert.False(upstream.Ended.IsCompleted);
 
+            // The server is off and its sessions are closed, also when its proxy does not restart.
+            if (fails) HttpMcpProxyFailure.FailNextRestart(server.Id);
             Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsync($"/api/mcp-servers/{server.Id.Value}/disable", null)).StatusCode);
 
+            Assert.False(HttpMcpProxyFailure.IsArmed(server.Id));
+            Assert.Equal(1, Records("mcp_server.disable"));
             // The answer comes after the close, so nothing here waits for the periodic check.
             Assert.Equal(neighbour.Id, Assert.Single(await space.ListSessionsAsync(includeClosed: false)).McpServerId);
             await EventuallyAsync([other]);
             Assert.NotNull((await CallAsync(tool))["error"]);
             Assert.Null((await CallAsync(other))["error"]);
-            if (kind == "http") await upstream.Ended.WaitAsync(Wait);
+            if (http) await upstream.Ended.WaitAsync(Wait);
+
+            // Without a new proxy the server would go on refusing, so it stays disabled until that works.
+            if (fails)
+            {
+                HttpMcpProxyFailure.FailNextRestart(server.Id);
+                Assert.False((await owner.PostAsync($"/api/mcp-servers/{server.Id.Value}/enable", null)).IsSuccessStatusCode);
+                Assert.False(HttpMcpProxyFailure.IsArmed(server.Id));
+                Assert.Equal(McpServerStatus.Disabled, (await space.GetMcpServerAsync(server.Id))!.Status);
+                Assert.Equal(0, Records("mcp_server.enable"));
+            }
 
             // The same app, connected all the time, finds the server again without a new approval.
             Assert.True((await owner.PostAsync($"/api/mcp-servers/{server.Id.Value}/enable", null)).IsSuccessStatusCode);
@@ -91,9 +108,14 @@ public sealed class SpaceMcpDisableTests(KoratIntegrationFixture fixture) : ICla
             Assert.True((await owner.PostAsync($"/api/mcp-servers/{server.Id.Value}/enable", null)).IsSuccessStatusCode);
             Assert.Null((await CallAsync(tool))["error"]);
             Assert.Equal(sessions, await OpenSessionsAsync());
-            using var scope = fixture.Factory.Services.CreateScope();
-            Assert.Equal(1, scope.ServiceProvider.GetRequiredService<KoratDbContext>().AuditEvents
-                .Count(e => e.TargetId == server.Id.Value && e.Action == "mcp_server.enable"));
+            Assert.Equal(1, Records("mcp_server.enable"));
+
+            int Records(string action)
+            {
+                using var scope = fixture.Factory.Services.CreateScope();
+                return scope.ServiceProvider.GetRequiredService<KoratDbContext>().AuditEvents
+                    .Count(e => e.TargetId == server.Id.Value && e.Action == action);
+            }
 
             async Task<string[]> OpenSessionsAsync() =>
                 [.. (await space.ListSessionsAsync(includeClosed: false)).Select(s => s.Id.Value).Order()];

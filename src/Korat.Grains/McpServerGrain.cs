@@ -2,12 +2,13 @@ using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
 using Korat.Domain.Persistence;
+using Microsoft.Extensions.Logging;
 using UserId = Korat.Domain.Auth.UserId;
 
 namespace Korat.Grains;
 
 /// <summary>Grain одного MCP-сервера: команда запуска и флаг Disabled.</summary>
-public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcpServerGrain
+public sealed class McpServerGrain(IMetadataRepository repository, ILogger<McpServerGrain> logger) : Grain, IMcpServerGrain
 {
     private McpServer _state = new()
     {
@@ -137,8 +138,14 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
             await SaveAsync(next);
             // Increment 1 (spec §6): disabling an http_cloud server closes its upstream MCP
             // session so a re-enable re-initializes cleanly instead of reusing stale state.
-            if (Korat.Domain.McpServerTransports.IsHttpCloud(_state.Transport))
-                await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
+            // The caller goes on when this fails: it has to close the sessions and to record the change.
+            // The proxy sends nothing to a disabled server, and it restarts when the server is enabled.
+            try { await RestartProxyAsync(); }
+            catch (Exception ex)
+            {
+                logger.LogWarning("The proxy of a disabled server did not restart server={ServerId} errorType={ErrorType}",
+                    _state.Id.Value, ex.GetType().Name);
+            }
         }
         return changed;
     }
@@ -162,14 +169,25 @@ public sealed class McpServerGrain(IMetadataRepository repository) : Grain, IMcp
         var changed = StateTransitions.EnableMcpServer(next, DateTimeOffset.UtcNow, hasUsableOAuthToken);
         if (changed)
         {
+            var before = _state;
             await SaveAsync(next);
             // The proxy may have started again while the server was disabled, because a session was
             // closed or an app sent something. It would go on refusing with the status it read then.
-            if (Korat.Domain.McpServerTransports.IsHttpCloud(_state.Transport))
-                await GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync();
+            try { await RestartProxyAsync(); }
+            catch
+            {
+                // An enabled server that refuses everything would look finished, also to a repeat.
+                await SaveAsync(before);
+                throw;
+            }
         }
         return changed;
     }
+
+    /// <summary>The proxy of an HTTP server reads its status and settings only when it starts.</summary>
+    private Task RestartProxyAsync() => McpServerTransports.IsHttpCloud(_state.Transport)
+        ? GrainFactory.GetGrain<IHttpMcpProxyGrain>(_state.Id.Value).EvictAsync()
+        : Task.CompletedTask;
 
     public async Task<McpServer> PublishHttpCloudAsync(
         SpaceId spaceId, string displayName, string remoteUrl, string authMode, string? authHeaderName, string? secretHint)

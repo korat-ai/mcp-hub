@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using Korat.Domain;
 using Korat.Domain.Entities;
 using Korat.GrainInterfaces;
@@ -155,5 +156,29 @@ public sealed class HttpMcpServerGrainTests(KoratIntegrationFixture fixture) : I
         var afterwards = await fixture.ClusterClient.GetGrain<IMcpServerGrain>(server.Id.Value).GetAsync();
         Assert.False(changed); // already at its correct effective (NeedsReauth) state
         Assert.Equal(McpServerStatus.NeedsReauth, afterwards.Status);
+    }
+
+    /// <summary>
+    /// A server that waits for its first sign-in is changed to one without a sign-in, and its proxy fails
+    /// to restart. The repeat has to finish it: nobody can sign in to such a server any more.
+    /// </summary>
+    [Fact]
+    public async Task PatchAwayFromOAuth_ThatFailsHalfWay_IsFinishedByTheRetry()
+    {
+        var seeded = await fixture.SeedUserAsync($"patch-half-way-{Guid.NewGuid():N}@example.com", "Half Way");
+        var server = await fixture.ClusterClient.GetGrain<ISpaceGrain>(seeded.SpaceId)
+            .CreateHttpMcpServerAsync("half-way", "https://mcp.example.test/", McpServerAuthModes.Oauth, null, null);
+        using var owner = await fixture.CreateAuthenticatedClientAsync(seeded.UserId);
+        var grain = fixture.ClusterClient.GetGrain<IMcpServerGrain>(server.Id.Value);
+        HttpMcpProxyFailure.FailNextRestart(server.Id);
+
+        await Assert.ThrowsAnyAsync<Exception>(async () => (await PatchAsync()).EnsureSuccessStatusCode());
+        Assert.Equal(McpServerStatus.NeedsReauth, (await grain.GetAsync()).Status);
+
+        (await PatchAsync()).EnsureSuccessStatusCode();
+        Assert.Equal(McpServerStatus.Published, (await grain.GetAsync()).Status);
+
+        Task<HttpResponseMessage> PatchAsync() =>
+            owner.PatchAsJsonAsync($"/api/mcp-servers/{server.Id.Value}", new { authMode = McpServerAuthModes.None });
     }
 }

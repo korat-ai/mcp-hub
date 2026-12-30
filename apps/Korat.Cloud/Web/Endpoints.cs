@@ -478,7 +478,7 @@ public static class McpServerEndpoints
             {
                 updated = await serverGrain.MarkNeedsReauthAsync();
             }
-            else if (wasOAuth && !willBeOAuth && updated.Status == McpServerStatus.NeedsReauth)
+            else if (!willBeOAuth && updated.Status == McpServerStatus.NeedsReauth)
             {
                 // Finding 1 (Task 4 review, SHOULD-FIX): a freshly-created oauth server starts
                 // NeedsReauth. If the owner PATCHes authMode away from oauth (none/bearer/header)
