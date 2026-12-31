@@ -66,6 +66,32 @@ public sealed partial class OrganizationPublicationWebTests
             }
 
             await using var db = Database(reader);
+            // A second app shares the employee and publication, but keeps its original
+            // approval, receiver, writer and bound backend throughout a targeted revocation.
+            using var otherClient = CreateRenewalClient(reader);
+            var otherOutput = new Broker.RecordingWriter();
+            Func<byte, Task>? otherReply = null;
+            if (accounts.ApproveSibling is { } approve)
+            {
+                var sibling = await approve(otherClient);
+                var app = sibling.Opening;
+                Assert.Equal(accounts.Member.PublicationId, sibling.PublicationId);
+                Assert.Equal((old.Pin.AccountId, old.Pin.SpaceId, old.Pin.ServerId),
+                    (app.Pin.AccountId, app.Pin.SpaceId, app.Pin.ServerId));
+                Assert.NotEqual(old.Pin.ClientId, app.Pin.ClientId);
+                Assert.NotEqual(old.Pin.ApplicationId, app.Pin.ApplicationId);
+                Assert.NotEqual(old.Consumer, app.Consumer);
+                Assert.NotEqual(old.Pin.GrantId, app.Pin.GrantId);
+                Assert.NotEqual(old.Pin.ActivationId, app.Pin.ActivationId);
+                var send = await OpenNeighborAsync(app, otherOutput);
+                otherReply = async marker =>
+                {
+                    Assert.True(await sibling.Principal.CanDeliverAsync(ct));
+                    await send(marker);
+                    Assert.False(otherOutput.HasPendingMessages);
+                };
+                await otherReply(0x41);
+            }
             var plan = new ReceiverNeighborPlan(db.Database.GetDbConnection().Database, clock.Now,
                 old.Pin, old.Consumer.Value);
             Signal($"{stage}.plan", JsonSerializer.Serialize(plan));
@@ -78,6 +104,7 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 Assert.Equal("active", await AwaitSignalAsync($"{stage}.registered", 45, exit));
                 await accounts.Revoke();
+                if (otherReply is not null) await otherReply(0x42);
                 fresh = await accounts.Reapprove();
                 freshReply = await OpenNeighborAsync(fresh.Opening, freshOutput);
                 await peerReply(0x21);
@@ -95,6 +122,7 @@ public sealed partial class OrganizationPublicationWebTests
                 (ready.Database, ready.Organization, ready.Activation));
             Assert.NotNull(fresh);
             Assert.NotNull(freshReply);
+            if (otherReply is not null) await otherReply(0x43);
 
             await ownerReply(0x63);
 
@@ -117,6 +145,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotNull(receipt.DrainedAt);
 
             await CheckReceiverResumeAsync(ready, stage);
+            if (otherReply is not null) await otherReply(0x44);
             await freshReply(0x32);
             await peerReply(0x22);
             Assert.False(peerOutput.HasPendingMessages);
@@ -131,5 +160,7 @@ public sealed partial class OrganizationPublicationWebTests
             var after = await ReadExitSnapshotAsync(ready, (item, snapshot, _, token) =>
                 ReadReceiverExitAsync(item, snapshot, stage, resumed: true, token));
             Assert.Equal(original, after);
+            if (otherReply is not null)
+                Signal("receiver-exit.sibling", "same-app-session-original-pending");
         });
 }

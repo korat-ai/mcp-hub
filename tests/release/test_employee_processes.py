@@ -68,6 +68,7 @@ def recovery_exit_fixture(pair):
 
 
 def receiver_exit_fixture(pair):
+    (pair / "receiver-exit.sibling").write_bytes(b"same-app-session-original-pending")
     (pair / "receiver-exit.before").write_bytes(b"confirmation-required")
     (pair / "receiver-exit.after").write_bytes(b"completed-once")
     (pair / "receiver-exit.neighbors").write_bytes(b"fresh-replies-original-pending")
@@ -659,6 +660,12 @@ class EmployeeProcessTests(unittest.TestCase):
             receipt.write_bytes(b"recovery-closed-index-confirmation-required")
             self.assert_rehearsal_rejects_receipt(pair, "^Unexpected receiver exit confirmation for open-index$")
             receipt.write_bytes(b"rechecked-closed-index-confirmation-required")
+            sibling = pair / "receiver-exit.sibling"
+            sibling.unlink()
+            self.assert_rehearsal_rejects_receipt(pair, "^Missing receiver exit confirmation for sibling$")
+            sibling.write_bytes((pair / "receiver-exit.neighbors").read_bytes())
+            self.assert_rehearsal_rejects_receipt(pair, "^Unexpected receiver exit confirmation for sibling$")
+            sibling.write_bytes(b"same-app-session-original-pending")
             runner.verify_receiver_exit(pair)
 
     def test_failure_cleans_both_processes_without_waiting(self):

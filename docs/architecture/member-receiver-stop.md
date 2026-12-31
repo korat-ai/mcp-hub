@@ -185,6 +185,14 @@ dotnet test tests/Korat.Auth.Tests/Korat.Auth.Tests.csproj \
   two routes receive fresh replies and the original removal still needs
   confirmation. These process checks use a synthetic transport and recording
   writers. They do not cover broker delivery, an installed client or a database outage.
+
+  When the owner revokes a single approval, the supervisor also keeps a
+  second application open for the same employee and publication. Its
+  original receiver, session and writer must deliver four distinct replies.
+  The first precedes revocation, the second precedes reapproval, the third
+  follows process loss, and the fourth follows recovery. Both the employee and the owner must still see
+  the second application's original approval. The release check requires
+  a separate result for this case.
 - [The broker exercise](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ReceiverBroker.cs)
   uses a real broker with three connections and local routing tables. The
   [two web hosts](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.CrossHostResponse.cs)

@@ -276,6 +276,7 @@ def verify_recovery_exit(pair: Path) -> None:
 
 def verify_receiver_exit(pair: Path) -> None:
     expected = {
+        "sibling": b"same-app-session-original-pending",
         "before": b"confirmation-required",
         "after": b"completed-once",
         "neighbors": b"fresh-replies-original-pending",
@@ -340,6 +341,8 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
         print("Verified recovery in a new process for pending and skipped actions with released and expired claims", file=sys.stderr)
         print("Verified four replies to the same owner session across receiver loss and recovery", file=sys.stderr)
         print("Verified receiver recovery before and after the original drain confirmation", file=sys.stderr)
+        print("Verified the employee's second app kept its session across targeted revocation and recovery",
+              file=sys.stderr)
         print("Verified recovery closed the lost receiver index and kept confirmation pending", file=sys.stderr)
         print("Verified a fresh worker retried the closed receiver at its due time without completing withdrawal",
               file=sys.stderr)
