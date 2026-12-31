@@ -2,11 +2,11 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
-from threading import Thread
+from threading import Event, Lock, Thread
 
 
 TOOL = "runbooks__get_runbook"
@@ -14,6 +14,8 @@ REQUEST_TAG = "example.test/readCheck"
 UNAVAILABLE = "Synthetic runbook unavailable"
 _PROTOCOLS = ("2025-03-26", "2025-06-18", "2025-11-25")
 _CONTRACT = Path(__file__).resolve().parents[2] / "sdks" / "conformance" / "runbooks-v1.json"
+_READER_HEADER = "X-Runbooks-Reader"
+_HOLD_TIMEOUT = 15
 
 
 def load_contract():
@@ -29,10 +31,29 @@ class _Evidence:
     reads: int = 0
     valid: bool = True
     receipt: str | None = field(default=None, repr=False)
+    reader: str | None = None
 
     @property
     def calls(self):
         return len(self.call_tags)
+
+
+@dataclass
+class _ReaderState:
+    evidence: _Evidence
+    initialized: bool = False
+    discovered: bool = False
+    protocol: str | None = None
+    first_call_id: str | int | None = None
+    lock: Lock = field(default_factory=Lock)
+
+
+@dataclass
+class _Pair:
+    anna: _Evidence
+    boris: _Evidence
+    held: Event
+    release: Event
 
 
 def unique_object(pairs):
@@ -48,16 +69,21 @@ def _reject_constant(_):
     raise ValueError("Invalid JSON constant")
 
 
-@contextmanager
 def fixture():
     """Serve just the repository's Runbooks example until the context exits."""
+    return _fixture(paired=False)
+
+
+def paired_fixture():
+    """Serve two independent test readers at the same loopback URL."""
+    return _fixture(paired=True)
+
+
+@contextmanager
+def _fixture(*, paired):
     contract = load_contract()
     tool = {**contract["tool"], "name": TOOL}
     document = contract["result"]
-    success = {
-        "content": [{"type": "text", "text": json.dumps(document)}],
-        "structuredContent": document,
-    }
     unavailable = {
         "isError": True,
         "content": [{"type": "text", "text": UNAVAILABLE}],
@@ -72,21 +98,22 @@ def fixture():
         resource, resource + path, path + resource,
         authorization, authorization + path, openid + path, path + openid,
     }
-    # A single sequential server and closed HTTP connections make the two
-    # call counters unambiguous, including repeated discovery requests.
-    initialized = False
-    discovered = False
-    protocol = None
-    first_call_id = None
+    held = Event()
+    release = Event()
+    closing = Event()
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 3
+
+        def setup(self):
+            self.state = primary
+            super().setup()
 
         def log_message(self, *_):
             pass
 
         def log_error(self, *_):
-            evidence.valid = False
+            self.state.evidence.valid = False
 
         def send_error(self, code, *_args, **_kwargs):
             self.reject(code)
@@ -104,12 +131,24 @@ def fixture():
                 self.wfile.write(body)
 
         def reject(self, status):
-            evidence.valid = False
+            self.state.evidence.valid = False
             self.respond(status)
+
+        def select_reader(self, *, required):
+            if not paired:
+                return True
+            readers = self.headers.get_all(_READER_HEADER)
+            if readers is None and not required:
+                return True
+            if readers not in (["anna"], ["boris"]):
+                self.reject(400)
+                return False
+            self.state = states[readers[0]]
+            return True
 
         def check_request(self):
             if ("Origin" in self.headers or "Sec-Fetch-Site" in self.headers or
-                    self.headers.get_all("Host") != [f"127.0.0.1:{evidence.port}"]):
+                    self.headers.get_all("Host") != [f"127.0.0.1:{self.state.evidence.port}"]):
                 self.reject(403)
                 return False
             if self.path != self.requestline.split()[1]:
@@ -118,7 +157,7 @@ def fixture():
             return True
 
         def do_GET(self):
-            if not self.check_request():
+            if not self.select_reader(required=False) or not self.check_request():
                 return
             if self.path == path:
                 self.respond(405)
@@ -128,7 +167,7 @@ def fixture():
                 self.reject(404)
 
         def do_POST(self):
-            if not self.check_request():
+            if not self.select_reader(required=True) or not self.check_request():
                 return
             if self.path != path:
                 self.reject(404)
@@ -153,12 +192,17 @@ def fixture():
                 request = json.loads(body.decode("utf-8"),
                                      object_pairs_hook=unique_object,
                                      parse_constant=_reject_constant)
-                self.dispatch(request)
+                with self.state.lock:
+                    self.dispatch(request)
             except (ValueError, OSError, RecursionError):
                 self.reject(400)
 
         def dispatch(self, request):
-            nonlocal initialized, discovered, protocol, first_call_id
+            state = self.state
+            evidence = state.evidence
+            if closing.is_set():
+                self.reject(503)
+                return
             if (not isinstance(request, dict) or
                     request.get("jsonrpc") != "2.0" or
                     set(request) - {"jsonrpc", "method", "params", "id"} or
@@ -180,7 +224,7 @@ def fixture():
 
             version = self.headers.get("MCP-Protocol-Version")
             if version is not None and (version not in _PROTOCOLS or
-                                        method != "initialize" and protocol is not None and version != protocol):
+                                        method != "initialize" and state.protocol is not None and version != state.protocol):
                 self.reject(400)
                 return
 
@@ -194,38 +238,45 @@ def fixture():
                     self.reject(400)
                     return
                 requested = params["protocolVersion"]
-                protocol = requested if requested in _PROTOCOLS else _PROTOCOLS[-1]
-                initialized = False
-                discovered = False
+                state.protocol = requested if requested in _PROTOCOLS else _PROTOCOLS[-1]
+                state.initialized = False
+                state.discovered = False
                 result = {
-                    "protocolVersion": protocol,
+                    "protocolVersion": state.protocol,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "synthetic-runbooks", "version": "1"},
                 }
-            elif method == "notifications/initialized" and protocol and not params:
-                initialized = True
+            elif method == "notifications/initialized" and state.protocol and not params:
+                state.initialized = True
                 evidence.methods.append(method)
                 self.respond(202)
                 return
             elif method == "ping" and not params:
                 result = {}
-            elif method == "tools/list" and initialized and not params:
-                discovered = True
+            elif method == "tools/list" and state.initialized and not params:
+                state.discovered = True
                 result = {"tools": [tool]}
-            elif method == "tools/call" and initialized and discovered and params == {
+            elif method == "tools/call" and state.initialized and state.discovered and params == {
                 "name": TOOL,
                 "arguments": contract["arguments"],
             }:
-                if evidence.calls >= 2 or (evidence.calls == 1 and first_call_id == request_id):
+                if evidence.calls >= 2 or (evidence.calls == 1 and state.first_call_id == request_id):
                     self.reject(400)
                     return
                 tag = meta.get(REQUEST_TAG)
                 evidence.call_tags.append(tag if isinstance(tag, str) else None)
                 if evidence.calls == 1:
-                    first_call_id = request_id
+                    state.first_call_id = request_id
+                if paired or evidence.calls == 1:
                     evidence.reads += 1
                     evidence.receipt = "synthetic-read:" + secrets.token_urlsafe(24)
-                    result = {**success, "_meta": {"sourceReceipt": evidence.receipt}}
+                    # A new _meta alone cannot distinguish replayed content.
+                    payload = {**document, "sourceReceipt": evidence.receipt} if paired else document
+                    result = {
+                        "content": [{"type": "text", "text": json.dumps(payload)}],
+                        "structuredContent": payload,
+                        "_meta": {"sourceReceipt": evidence.receipt},
+                    }
                 else:
                     result = unavailable
             else:
@@ -233,19 +284,41 @@ def fixture():
                 return
 
             evidence.methods.append(method)
+            if (paired and method == "tools/call" and evidence.reader == "anna" and
+                    evidence.calls == 2):
+                held.set()
+                if not release.wait(_HOLD_TIMEOUT):
+                    self.reject(503)
+                    return
+            if closing.is_set():
+                self.reject(503)
+                return
             self.respond(200, {"jsonrpc": "2.0", "id": request_id, "result": result})
 
-    class FixtureServer(HTTPServer):
+    class FixtureServer(ThreadingHTTPServer if paired else HTTPServer):
+        daemon_threads = False
+
         def handle_error(self, *_):
-            evidence.valid = False
+            primary.evidence.valid = False
 
     with FixtureServer(("127.0.0.1", 0), Handler) as server:
         port = server.server_port
-        evidence = _Evidence(f"http://127.0.0.1:{port}{path}", port)
+        url = f"http://127.0.0.1:{port}{path}"
+        if paired:
+            states = {name: _ReaderState(_Evidence(url, port, reader=name))
+                      for name in ("anna", "boris")}
+            primary = states["anna"]
+            result = _Pair(primary.evidence, states["boris"].evidence, held, release)
+        else:
+            primary = _ReaderState(_Evidence(url, port))
+            result = primary.evidence
         worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
         worker.start()
         try:
-            yield evidence
+            yield result
         finally:
+            if paired:
+                closing.set()
+                release.set()
             server.shutdown()
             worker.join()
