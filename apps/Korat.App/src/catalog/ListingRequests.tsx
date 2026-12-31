@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
-import { canReviewChangedRequest, connectionAttemptHint, confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalReceiptFor } from '@/account/serviceRequests';
+import { canReviewChangedRequest, connectionAttemptHint, confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalCheckMessage, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
+import { repeatedLabels } from '@/lib/format';
 import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import { ConfirmedGuide, RequestGuide, ResumeGuide } from './RequestGuide';
 import { InstructionsUnavailable } from './InstructionsUnavailable';
@@ -180,17 +181,28 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifi
     return status === 'pending' || status === 'approved';
   }).length === 1;
 
+  // A confirmed app hides the general request guide. Only explain a new request
+  // for another registration when its withdrawn row is its sole request here.
+  const hasConfirmedApp = !target && verifiedHistory && endpoint && rows.every(row => row.resource === endpoint)
+    && rows.some(row => requestHint(row, 'sent', now) === 'confirmationRecorded');
+  const repeatedClients = hasConfirmedApp && repeatedLabels(rows.map(row => ({ label: row.clientId, id: row.id })));
+
   return (
     <ul role="list" className="divide-y divide-border">
       {(target ? [target] : rows).map(row => {
         const status = requestStatus(row, now);
         const receipt = withdrawalReceiptFor(withdrawalReceipts, row);
+        const check = verifiedHistory && endpoint && endpoint === row.resource
+          ? withdrawalCheckMessage(row) : undefined;
+        const requestAgainInApp = repeatedClients && !repeatedClients.has(row.clientId)
+          && (check === 'withdrawalCompleted' || check === 'withdrawalNoGrants');
         const hint = receipt ? undefined : requestHint(row, 'sent', now);
         const attempt = !receipt && verifiedHistory && endpoint === row.resource
           ? connectionAttemptHint(row, 'sent', listing.accountId, now) : undefined;
         const appDescriptionId = `${detailsPrefix}-${row.id}-app`;
         const requestDescriptionId = `${detailsPrefix}-${row.id}-request`;
-        const describedBy = `${appDescriptionId} ${requestDescriptionId}`;
+        const withdrawalId = `${detailsPrefix}-${row.id}-withdrawal`;
+        const describedBy = `${appDescriptionId} ${requestDescriptionId}${check ? ` ${withdrawalId}` : ''}`;
         const canResume = hint === 'employeeReturnToApp' && endpoint && endpoint === row.resource && !addressBlocked;
         const settings = canResume && verifiedHistory && onlyActiveRequest ? codexWorkSettings(listing, { now, row }) : undefined;
         const canCheckConfirmed = target && hint === 'confirmationRecorded' && endpoint === row.resource && !addressBlocked;
@@ -231,6 +243,12 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifi
                 </dd>
               </div>
             </dl>
+            {check && (
+              <div id={withdrawalId} className="space-y-2 text-sm text-muted-foreground">
+                <p>{requests[check]}</p>
+                {requestAgainInApp && <p>{t.requestAgainInApp}</p>}
+              </div>
+            )}
             {guidance && <p className="text-sm text-muted-foreground">{guidance}</p>}
             {attempt && <p className="text-sm text-muted-foreground wrap-anywhere">{requests[attempt]}</p>}
             {hint === 'confirmationRecorded' && <p id={checkDescriptionId} className="text-sm text-muted-foreground">{t.confirmedAppCheck}</p>}

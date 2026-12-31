@@ -921,6 +921,80 @@ describe('Returning to the registered app after approval', () => {
     expect(hints.queryByText(endpoint)).toBeNull();
   });
 
+  it.each([
+    { withdrawalCheck: 'pending', message: requests.withdrawalPending, canRequestAgain: false },
+    { withdrawalCheck: 'incomplete', message: requests.withdrawalIncomplete, canRequestAgain: false },
+    { withdrawalCheck: 'completed', message: requests.withdrawalCompleted, canRequestAgain: true },
+    { withdrawalCheck: 'no_grants', message: requests.withdrawalNoGrants, canRequestAgain: true },
+  ])('shows the $withdrawalCheck check on the withdrawn app beside a confirmed app', async ({ withdrawalCheck, message, canRequestAgain }) => {
+    const withdrawn = request('withdrawn', { confirmation: null, withdrawalCheck });
+    const neighbour = request('approved', {
+      id: '44b00000-1111-4111-a111-111111111111', clientId: 'other-release-console', confirmation: 'confirmed',
+    });
+    let rows = [withdrawn, neighbour];
+    server.use(http.get(requestsPath, () => inbox(rows)));
+    const network = vi.fn();
+    server.events.on('request:start', ({ request: req }) => network(req.method));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    const targetRow = within((await hints.findByTitle(withdrawn.id)).closest('li')!);
+    const neighbourRow = within(hints.getByTitle(neighbour.id).closest('li')!);
+    expect(targetRow.getByText(requests.withdrawn)).toBeVisible();
+    expect(targetRow.getByText(message)).toBeVisible();
+    expect(targetRow.getByRole('button', { name: t.viewListingRequest })).toHaveAccessibleDescription(
+      expect.stringContaining(message));
+    expect(neighbourRow.queryByText(message)).toBeNull();
+    if (canRequestAgain) expect(targetRow.getByText(t.requestAgainInApp)).toBeVisible();
+    else expect(hints.queryByText(t.requestAgainInApp)).toBeNull();
+    expect(neighbourRow.queryByText(t.requestAgainInApp)).toBeNull();
+    expect(hints.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
+    expect(hints.queryByRole('button', { name: t.requestGuideTitle })).toBeNull();
+    expect(hints.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+    expect(hints.queryByText(endpoint)).toBeNull();
+    await user.click(neighbourRow.getByRole('button', { name: t.confirmedGuideTitle }));
+    expect(neighbourRow.getByText(t.confirmedAppRead)).toBeVisible();
+    if (withdrawalCheck === 'completed') {
+      // A fresh approval for the withdrawn app removes only its suggestion.
+      const reconnected = request('approved', { id: '44c00000-1111-4111-a111-111111111111', confirmation: 'confirmed' });
+      rows = [reconnected, withdrawn, neighbour];
+      const sent = within(screen.getByRole('region', { name: requests.sent }));
+      await user.click(sent.getByRole('button', { name: requests.refresh }));
+      const updated = await waitFor(() => {
+        const region = within(screen.getByRole('region', { name: t.listingRequests }));
+        expect(region.getByTitle(reconnected.id)).toBeVisible();
+        return region;
+      });
+      const refreshed = within(updated.getByTitle(withdrawn.id).closest('li')!);
+      expect(refreshed.getByText(message)).toBeVisible();
+      expect(updated.queryByText(t.requestAgainInApp)).toBeNull();
+      expect(updated.getAllByRole('button', { name: t.confirmedGuideTitle })).toHaveLength(2);
+    }
+    expect(network.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+  });
+
+  it.each([
+    { label: 'missing check', overrides: { withdrawalCheck: undefined } },
+    { label: 'unknown check', overrides: { withdrawalCheck: 'unknown' } },
+    { label: 'different resource', overrides: { resource: 'https://other.example.test/mcp' } },
+    { label: 'contradictory confirmation', overrides: { confirmation: 'confirmed' as const } },
+    { label: 'registration changed', registrationChanged: true },
+    { label: 'inconsistent history', neighbourName: 'Other service' },
+  ])('withholds a positive withdrawal check and suggestion for $label', async ({ overrides, registrationChanged, neighbourName }) => {
+    const withdrawn = request('withdrawn', { confirmation: null, withdrawalCheck: 'completed', ...overrides });
+    const neighbour = request('approved', {
+      id: '44b00000-1111-4111-a111-111111111111', clientId: 'other-release-console', confirmation: 'confirmed',
+      name: neighbourName ?? summary.name,
+    });
+    server.use(http.get(requestsPath, () => inbox([withdrawn, neighbour], registrationChanged)));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    const targetRow = within((await hints.findByTitle(withdrawn.id)).closest('li')!);
+    expect(targetRow.getByText(requests.withdrawn)).toBeVisible();
+    expect(hints.queryByText(requests.withdrawalCompleted)).toBeNull();
+    expect(hints.queryByText(requests.withdrawalNoGrants)).toBeNull();
+    expect(hints.queryByText(t.requestAgainInApp)).toBeNull();
+  });
+
   it('removes open confirmed help while refreshing and keeps replacement or unverified requests closed', async () => {
     const confirmed = request('approved', { confirmation: 'confirmed' });
     server.use(http.get(requestsPath, () => inbox([confirmed])));
@@ -1041,9 +1115,21 @@ describe('Returning to the registered app after approval', () => {
     expect(screen.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
     expect(screen.queryByText(t.confirmedAppRecovery)).toBeNull();
 
-    current = { ...target, status: 'withdrawn', confirmation: null, version: '55b00000-1111-4111-a111-111111111111' };
+    current = { ...target, status: 'withdrawn', confirmation: null, withdrawalCheck: 'completed' };
+    await user.click(queue.getByRole('button', { name: requests.refresh }));
+    const unresolved = within(await screen.findByRole('region', { name: t.listingRequests }));
+    expect(await unresolved.findByText(requests.withdrawn)).toBeVisible();
+    expect(await unresolved.findByText(t.listingRequestsChanged)).toBeVisible();
+    expect(unresolved.queryByText(requests.withdrawalCompleted)).toBeNull();
+    expect(unresolved.queryByText(t.requestAgainInApp)).toBeNull();
+
+    current = { ...current, version: '55b00000-1111-4111-a111-111111111111' };
     await user.click(queue.getByRole('button', { name: requests.refresh }));
     const otherGuide = await screen.findByRole('button', { name: t.confirmedGuideTitle });
+    const verified = within(screen.getByRole('region', { name: t.listingRequests }));
+    const verifiedRow = within(verified.getByTitle(target.id).closest('li')!);
+    expect(verifiedRow.getByText(requests.withdrawalCompleted)).toBeVisible();
+    expect(verifiedRow.getByText(t.requestAgainInApp)).toBeVisible();
     expect(otherGuide).toHaveAttribute('aria-expanded', 'false');
     expect(within(otherGuide.closest('li')!).getByTitle(neighbour.id)).toBeVisible();
     expect(withdraw).toHaveBeenCalledTimes(1);
@@ -3222,6 +3308,28 @@ describe('Returning to service instructions from an own approved request', () =>
     expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
     expect(screen.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
     expect(screen.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
+  });
+
+  it('explains a completed withdrawal only after the employee opens the updated request history', async () => {
+    const target = request('approved');
+    const peer = request('approved', {
+      id: '44b00000-1111-4111-a111-111111111111', clientId: 'other-release-console', confirmation: 'confirmed',
+    });
+    let rows = [target, peer];
+    server.use(http.get(requestsPath, () => inbox(rows)));
+    const { user, query } = await openApprovedInstructions(target, false);
+    rows = [peer, { ...target, status: 'withdrawn', confirmation: null, withdrawalCheck: 'completed',
+      version: '55b00000-1111-4111-a111-111111111111' }];
+    await act(async () => { await query.invalidateQueries({ queryKey: serviceRequestsKey(employee) }); });
+    const review = await screen.findByRole('button', { name: t.reviewServiceRequests });
+    expect(screen.queryByText(t.requestAgainInApp)).toBeNull();
+    await user.click(review);
+    const history = within(screen.getByRole('region', { name: t.listingRequests }));
+    const old = within((await history.findByTitle(target.id)).closest('li')!);
+    expect(old.getByText(requests.withdrawalCompleted)).toBeVisible();
+    expect(old.getByText(t.requestAgainInApp)).toBeVisible();
+    expect(history.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
+    expect(history.queryByRole('button', { name: t.newRequestGuideTitle })).toBeNull();
   });
 
   it('does not open service history when review is clicked while a subsequent inbox refresh starts', async () => {

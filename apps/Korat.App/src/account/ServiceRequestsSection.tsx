@@ -8,7 +8,7 @@ import { RequestGrantReviewContext } from '@/account/employeeGrants';
 import type { RequestGrantReview, RequestGrantTarget } from '@/account/employeeGrants';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
-import { availableActions, connectionAttemptHint, confirmsOwnerRevocation, confirmsWithdrawal, forgetOwnerRevocationAttempt, markOwnerRevocationRejected, ownerRevocationAttemptsKey, OwnerRevocationCheckingContext, reconcileOwnerRevocationAttempts, rememberOwnerRevocationAttempt, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useOwnerRevocationAttempts, useServiceRequests, useWithdrawalReceipts, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { availableActions, connectionAttemptHint, confirmsOwnerRevocation, confirmsWithdrawal, forgetOwnerRevocationAttempt, markOwnerRevocationRejected, ownerRevocationAttemptsKey, OwnerRevocationCheckingContext, reconcileOwnerRevocationAttempts, rememberOwnerRevocationAttempt, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useOwnerRevocationAttempts, useServiceRequests, useWithdrawalReceipts, withdrawalCheckMessage, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -758,16 +758,6 @@ function RequestsForAccount({
       {section}
     </>
   );
-}
-
-function withdrawalCheckMessage(request: ServiceRequestDto) {
-  if (request.status !== 'withdrawn' || request.confirmation != null) return;
-  switch (request.withdrawalCheck) {
-    case 'no_grants': return 'withdrawalNoGrants';
-    case 'pending': return 'withdrawalPending';
-    case 'incomplete': return 'withdrawalIncomplete';
-    case 'completed': return 'withdrawalCompleted';
-  }
 }
 
 function RequestFacts({ request, review, withdrawalMessage }: {

@@ -166,6 +166,16 @@ export function connectionAttemptHint(row: ServiceRequestDto, direction: Service
   }
 }
 
+export function withdrawalCheckMessage(request: ServiceRequestDto) {
+  if (request.status !== 'withdrawn' || request.confirmation != null) return;
+  switch (request.withdrawalCheck) {
+    case 'no_grants': return 'withdrawalNoGrants';
+    case 'pending': return 'withdrawalPending';
+    case 'incomplete': return 'withdrawalIncomplete';
+    case 'completed': return 'withdrawalCompleted';
+  }
+}
+
 export function withdrawalConfirmationHint(row: ServiceRequestDto, now: number) {
   const hint = requestHint(row, 'sent', now);
   return hint === 'employeeReturnToApp' ? 'confirmationNotRecorded' : hint;
