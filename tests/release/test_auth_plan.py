@@ -126,13 +126,7 @@ class AuthPlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 make_plan(rows)
 
-    def test_receiver_scenarios_cannot_be_omitted_or_replaced_by_a_duplicate(self):
-        labels = (
-            "ReceiverBrokerRestartWaitsForTheOriginalWriteAcrossRoutingTables",
-            "ReceiverFrameChecksTheOriginalReceiverAndItsOwnBackendAcrossReapproval",
-            *(f'ReceiverFrameOrdersAdmissionBeforeConcurrentCloseAndRechecksExpiry(change: "{change}")'
-              for change in ("withdraw", "index", "cleanup", "expiry")),
-        )
+    def assert_required_web_scenarios(self, labels):
         expected = [f"{PILOT_WEB_CLASS}.{label}" for label in labels]
         rows = [row for row in self.rows if row["DisplayName"] in expected]
         self.assertCountEqual([row["DisplayName"] for row in rows], expected)
@@ -142,10 +136,45 @@ class AuthPlanTests(unittest.TestCase):
             same_method = [row for row in others if row["FullyQualifiedName"] == victim["FullyQualifiedName"]]
             replacement = dict((same_method or others)[0], Id=victim["Id"])
             remaining = [row for row in self.rows if row != victim]
+            part, = [i for i, ids in enumerate(self.plan.parts) if victim["Id"] in ids]
             for changed in (remaining, remaining + [replacement]):
                 with self.subTest(victim=victim["DisplayName"], size=len(changed)):
                     with self.assertRaisesRegex(ValueError, "does not match the required scenarios"):
                         make_plan(changed)
+                    # Also check the report when discovery succeeded but execution lost a row.
+                    results = report([row for row in changed if row["Id"] in self.plan.parts[part]])
+                    with self.assertRaises(ValueError):
+                        self.verify(part, results)
+
+    def test_receiver_scenarios_cannot_be_omitted_or_replaced_by_a_duplicate(self):
+        self.assert_required_web_scenarios((
+            "ReceiverBrokerRestartWaitsForTheOriginalWriteAcrossRoutingTables",
+            "ReceiverFrameChecksTheOriginalReceiverAndItsOwnBackendAcrossReapproval",
+            *(f'ReceiverFrameOrdersAdmissionBeforeConcurrentCloseAndRechecksExpiry(change: "{change}")'
+              for change in ("withdraw", "index", "cleanup", "expiry")),
+        ))
+
+    def test_removal_confirmation_scenarios_cannot_be_omitted_or_replaced(self):
+        self.assert_required_web_scenarios((
+            *(f"PilotWorkerOnlyCompletesRemovalAfterReceiverConfirmationIsStored(failures: {failures})"
+              for failures in (1, 2)),
+            *(f"{method}(afterUpdate: {after_update})"
+              for method in (
+                  "ResponseConfirmationRetryConfirmsOnlyTheOriginalAttemptAfterOneTransientFailure",
+                  "ResponseConfirmationRetryAfterWriteDoesNotRepeatTheBody",
+              ) for after_update in (False, True)),
+            "ResponseConfirmationRetryLeavesTheAttemptPendingAfterTwoTransientFailures",
+            *("ResponseConfirmationRetryLeavesTheAttemptPendingOnPermanentFailureOrCancellation"
+              f"(cancel: {cancel}, transient: {transient})"
+              for cancel, transient in ((False, False), (True, False), (True, True))),
+            "ResponseConfirmationRetryDoesNotRepeatACompletedUpdateThatMatchedNoRows",
+            "ResponseConfirmationReturnsFalseWithoutUpdatingWhenClockMovesBack",
+            "ConcurrentResponseConfirmationsObserveOnlyOneSuccessfulUpdate",
+            *("InvalidationCompletionCombinedWaitsForTheLastConfirmationOnOneOpening"
+              f'(last: "{last}", interruptions: {interruptions})'
+              for last, interruptions in (("response", 0), ("transfer", 0), ("http", 0),
+                                          ("response", 1), ("response", 2))),
+        ))
 
     def test_approved_reply_window_requires_the_exact_fact(self):
         fqn = f"{PILOT_WEB_CLASS}.ActionHttpRpcApprovedReplyUsesItsOwnWindowAfterAQueuedWrite"
