@@ -235,6 +235,121 @@ describe('Space owner approval revocation', () => {
     expect(fixture.calls).toEqual([{ id: selected.id, action: 'revoke', body: { accountId: owner, version: selected.version }, csrf: 'synthetic-owner' }]);
   });
 
+  it('opens and focuses the exact revoked request after reordering, without another read or decision', async () => {
+    const selected = approved();
+    const otherService = approved({ id: '44000000-1111-4111-a111-111111111112', name: 'Release notes',
+      publicationId: '66000000-1111-4111-a111-111111111112' });
+    const otherEmployee = approved({ id: '44000000-1111-4111-a111-111111111113', employeeId: otherAccount,
+      publicationId: '66000000-1111-4111-a111-111111111113' });
+    const namesake = approved({ id: '44000000-1111-4111-a111-111111111115', organizationName: 'Another team',
+      publicationId: '66000000-1111-4111-a111-111111111115' });
+    const replacement = approved({ id: '44000000-1111-4111-a111-111111111114', confirmation: 'returnToApp' });
+    const fixture = renderRequests('received', [otherService, selected, otherEmployee, namesake]);
+    const dialog = within(await openDialog(fixture, selected.id, receivedHeading, ownerAction));
+    fixture.decision.mockImplementationOnce(() => {
+      fixture.response.received = [replacement, otherEmployee, namesake, otherService, revoked(selected)];
+      return new HttpResponse(null, { status: 204 });
+    });
+    await fixture.user.click(dialog.getByRole('button', { name: ownerAction }));
+    const queue = within(await screen.findByRole('region', { name: receivedHeading }));
+    expect(await queue.findByText(serviceRequestMessages.en.approvalRevoked)).toBeVisible();
+    const result = await summary(receivedHeading, selected.id);
+    expect(result).toHaveTextContent(serviceRequestMessages.en.withdrawn);
+    const link = await queue.findByRole('button', { name: 'View request' });
+    expect(link).toHaveAccessibleDescription(serviceRequestMessages.en.approvalRevoked);
+    const reads = fixture.reads.mock.calls.length;
+    await fixture.user.click(link);
+    expect(result.parentElement).toHaveAttribute('open');
+    expect(result).toHaveFocus();
+    expect(within(result.parentElement!).getByText(serviceRequestMessages.en.withdrawalPending)).toBeVisible();
+    for (const row of [replacement, otherService, otherEmployee, namesake]) {
+      const other = await summary(receivedHeading, row.id);
+      expect(other).toHaveTextContent('Approved');
+      expect(other.parentElement).not.toHaveAttribute('open');
+    }
+    expect(fixture.calls).toMatchObject([{ id: selected.id, action: 'revoke' }]);
+    expect(fixture.reads).toHaveBeenCalledTimes(reads);
+
+    // The original disappears on a later read. The replacement even has the
+    // same employee, publication and client, but cannot inherit the shortcut.
+    const read = deferred();
+    fixture.reads.mockImplementationOnce(async () => {
+      await read.pending;
+      return HttpResponse.json({ ...fixture.response, received: [replacement, otherEmployee] });
+    });
+    try {
+      act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
+      await waitFor(() => expect(fixture.reads).toHaveBeenCalledTimes(reads + 1));
+      expect(await queue.findByText(serviceRequestMessages.en.checking)).toBeVisible();
+      expect(queue.queryByRole('button', { name: 'View request' })).toBeNull();
+    } finally {
+      await act(async () => read.release());
+    }
+    expect(await queue.findByText(ownerNextStep)).toBeVisible();
+    expect(queue.getByText(serviceRequestMessages.en.approvalRevoked)).toBeVisible();
+    expect(queue.queryByRole('button', { name: 'View request' })).toBeNull();
+    expect(queue.queryByText(serviceRequestMessages.en.withdrawn)).toBeNull();
+
+    await fixture.user.click(queue.getByRole('button', { name: serviceRequestMessages.en.refresh }));
+    await waitFor(() => expect(queue.queryByText(serviceRequestMessages.en.approvalRevoked)).toBeNull());
+    expect(await queue.findByText(serviceRequestMessages.en.withdrawn)).toBeVisible();
+    expect(queue.queryByRole('button', { name: 'View request' })).toBeNull();
+    expect(fixture.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['missing request', null],
+    ['different employee', { employeeId: otherAccount }],
+    ['different owner', { ownerId: otherAccount }],
+    ['different publication', { publicationId: '66000000-1111-4111-a111-111111111112' }],
+    ['previous approval', { status: 'approved', confirmation: 'confirmed' }],
+    ['unchanged version', { version: '55000000-1111-4111-a111-111111111111' }],
+  ] as const)('offers no request shortcut after a revocation with a %s', async (_, change) => {
+    const selected = approved();
+    const fixture = renderRequests('received', [selected]);
+    const dialog = within(await openDialog(fixture, selected.id, receivedHeading, ownerAction));
+    fixture.decision.mockImplementationOnce(() => {
+      fixture.response.received = change ? [{ ...revoked(selected), ...change }] : [];
+      return new HttpResponse(null, { status: 204 });
+    });
+    await fixture.user.click(dialog.getByRole('button', { name: ownerAction }));
+    const queue = within(await screen.findByRole('region', { name: receivedHeading }));
+    expect(await queue.findByText(serviceRequestMessages.en.approvalRevoked)).toBeVisible();
+    expect(queue.queryByRole('button', { name: 'View request' })).toBeNull();
+    expect(fixture.calls).toHaveLength(1);
+  });
+
+  it('never redirects a subsequent decision result to a previous revocation', async () => {
+    const selected = approved();
+    const next = approved({ id: '44000000-1111-4111-a111-111111111112' });
+    const pending = request({ id: '44000000-1111-4111-a111-111111111113' });
+    const fixture = renderRequests('received', [selected, next, pending]);
+    const firstDialog = within(await openDialog(fixture, selected.id, receivedHeading, ownerAction));
+    fixture.decision.mockImplementationOnce(() => {
+      fixture.response.received = [revoked(selected), next, pending];
+      return new HttpResponse(null, { status: 204 });
+    });
+    await fixture.user.click(firstDialog.getByRole('button', { name: ownerAction }));
+    const queue = within(await screen.findByRole('region', { name: receivedHeading }));
+    expect(await queue.findByRole('button', { name: 'View request' })).toBeVisible();
+
+    const secondDialog = within(await openDialog(fixture, next.id, receivedHeading, ownerAction));
+    fixture.decision.mockImplementationOnce(() => new HttpResponse(null, { status: 204 }));
+    await fixture.user.click(secondDialog.getByRole('button', { name: ownerAction }));
+    expect(await queue.findByText(serviceRequestMessages.en.approvalRevoked)).toBeVisible();
+    expect(queue.queryByRole('button', { name: 'View request' })).toBeNull();
+
+    const thirdDialog = within(await openDialog(fixture, pending.id, receivedHeading, 'Deny'));
+    await fixture.user.click(thirdDialog.getByRole('button', { name: 'Deny' }));
+    expect(await queue.findByText(serviceRequestMessages.en.requestDenied)).toBeVisible();
+    expect(queue.queryByRole('button', { name: 'View request' })).toBeNull();
+    expect(fixture.calls).toMatchObject([
+      { id: selected.id, action: 'revoke' },
+      { id: next.id, action: 'revoke' },
+      { id: pending.id, action: 'deny' },
+    ]);
+  });
+
   it('fails closed for missing, malformed and stale capability fields', async () => {
     const positive = approved({ confirmation: 'returnToApp' });
     const unsuitable = [
@@ -324,6 +439,7 @@ describe('Space owner approval revocation', () => {
     expect(await queue.findByText(serviceRequestMessages.en.writeFailed)).toBeVisible();
     expect(queue.queryByText('Approved')).toBeNull();
     expect(queue.queryByText(serviceRequestMessages.en.approvalRevoked)).toBeNull();
+    expect(queue.queryByRole('button', { name: 'View request' })).toBeNull();
     expect(fixture.calls).toHaveLength(1);
     expect(fixture.reads).toHaveBeenCalledTimes(2);
     await fixture.user.click(queue.getByRole('button', { name: serviceRequestMessages.en.refresh }));
