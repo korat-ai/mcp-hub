@@ -46,6 +46,7 @@ class _ReaderState:
     protocol: str | None = None
     first_call_id: str | int | None = None
     lock: Lock = field(default_factory=Lock)
+    second_call_id: str | int | None = None
 
 
 @dataclass
@@ -54,6 +55,7 @@ class _Pair:
     boris: _Evidence
     held: Event
     release: Event
+    empty_reply_sent: Event
 
 
 def unique_object(pairs):
@@ -74,13 +76,13 @@ def fixture():
     return _fixture(paired=False)
 
 
-def paired_fixture():
+def paired_fixture(*, empty_held_reply=False):
     """Serve two independent test readers at the same loopback URL."""
-    return _fixture(paired=True)
+    return _fixture(paired=True, empty_held_reply=empty_held_reply)
 
 
 @contextmanager
-def _fixture(*, paired):
+def _fixture(*, paired, empty_held_reply=False):
     contract = load_contract()
     tool = {**contract["tool"], "name": TOOL}
     document = contract["result"]
@@ -100,6 +102,7 @@ def _fixture(*, paired):
     }
     held = Event()
     release = Event()
+    empty_reply_sent = Event()
     closing = Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -260,13 +263,17 @@ def _fixture(*, paired):
                 "name": TOOL,
                 "arguments": contract["arguments"],
             }:
-                if evidence.calls >= 2 or (evidence.calls == 1 and state.first_call_id == request_id):
+                call_limit = 3 if empty_held_reply and evidence.reader == "boris" else 2
+                if (evidence.calls >= call_limit or
+                        request_id in (state.first_call_id, state.second_call_id)):
                     self.reject(400)
                     return
                 tag = meta.get(REQUEST_TAG)
                 evidence.call_tags.append(tag if isinstance(tag, str) else None)
                 if evidence.calls == 1:
                     state.first_call_id = request_id
+                elif evidence.calls == 2:
+                    state.second_call_id = request_id
                 if paired or evidence.calls == 1:
                     evidence.reads += 1
                     evidence.receipt = "synthetic-read:" + secrets.token_urlsafe(24)
@@ -284,14 +291,19 @@ def _fixture(*, paired):
                 return
 
             evidence.methods.append(method)
-            if (paired and method == "tools/call" and evidence.reader == "anna" and
-                    evidence.calls == 2):
+            held_read = (paired and method == "tools/call" and evidence.reader == "anna" and
+                         evidence.calls == 2)
+            if held_read:
                 held.set()
                 if not release.wait(_HOLD_TIMEOUT):
                     self.reject(503)
                     return
             if closing.is_set():
                 self.reject(503)
+                return
+            if empty_held_reply and held_read:
+                self.respond(404)
+                empty_reply_sent.set()
                 return
             self.respond(200, {"jsonrpc": "2.0", "id": request_id, "result": result})
 
@@ -308,7 +320,7 @@ def _fixture(*, paired):
             states = {name: _ReaderState(_Evidence(url, port, reader=name))
                       for name in ("anna", "boris")}
             primary = states["anna"]
-            result = _Pair(primary.evidence, states["boris"].evidence, held, release)
+            result = _Pair(primary.evidence, states["boris"].evidence, held, release, empty_reply_sent)
         else:
             primary = _ReaderState(_Evidence(url, port))
             result = primary.evidence
