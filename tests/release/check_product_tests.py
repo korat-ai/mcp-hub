@@ -66,15 +66,19 @@ WITHDRAWAL_CASES = tuple(
     for legacy in (False, True)
 )
 OWNER_REVOCATION_CASES = (
+    "OwnerRevocationKeepsOtherRunbookSessionsForTheSameEmployee",
     "OwnerRevocationRetiresTheConfirmationCommittedWhileItWaited",
     "OwnerRevocationRequiresCurrentOwnerAndApprovedVersion",
     "OwnerRevocationBeforeConfirmationRejectsOldFormAndAllowsFreshApproval",
     *(("OwnerRevocationRejectsStaleAuthority", f'changed: "{change}"')
       for change in ("publication", "recipient", "registration")),
+    "OwnerRevocationKeepsSecondAppReadingTheSamePublication",
     *(("OwnerRevocationRetiresOnlySelectedApprovalAndPreservesIndependentAccess", f"exchanged: {exchanged}")
       for exchanged in (False, True)),
     *(("OwnerRevocationStopsQueuedDeliveryForOneApproval", f"scheduled: {scheduled}, interrupted: {interrupted}")
       for scheduled in (False, True) for interrupted in (False, True)),
+    *(("OwnerRevocationWithholdsQueuedReplyWhenCloseNoticeFails", f"interrupted: {interrupted}")
+      for interrupted in (False, True)),
 )
 # The full product gate must require these individual scenarios even when the
 # other tests in their partial classes still pass. Theory entries pair the
@@ -210,6 +214,7 @@ PRODUCT_CASES = {
         "EmployeeActionFieldsBoundEscapedPagesAndRejectReusedOrStalePositions",
         *(("ServiceDeliveryChecksDirectoryDeadlineAcrossTheFinalBindingRead", f"expired: {expired}")
           for expired in (False, True)),
+        "ActionHttpRpcApprovedReplyUsesItsOwnWindowAfterAQueuedWrite",
         "ActionHttpRpcStoppingTheAggregatorCancelsTheSourceWhileTheCallerRemainsLive",
         "ActionHttpRpcPreservesOneSelectedCallAndValidatesBothWireForms",
         "ActionHttpRpcHiddenAndUnknownAreIdenticalAndNotificationHasNoWrite",
@@ -333,6 +338,8 @@ PRODUCT_CASES = {
         *(("ActionTransferIncompatibleRemotePeerCannotReceiveRestrictedReply", f'target: "{target}"')
           for target in ("ordinary", "unbound")),
         "ActionTransferExactAndAlteredPacketsCannotRepeatCallback",
+        *(("ActionTransferRetriesOnlyTheOriginalFinishAfterAStorageFailure", f'loss: "{loss}"')
+          for loss in ("before", "after", "both")),
         "ActionTransferFaultedReceiverCannotRepeatOrSettleFromPublisherReturn",
         *(("ActionTransferReservationOrdersTheEditUntilItsInvocation", f'stage: "{stage}"')
           for stage in ("publication", "receiver")),
@@ -879,6 +886,8 @@ PRODUCT_CASES = {
         "MemberActionInventoryScopesOriginalGrantAndDistinguishesEmptyFromUnknown",
         "MemberActionInventoryBindsConfirmationToOriginalOpening",
         "MemberActionInventoryKeepsUnconfirmedSkipSeparateFromUncertainOutput",
+        "MemberActionReceiverInventoryCorrelatesPublicationWithTheSameInvocation",
+        "MemberActionReceiverInventoryFollowsOnlyTheOriginalApproval",
         "MemberActionHistorySizeTracksOneOrganizationAcrossRevocation",
         "MemberActionHistorySizeCountsOnlyLinkedTransfersAndHttpWrites",
         "MemberActionHistorySizeMeasuresIndependentRequestGrowth",

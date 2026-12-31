@@ -293,6 +293,8 @@ public sealed partial class OrganizationPublicationWebTests
         SessionRoutingTable table)
     {
         internal QueuedReads Queue { get; } = new(probe, session, table, receiver);
+        internal NotificationProbe Probe => probe;
+        internal RelaySession Session => session;
         internal EmployeeListCard Card { get; private set; } = seed;
         internal MemberReceiverReservation Receiver => receiver;
         internal SpaceMcpAggregatorGrain Grain => grain;

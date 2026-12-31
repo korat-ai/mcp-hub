@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { formatMessage, useMessages } from '@/i18n';
 import { publicationMessages } from '@/i18n/publication';
+import { SpaceBindingLabel } from './SpaceBindingLabel';
 import type { SharedServiceAction, SharedServiceAssignment, SharedServiceMember, SharedServiceSpace, SharedServiceWork } from '@/types/api';
 import { assignmentTarget, eligibleServiceMembers, missingRecoveryRoles, reviewSpaceOwner, workTarget } from './sharedServiceTargets';
 import type { RecoverySelection, ServiceConfirmation, ServiceRoles, ServiceTarget, ServiceVersion } from './sharedServiceTargets';
@@ -19,14 +20,16 @@ interface WorkflowControls {
 const CONTROL_SELECT = 'h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50';
 const OWNER = 'owner';
 
-export function AssignServiceRoles({ space, accountId, disabled, onConfirm, preparation, onCancelPreparation }: WorkflowControls & {
+export function AssignServiceRoles({ space, multipleSpaces, accountId, disabled, onConfirm, preparation, onCancelPreparation }: WorkflowControls & {
   space: SharedServiceSpace;
+  multipleSpaces: boolean;
   preparation?: RecoverySelection;
   onCancelPreparation?: () => void;
 }) {
   const t = useMessages(publicationMessages);
   const [open, setOpen] = useState(Boolean(preparation));
   const formId = useId();
+  const bindingLabelId = multipleSpaces ? `${formId}-binding` : undefined;
   const sources = space.sources.filter((source) =>
     (!preparation || source.serverId === preparation.serverId) &&
     (source.mode !== 'localProfile' || source.profileRevision));
@@ -41,6 +44,7 @@ export function AssignServiceRoles({ space, accountId, disabled, onConfirm, prep
             <Users aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
             <span className="min-w-0">{space.spaceName}</span>
           </h5>
+          <SpaceBindingLabel id={bindingLabelId} bindingId={space.bindingId} />
           {!canAssign && (
             <p className="text-muted-foreground">
               {!sources.length ? t.noEligibleServices : t.needMoreMembers}
@@ -49,6 +53,7 @@ export function AssignServiceRoles({ space, accountId, disabled, onConfirm, prep
         </div>
         {canAssign && (
           <Button variant="outline" className="min-h-10 h-auto max-w-full whitespace-normal" type="button" aria-expanded={open} aria-controls={formId}
+            aria-labelledby={bindingLabelId ? `${formId}-toggle ${bindingLabelId}` : undefined}
             disabled={disabled} onClick={() => {
               if (preparation) {
                 onCancelPreparation?.();
@@ -56,13 +61,15 @@ export function AssignServiceRoles({ space, accountId, disabled, onConfirm, prep
                 setOpen(value => !value);
               }
             }}>
-            {open ? preparation ? t.cancelPreparation : t.hideRoleForm : t.assignRoles} <ChevronDown aria-hidden="true" className={open ? 'rotate-180' : ''} />
+            <span id={`${formId}-toggle`}>{open ? preparation ? t.cancelPreparation : t.hideRoleForm : t.assignRoles}</span>
+            <ChevronDown aria-hidden="true" className={open ? 'rotate-180' : ''} />
           </Button>
         )}
       </CardHeader>
       {canAssign && (
         <CardContent id={formId} hidden={!open} className="border-t border-border pt-4">
-          {open && <AssignmentForm space={{ ...space, members }} sources={sources} accountId={accountId} disabled={disabled} onConfirm={onConfirm} preparation={preparation} />}
+          {open && <AssignmentForm space={{ ...space, members }} sources={sources} accountId={accountId} disabled={disabled}
+            bindingLabelId={bindingLabelId} onConfirm={onConfirm} preparation={preparation} />}
         </CardContent>
       )}
     </Card>
@@ -73,8 +80,9 @@ function sourceKey(source: SharedServiceSpace['sources'][number]) {
   return JSON.stringify([source.serverId, source.mode, source.sourceRevision, source.profileRevision ?? null]);
 }
 
-function AssignmentForm({ space, sources, accountId, disabled, onConfirm, preparation }: WorkflowControls & {
+function AssignmentForm({ space, sources, accountId, disabled, onConfirm, preparation, bindingLabelId }: WorkflowControls & {
   space: SharedServiceSpace;
+  bindingLabelId?: string;
   sources: SharedServiceSpace['sources'];
   preparation?: RecoverySelection;
 }) {
@@ -122,7 +130,7 @@ function AssignmentForm({ space, sources, accountId, disabled, onConfirm, prepar
   }
 
   return (
-    <form ref={formRef} className="space-y-4" onSubmit={submit}>
+    <form ref={formRef} className="space-y-4" onSubmit={submit} aria-labelledby={bindingLabelId}>
       <p className="text-muted-foreground">{t.distinctPeople}</p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="min-w-0 space-y-1">
@@ -148,7 +156,10 @@ function AssignmentForm({ space, sources, accountId, disabled, onConfirm, prepar
       {!distinct && publisherAccount && reviewerAccount && recipientAccount && (
         <p role="alert" className="text-destructive">{t.distinctAccounts}</p>
       )}
-      <Button type="submit" className="min-h-10" disabled={disabled || !valid}>{t.assignRoles}</Button>
+      <Button type="submit" className="min-h-10" disabled={disabled || !valid}
+        aria-labelledby={bindingLabelId ? `${formId}-assign ${bindingLabelId}` : undefined}>
+        <span id={`${formId}-assign`}>{t.assignRoles}</span>
+      </Button>
     </form>
   );
 }

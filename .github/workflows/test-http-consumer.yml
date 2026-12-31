@@ -86,6 +86,7 @@ on:
       - 'src/Korat.Persistence/KoratDbContext.cs'
       - 'src/Korat.Persistence/IMember*.cs'
       - 'operations/employee/action-inventory.sql'
+      - 'operations/employee/action-receiver-inventory.sql'
       - 'operations/employee/action-history-size.sql'
       - 'operations/employee/observation-inventory.sql'
       - 'sdks/conformance/runbooks-v1.json'

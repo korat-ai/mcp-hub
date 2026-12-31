@@ -16,6 +16,7 @@ import check_employee_processes as workers
 PREVIOUS = "45ceec5e29b020c868af1285edc4b509d73baad7"
 DIRECTIONS = ("OlderStartNewerRecovery", "NewerStartOlderRecovery")
 OVERLAP = "OlderAndNewerRecoveryWritesOverlap"
+TRANSFER_CASES = ("pending", "skipped", "held-pending", "held-skipped")
 RESTORE_OUTCOMES = {
     "pending": b"confirmation-required",
     "skipped": b"completed-once",
@@ -67,15 +68,23 @@ def build_failure(output: int, code: int) -> str:
 
 
 def worker_failure(env: dict[str, str], label: str) -> str:
-    child = workers.child_failure(env, "EmployeeProcessOperator")
-    if child or label not in ("PrepareWithdrawalRestore", "ResumeRestoredWithdrawal") or not env.get("LOCAL_PAIR_DIR"):
-        return child
-    try:
-        marker = restore_input(Path(env["LOCAL_PAIR_DIR"]) / "checking.restore")
-    except RuntimeError:
-        return ""
-    # Emit a known label only. Never use a checkpoint or test report as output.
-    return next((f" (case {case})" for case in RESTORE_OUTCOMES if marker == case.encode("ascii")), "")
+    # Only a current worker preparing a withdrawal can report a stage. The
+    # old writer and both kinds of resumption retain their original diagnostics.
+    stage_cases = ()
+    fallback = ""
+    if label == "NewerStartOlderRecovery":
+        stage_cases = TRANSFER_CASES
+    elif label == OVERLAP:
+        stage_cases = ("pending",)
+    elif label in ("PrepareWithdrawalRestore", "ResumeRestoredWithdrawal") and env.get("LOCAL_PAIR_DIR"):
+        marker = workers.read_checkpoint(Path(env["LOCAL_PAIR_DIR"]) / "checking.restore")
+        for case in RESTORE_OUTCOMES:
+            if marker == case.encode("ascii"):
+                fallback = f" (case {case})"
+                if label == "PrepareWithdrawalRestore":
+                    stage_cases = (case,)
+                break
+    return workers.child_failure(env, "EmployeeProcessOperator", stage_cases=stage_cases) or fallback
 
 
 def run(command: list[str], env: dict[str, str], label: str, seconds: int, *,
@@ -138,7 +147,7 @@ def verify_scenario(method: str, artifacts: Path, postgres_bin: Path, current: s
             writer, reader = (PREVIOUS, current) if method == "OlderStartNewerRecovery" else (current, PREVIOUS)
             for role, revision in (("exit", writer), ("resume", reader)):
                 workers.verify_exit_receipts(pair, f"revision-recovery-{role}", {
-                    case: revision.encode("ascii") for case in ("pending", "skipped", "held-pending", "held-skipped")
+                    case: revision.encode("ascii") for case in TRANSFER_CASES
                 })
             outcome = "all four recovery outcomes"
     print(f"Verified {method} with {outcome}", flush=True)

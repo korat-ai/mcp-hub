@@ -68,9 +68,12 @@ def recovery_exit_fixture(pair):
 
 
 def receiver_exit_fixture(pair):
+    (pair / "receiver-exit.sibling").write_bytes(b"same-app-session-original-pending")
     (pair / "receiver-exit.before").write_bytes(b"confirmation-required")
     (pair / "receiver-exit.after").write_bytes(b"completed-once")
     (pair / "receiver-exit.neighbors").write_bytes(b"fresh-replies-original-pending")
+    (pair / "receiver-exit.neighbors-withdraw").write_bytes(b"withdrawn-fresh-replies-original-pending")
+    (pair / "receiver-exit.neighbors-rejoin").write_bytes(b"assignment-closed-fresh-replies-original-pending")
     (pair / "receiver-exit.open-index").write_bytes(b"rechecked-closed-index-confirmation-required")
     for item in pair.glob("receiver-exit.neighbors*"):
         stage = item.name.removeprefix("receiver-exit.")
@@ -542,8 +545,9 @@ class EmployeeProcessTests(unittest.TestCase):
                     self.assertIn("Verified receiver recovery before and after the original drain confirmation\n", errors.getvalue())
                     self.assertIn("Verified recovery closed the lost receiver index and kept confirmation pending\n", errors.getvalue())
                     self.assertIn("Verified a fresh worker retried the closed receiver at its due time without completing withdrawal\n", errors.getvalue())
-                    self.assertIn("Verified fresh replies to the colleague and new approval while the original receiver "
-                                  "stayed pending\n", errors.getvalue())
+                    self.assertIn("Verified fresh replies to the colleague and new approval after owner revocation, "
+                                  "employee withdrawal and assignment closure followed by rejoin, while the original "
+                                  "receiver stayed pending\n", errors.getvalue())
                     self.assertIn("Verified owner revocation and withdrawal during claimed transfer left the first unfinished "
                                   "and next unclaimed, with replies to the peer control and fresh request\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
@@ -648,7 +652,7 @@ class EmployeeProcessTests(unittest.TestCase):
             start_exit_fixture(pair)
             recovery_exit_fixture(pair)
             receiver_exit_fixture(pair)
-            stages = ("before", "after", "neighbors", "open-index")
+            stages = ("before", "after", "neighbors", "open-index", "neighbors-withdraw", "neighbors-rejoin")
             for stage in stages:
                 with self.subTest(stage=stage):
                     receipt = pair / f"receiver-exit.{stage}"
@@ -665,6 +669,12 @@ class EmployeeProcessTests(unittest.TestCase):
             receipt.write_bytes(b"recovery-closed-index-confirmation-required")
             self.assert_rehearsal_rejects_receipt(pair, "^Unexpected receiver exit confirmation for open-index$")
             receipt.write_bytes(b"rechecked-closed-index-confirmation-required")
+            sibling = pair / "receiver-exit.sibling"
+            sibling.unlink()
+            self.assert_rehearsal_rejects_receipt(pair, "^Missing receiver exit confirmation for sibling$")
+            sibling.write_bytes((pair / "receiver-exit.neighbors").read_bytes())
+            self.assert_rehearsal_rejects_receipt(pair, "^Unexpected receiver exit confirmation for sibling$")
+            sibling.write_bytes(b"same-app-session-original-pending")
             runner.verify_receiver_exit(pair)
 
     def test_claimed_transfer_exit_requires_its_own_result(self):
@@ -732,6 +742,10 @@ class EmployeeProcessTests(unittest.TestCase):
                            b"receiver-resume.after exception ReceiverExitChild.cs:89",
                            b"receiver-exit.neighbors assertion ReceiverExitChild.cs:26",
                            b"receiver-resume.neighbors timeout unknown",
+                           b"receiver-exit.neighbors-withdraw assertion unknown",
+                           b"receiver-resume.neighbors-withdraw timeout unknown",
+                           b"receiver-exit.neighbors-rejoin incomplete unknown",
+                           b"receiver-resume.neighbors-rejoin exception ReceiverExitChild.cs:26",
                            b"receiver-exit.open-index incomplete unknown",
                            b"receiver-resume.open-index exception ReceiverExitChild.cs:116",
                            b"receiver-retry.open-index incomplete unknown",
@@ -752,6 +766,12 @@ class EmployeeProcessTests(unittest.TestCase):
                 self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
             for invalid in (b"receiver-retry.before timeout unknown", b"receiver-retry.neighbors timeout unknown",
                             b"receiver-retry.after timeout unknown", b"receiver-retry.other timeout unknown",
+                            b"receiver-retry.neighbors-withdraw timeout unknown",
+                            b"receiver-retry.neighbors-rejoin timeout unknown",
+                            b"receiver-exit.neighbors-withdrawn timeout unknown",
+                            b"receiver-resume.neighbors-rejoins timeout unknown",
+                            b"receiver-exit.neighbors-other timeout unknown",
+                            b"receiver-resume.neighbors-withdraw.ready timeout unknown",
                             b"recovery-exit.held-pending.restored incomplete unknown",
                             b"recovery-resume.skipped.restored timeout unknown",
                             b"recovery-resume.held-other.restored timeout unknown",
@@ -773,21 +793,96 @@ class EmployeeProcessTests(unittest.TestCase):
             path.symlink_to(target)
             self.assertEqual(runner.child_failure(env, method), "")
 
-    def test_full_run_allows_slow_roles_but_still_stops_a_stalled_role(self):
-        done, waiting = Mock(), Mock()
-        done.poll.return_value = 0
-        waiting.poll.return_value = None
+    def test_recovery_exit_stage_names_are_validated_for_each_case(self):
         with TemporaryDirectory() as directory:
-            detail = "recovery-resume.held-pending incomplete unknown"
-            (Path(directory) / "checking.EmployeeProcessOperator").write_text(detail)
-            with patch.object(runner, "start", side_effect=[done, waiting]), patch.object(runner, "verify_report"), \
-                    patch.object(runner, "stop") as stop, patch.object(runner, "time") as clock:
-                clock.monotonic.side_effect = [0, 301, 480]
-                with self.assertRaises(TimeoutError) as error:
-                    runner.run_tests(Path(directory), {"LOCAL_PAIR_DIR": directory}, [])
-                self.assertTrue(str(error.exception).endswith(f"480s waiting for EmployeeProcessOperator ({detail})"))
-                stop.assert_called_once_with([waiting])
-                self.assertEqual(waiting.poll.call_count, 2)
+            root = Path(directory)
+            env = {"LOCAL_PAIR_DIR": directory}
+            method = "EmployeeProcessOperator"
+            checking = root / f"checking.{method}"
+            failure = root / f"failure.{method}"
+            for case in ("pending", "skipped", "held-pending", "held-skipped", "owner-pending", "owner-skipped"):
+                detail = f"recovery-exit.{case} exception RecoveryExitChild.cs:41"
+                for stage in ("fixture", "queue", "reserve", "drain", "finish", "save", "claim", "ready"):
+                    with self.subTest(case=case, stage=stage):
+                        valid = ((stage != "finish" or case.endswith("skipped"))
+                                 and (stage != "claim" or case.startswith("held-")))
+                        marker = f"recovery-exit.{case} incomplete unknown stage={stage}"
+                        checking.write_text(marker)
+                        self.assertEqual(runner.child_failure(env, method), f" ({marker})" if valid else "")
+                        failure.write_text(detail)
+                        expected = f"{detail} stage={stage}" if valid else detail
+                        self.assertEqual(runner.child_failure(env, method), f" ({expected})")
+                        failure.unlink()
+
+    def test_recovery_exit_stage_never_replaces_or_extends_unrelated_diagnostics(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {"LOCAL_PAIR_DIR": directory}
+            method = "EmployeeProcessOperator"
+            checking = root / f"checking.{method}"
+            failure = root / f"failure.{method}"
+            detail = b"recovery-exit.held-skipped exception RecoveryExitChild.cs:41"
+            marker = b"recovery-exit.held-skipped incomplete unknown stage=claim"
+            failure.write_bytes(detail)
+            for invalid in (b"", marker + b"\n", marker + b" private", marker + b"\xff",
+                            marker.replace(b"claim", b"private"), marker.replace(b"held-skipped", b"held-pending"),
+                            marker.replace(b"held-skipped", b"missing"), marker.replace(b"exit", b"resume"),
+                            marker.replace(b"incomplete", b"exception"), marker.replace(b"unknown", b"RecoveryExitChild.cs:1"),
+                            marker.replace(b"claim", b"x" * 120)):
+                with self.subTest(invalid=invalid):
+                    checking.write_bytes(invalid)
+                    self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
+            checking.write_bytes(marker)
+            for other in (b"recovery-resume.held-skipped exception RecoveryExitChild.cs:41",
+                          b"recovery-exit.held-pending exception RecoveryExitChild.cs:41"):
+                failure.write_bytes(other)
+                self.assertEqual(runner.child_failure(env, method), f" ({other.decode()})")
+            for invalid_failure in (b"", marker, b"private"):
+                failure.write_bytes(invalid_failure)
+                self.assertEqual(runner.child_failure(env, method), "")
+            failure.unlink()
+            for invalid in (marker.replace(b"exit", b"resume"), marker + b"\n", marker + b" private"):
+                checking.write_bytes(invalid)
+                self.assertEqual(runner.child_failure(env, method), "")
+            checking.write_bytes(marker)
+            (root / "checking.EmployeeProcessRecorder").write_bytes(marker)
+            self.assertEqual(runner.child_failure(env, "EmployeeProcessRecorder"), "")
+            (root / "failure.EmployeeProcessRecorder").write_bytes(detail)
+            self.assertEqual(runner.child_failure(env, "EmployeeProcessRecorder"), f" ({detail.decode()})")
+            failure.symlink_to(root / "missing")
+            self.assertEqual(runner.child_failure(env, method), "")
+            failure.unlink()
+            checking.unlink()
+            other = root / "other"
+            other.write_bytes(marker)
+            os.link(other, checking)
+            self.assertEqual(runner.child_failure(env, method), "")
+            checking.unlink()
+            checking.symlink_to(other)
+            self.assertEqual(runner.child_failure(env, method), "")
+            failure.write_bytes(detail)
+            self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
+            checking.unlink()
+            os.mkfifo(checking)
+            self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
+
+    def test_full_run_allows_slow_roles_but_still_stops_a_stalled_role(self):
+        for detail in ("recovery-resume.held-pending incomplete unknown",
+                       "recovery-exit.held-pending incomplete unknown stage=claim"):
+            with self.subTest(detail=detail):
+                done, waiting = Mock(), Mock()
+                done.poll.return_value = 0
+                waiting.poll.return_value = None
+                with TemporaryDirectory() as directory:
+                    (Path(directory) / "checking.EmployeeProcessOperator").write_text(detail)
+                    with patch.object(runner, "start", side_effect=[done, waiting]), patch.object(runner, "verify_report"), \
+                            patch.object(runner, "stop") as stop, patch.object(runner, "time") as clock:
+                        clock.monotonic.side_effect = [0, 301, 480]
+                        with self.assertRaises(TimeoutError) as error:
+                            runner.run_tests(Path(directory), {"LOCAL_PAIR_DIR": directory}, [])
+                        self.assertTrue(str(error.exception).endswith(f"480s waiting for EmployeeProcessOperator ({detail})"))
+                        stop.assert_called_once_with([waiting])
+                        self.assertEqual(waiting.poll.call_count, 2)
 
     def test_timeout_and_launch_exception_clean_started_processes(self):
         process = Mock()

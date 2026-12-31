@@ -38,8 +38,11 @@ public sealed partial class OrganizationPublicationWebTests
                 _ => throw new ArgumentOutOfRangeException(nameof(stage))
             });
         }
-        await CheckReceiverNeighborsAsync();
-        Signal("receiver-exit.neighbors", "fresh-replies-original-pending");
+        foreach (var sample in ReceiverNeighborCases)
+        {
+            await CheckReceiverNeighborsAsync(sample);
+            Signal($"receiver-exit.{sample.Stage}", sample.Receipt);
+        }
     }
 
     // The queue uses the PostgreSQL clock. Wait for the actual saved deadline in a read-only
@@ -74,7 +77,8 @@ public sealed partial class OrganizationPublicationWebTests
         ReceiverExitReady ready, KoratDbContext db, string stage, bool resumed, CancellationToken ct,
         TimeSpan? expectedDelay = null, DateTimeOffset? retryDueAt = null)
     {
-        var neighbors = stage == "neighbors" || IsTransferExit(stage);
+        var neighbor = NeighborCase(stage);
+        var neighbors = neighbor is not null || IsTransferExit(stage);
         var confirmed = stage == "after";
         var opening = await db.Set<MemberHandleIntent>().AsNoTracking()
             .SingleAsync(h => !neighbors || h.ActivationId == ready.Activation, ct);
@@ -106,6 +110,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             var activation = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == ready.Activation, ct);
             Assert.NotNull(activation.RevokedAt);
+            if (neighbor is not null) Assert.Equal(neighbor.Reason, activation.RevocationReason);
             Assert.Null(activation.InvalidationCompletedAt);
             Assert.False(await db.AuditEvents.AnyAsync(e => e.Action == AuditActions.MemberInvalidationCompleted, ct));
             var work = await db.Set<MemberInvalidationProgress>().AsNoTracking().SingleAsync(ct);

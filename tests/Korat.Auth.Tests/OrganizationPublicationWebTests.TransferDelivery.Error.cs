@@ -1,9 +1,12 @@
 using System.Text.Json.Nodes;
+using Google.Protobuf;
+using Korat.Cloud;
 using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.Mcp;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
+using NATS.Client.Core;
 using Broker = Korat.Auth.Tests.NatsRecipientIntegrationTests;
 
 namespace Korat.Auth.Tests;
@@ -30,20 +33,45 @@ public sealed partial class OrganizationPublicationWebTests
             using var client = CreateRenewalClient(reader);
             var accounts = await OpenQueuedRemovalAccountsAsync(writer, reader, client, owner, reviewer,
                 employee, colleague, clock, removal);
+            var (_, ownerSession, ownerPrincipal) = await ApproveRegisteredRunbookOwnerAsync(
+                writer, reader, client, owner, fixedUrl: false);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var dispatches = new List<(ConnectionId, SessionId)>();
             await WithTransferExampleAsync(url, accounts.Member.Opening, async old =>
             {
                 try
                 {
-                    await CheckQueuedErrorAsync(old, accounts, release, dispatches);
+                    await using var link = new NatsConnection(NatsUrl.ToOpts(url, "owner-guides") with
+                        { RetryOnInitialConnect = false, MaxReconnectRetry = 0 });
+                    await using var routes = Broker.NewTable(link);
+                    var write = await OpenOwnerWriterAsync(old.Opening, ownerPrincipal, old.Sender, routes, old.Token);
+                    await link.PingAsync(old.Token);
+                    var delivered = new List<(int Id, bool OriginalAccess, bool Released)>();
+                    async Task OwnerGuideAsync(int requestId)
+                    {
+                        // Observe the state at the read itself. A delayed second
+                        // read could otherwise see the same three IDs in order.
+                        var access = await accounts.Member.Principal.CanDeliverAsync(old.Token);
+                        var released = release.Task.IsCompleted;
+                        var bytes = await write(TransferGuideBytes(requestId));
+                        Assert.Equal(released, release.Task.IsCompleted);
+                        var response = JsonNode.Parse(bytes.Span)!;
+                        AssertRunbookResult(response["result"]);
+                        delivered.Add((response["id"]!.GetValue<int>(), access, released));
+                    }
+
+                    await OwnerGuideAsync(71);
+                    await CheckQueuedErrorAsync(old, accounts, release, dispatches, () => OwnerGuideAsync(72));
+                    await AssertAdmissionOwnerAsync(reader, owner, ownerSession.Access!);
+                    await OwnerGuideAsync(73);
+                    Assert.Equal(new[] { (71, true, false), (72, false, false), (73, false, true) }, delivered);
                 }
                 finally { release.TrySetResult(); }
             }, release.Task, (address, session) => dispatches.Add((address, session)));
         }));
 
     private static async Task CheckQueuedErrorAsync(TransferExample old, QueuedRemovalAccounts accounts,
-        TaskCompletionSource release, List<(ConnectionId, SessionId)> dispatches)
+        TaskCompletionSource release, List<(ConnectionId, SessionId)> dispatches, Func<Task> readOwner)
     {
         var ct = old.Token;
         await using var peer = await RegisterTransferAsync(accounts.Peer.Opening,
@@ -69,6 +97,21 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.True(await old.Reservation.IsIndexedAsync(ct));
         Assert.True(old.Route.IsActive);
 
+        // The original callback must still be blocked and its error unclaimed
+        // on both sides of the owner's successful read.
+        async Task AssertHeldAsync()
+        {
+            Assert.False(release.Task.IsCompleted);
+            var current = await TransferAttemptsAsync(old);
+            Assert.Equal(2, current.Length);
+            Assert.All(current, item => Assert.Null(item.FinishedAt));
+            Assert.Equal(first.ClaimedAt, Assert.Single(current, a => a.AttemptId == first.AttemptId).ClaimedAt);
+            Assert.Null(Assert.Single(current, a => a.AttemptId == queued.AttemptId).ClaimedAt);
+        }
+
+        await AssertHeldAsync();
+        await readOwner();
+        await AssertHeldAsync();
         await ReceiveTransferGuideAsync(peer, 42);
         var replacement = await accounts.Reapprove();
         await using var fresh = await RegisterTransferAsync(replacement.Opening,
@@ -103,11 +146,13 @@ public sealed partial class OrganizationPublicationWebTests
         }
     }
 
+    private static ByteString TransferGuideBytes(int requestId) =>
+        ByteString.CopyFromUtf8(JsonRpcMessage.Result(requestId, RunbookResult) + "\n");
+
     private static async Task ReceiveTransferGuideAsync(TransferExample e, int requestId)
     {
         var reply = e.Frame;
-        reply.Frame.Ciphertext = Google.Protobuf.ByteString.CopyFromUtf8(
-            JsonRpcMessage.Result(requestId, RunbookResult) + "\n");
+        reply.Frame.Ciphertext = TransferGuideBytes(requestId);
         Assert.True(await SendTransferAsync(e.Sender, e.Address, e.Reservation, reply, e.Token));
         var received = await e.Output.ReadAsync(e.Token);
         Assert.Equal(reply, received);

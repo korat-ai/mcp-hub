@@ -109,18 +109,23 @@ OWNER_RECOVERY_EXPECTED = {
     ),
 }
 OWNER_REVOCATION_EXPECTED = {
+    "OwnerRevocationKeepsOtherRunbookSessionsForTheSameEmployee": ("",),
     "OwnerRevocationRetiresTheConfirmationCommittedWhileItWaited": ("",),
     "OwnerRevocationRequiresCurrentOwnerAndApprovedVersion": ("",),
     "OwnerRevocationBeforeConfirmationRejectsOldFormAndAllowsFreshApproval": ("",),
     "OwnerRevocationRejectsStaleAuthority": (
         '(changed: "publication")', '(changed: "recipient")', '(changed: "registration")',
     ),
+    "OwnerRevocationKeepsSecondAppReadingTheSamePublication": ("",),
     "OwnerRevocationRetiresOnlySelectedApprovalAndPreservesIndependentAccess": (
         "(exchanged: False)", "(exchanged: True)",
     ),
     "OwnerRevocationStopsQueuedDeliveryForOneApproval": (
         "(scheduled: False, interrupted: False)", "(scheduled: False, interrupted: True)",
         "(scheduled: True, interrupted: False)", "(scheduled: True, interrupted: True)",
+    ),
+    "OwnerRevocationWithholdsQueuedReplyWhenCloseNoticeFails": (
+        "(interrupted: False)", "(interrupted: True)",
     ),
 }
 REQUEST_CASES = (

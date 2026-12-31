@@ -17,7 +17,7 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<int> PrepareReceiverExitAsync(string stage)
     {
-        if (stage == "neighbors" || IsTransferExit(stage))
+        if (NeighborCase(stage) is not null || IsTransferExit(stage))
         {
             var plan = JsonSerializer.Deserialize<ReceiverNeighborPlan>(await AwaitSignalAsync($"{stage}.plan"))!;
             Assert.Matches("^korat_orleans_[0-9a-f]{32}$", plan.Database);
@@ -33,8 +33,8 @@ public sealed partial class OrganizationPublicationWebTests
                 return await HoldClaimedTransferAsync(stage, plan, receiver, databases, deadline.Token);
             await HoldReceiverExitAsync(stage, receiver, databases, databases, plan.Pin.ActivationId, async () =>
             {
-                Signal("neighbors.registered", "active");
-                Assert.Equal("revoked", await AwaitSignalAsync("neighbors.close", 45));
+                Signal($"{stage}.registered", "active");
+                Assert.Equal("revoked", await AwaitSignalAsync($"{stage}.close", 45));
             }, deadline.Token);
             return 5;
         }
@@ -76,7 +76,7 @@ public sealed partial class OrganizationPublicationWebTests
         await using var routes = ReceiverExitRoutes(routesDb);
         // For live routes, only the supervisor can end this subscription.
         // A setup deadline firing during its database read must not trigger disposal.
-        var live = stage is "neighbors" or "open-index";
+        var live = stage == "open-index" || NeighborCase(stage) is not null;
         var lifetime = live ? CancellationToken.None : ct;
         var original = routes.BeginMemberStreamRegistration(SpaceMcpConsumerIdentity.SyntheticConnectionId(target.Handle),
             new NatsRecipientIntegrationTests.RecordingWriter(), lifetime,

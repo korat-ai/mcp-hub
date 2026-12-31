@@ -605,6 +605,37 @@ describe('Account → Team sharing', () => {
     ]);
   });
 
+  it('displays matching full identifiers on same-named owned Space cards', async () => {
+    setLanguage('en');
+    signedInAs(owner);
+    const unboundSpaceId = 'cc000000-1111-4111-c111-111111111113';
+    const resetSpaceId = 'cc000000-1111-4111-c111-111111111114';
+    const resetBindingId = 'dd000000-1111-4111-d111-111111111114';
+    const state = ownerOverview();
+    state.ownedSpaces.push(
+      { spaceId: secondSpaceId, name: spaceName, organizationId: organization.id, bindingId: newBindingId },
+      { spaceId: unboundSpaceId, name: spaceName, organizationId: null, bindingId: null },
+      { spaceId: resetSpaceId, name: spaceName, organizationId: organization.id, bindingId: resetBindingId, needsReset: true },
+    );
+    server.use(http.get(path, () => HttpResponse.json(state)));
+
+    renderRoute();
+    for (const [id, expectedBinding] of [[spaceId, bindingId], [secondSpaceId, newBindingId]]) {
+      const identifier = await screen.findByText(id, { exact: true });
+      const card = identifier.closest<HTMLElement>('[data-slot="card"]')!;
+      expect(identifier).toBeVisible();
+      expect(card).toHaveTextContent(`Space ID: ${id}`);
+      expect(within(card).getByText(expectedBinding, { exact: true })).toBeVisible();
+      expect(card).toHaveTextContent(`Space binding ID: ${expectedBinding}`);
+    }
+    for (const id of [unboundSpaceId, resetSpaceId]) {
+      const identifier = screen.getByText(id, { exact: true });
+      const card = identifier.closest<HTMLElement>('[data-slot="card"]')!;
+      expect(card).not.toHaveTextContent('Space binding ID:');
+      expect(within(card).queryByText(resetBindingId, { exact: true })).toBeNull();
+    }
+  });
+
   it('hides the tab when sharing is disabled and explains a direct visit', async () => {
     signedInAs(owner);
     server.use(http.get(path, () => new HttpResponse(null, { status: 404 })));
