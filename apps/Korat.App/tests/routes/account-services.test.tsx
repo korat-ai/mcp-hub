@@ -72,6 +72,10 @@ function renderServices(account: () => string = () => owner, initialEntry = '/ap
   return { client, unmount, user: userEvent.setup() };
 }
 
+function assignName(id: string) {
+  return `Assign roles Space binding ID: ${id}`;
+}
+
 function enableCsrf() {
   document.cookie = '__Host-XSRF-TOKEN=synthetic-catalog-csrf; path=/; Secure';
 }
@@ -152,6 +156,74 @@ describe('Account → Team sharing → Services', () => {
       accountId: owner, operationId: expect.stringMatching(uuid), bindingId,
       serverId: 'synthetic/server', sourceRevision, publisherAssignmentId: null,
       reviewerAssignmentId, recipientAssignmentId,
+    }]);
+  });
+
+  it('displays binding identifiers and assigns roles only in the selected same-named managed Space', async () => {
+    setLanguage('en');
+    enableCsrf();
+    const commands: unknown[] = [];
+    const otherReviewerAssignmentId = 'bb000002-1111-4111-b111-111111111111';
+    const otherRecipientAssignmentId = 'cc000002-1111-4111-c111-111111111111';
+    const state = overview(owner, {
+      managed: [{
+        bindingId, spaceName: summary.spaceName,
+        members: [
+          { assignmentId: reviewerAssignmentId, accountId: reviewer },
+          { assignmentId: recipientAssignmentId, accountId: recipient },
+        ],
+        sources: [{ serverId: 'synthetic/first', sourceRevision, name: 'Runbooks', mode: summary.mode }],
+      }, {
+        bindingId: otherBindingId, spaceName: summary.spaceName,
+        members: [
+          { assignmentId: otherReviewerAssignmentId, accountId: reviewer },
+          { assignmentId: otherRecipientAssignmentId, accountId: recipient },
+        ],
+        sources: [{ serverId: 'synthetic/second', sourceRevision: secondSourceRevision, name: 'Runbooks', mode: summary.mode }],
+      }],
+    });
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/assign`, async ({ request }) => {
+        await recordCommand(request, commands);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const { user } = renderServices();
+    for (const id of [bindingId, otherBindingId]) {
+      const identifier = await screen.findByText(id, { exact: true });
+      const card = identifier.closest<HTMLElement>('[data-slot="card"]')!;
+      expect(identifier).toBeVisible();
+      expect(card).toHaveTextContent(`Space binding ID: ${id}`);
+      expect(within(card).getByRole('button', { name: assignName(id) })).toBeEnabled();
+    }
+    await user.click(screen.getByRole('button', { name: assignName(otherBindingId) }));
+    await user.selectOptions(screen.getByLabelText('Service'), screen.getByRole('option', { name: 'Runbooks · Anonymous HTTP' }));
+    const form = within(screen.getByRole('form', { name: `Space binding ID: ${otherBindingId}` }));
+    expect(form.getByText(otherBindingId)).toBeVisible();
+    expect(form.getByText(secondSourceRevision)).toBeVisible();
+    expect(form.queryByText(bindingId)).toBeNull();
+    await user.selectOptions(screen.getByLabelText('Publisher'), 'owner');
+    await user.selectOptions(screen.getByLabelText('Reviewer'), otherReviewerAssignmentId);
+    await user.selectOptions(screen.getByLabelText('Recipient'), otherRecipientAssignmentId);
+
+    const assign = screen.getByRole('button', { name: assignName(otherBindingId) });
+    await user.click(assign);
+    const dialog = await screen.findByRole('dialog', { name: 'Assign roles for Runbooks?' });
+    expect(within(dialog).getByText(otherBindingId, { exact: true })).toBeVisible();
+    expect(within(dialog).getByText(secondSourceRevision, { exact: true })).toBeVisible();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(commands).toEqual([]);
+
+    await user.click(assign);
+    const decision = within(await screen.findByRole('dialog', { name: 'Assign roles for Runbooks?' }));
+    await user.click(decision.getByRole('button', { name: 'Assign roles' }));
+    expect(await screen.findByText('Service roles assigned.')).toBeVisible();
+    expect(commands).toEqual([{
+      accountId: owner, operationId: expect.stringMatching(uuid), bindingId: otherBindingId,
+      serverId: 'synthetic/second', sourceRevision: secondSourceRevision, publisherAssignmentId: null,
+      reviewerAssignmentId: otherReviewerAssignmentId, recipientAssignmentId: otherRecipientAssignmentId,
     }]);
   });
 
@@ -1647,7 +1719,7 @@ describe('Owner prepares a fresh publication review', () => {
     expect(state.work.some(item => item.id === unrelatedId)).toBe(true);
     const withdrawn = { accountId: owner, operationId: expect.stringMatching(uuid) };
     expect(commands).toEqual([{ action: `withdraw/${serviceId}`, body: withdrawn }]);
-    await user.click(screen.getByRole('button', { name: 'Assign roles' }));
+    await user.click(screen.getByRole('button', { name: assignName(bindingId) }));
     const assign = within(await screen.findByRole('dialog'));
     expect(assign.queryByText(serverId)).toBeNull();
     expect(assign.queryByText('synthetic/same-name')).toBeNull();
@@ -1677,7 +1749,7 @@ describe('Owner prepares a fresh publication review', () => {
     expect(reviewerSelect).toHaveValue('');
     expect(within(reviewerSelect).getByRole('option', { name: reviewer })).toHaveValue(reinvitedId);
     expect(screen.getByLabelText('Recipient')).toHaveValue(recipientAssignmentId);
-    expect(screen.getByRole('button', { name: 'Assign roles' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: assignName(bindingId) })).toBeDisabled();
     expect(commands).toHaveLength(1);
   });
 
@@ -1692,18 +1764,18 @@ describe('Owner prepares a fresh publication review', () => {
     expect(screen.getByLabelText('Publisher')).toHaveValue('');
     expect(screen.getByLabelText('Reviewer')).toHaveValue(reviewerAssignmentId);
     expect(screen.getByLabelText('Recipient')).toHaveValue(recipientAssignmentId);
-    expect(screen.getByRole('button', { name: 'Assign roles' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: assignName(bindingId) })).toBeDisabled();
     expect(commands).toHaveLength(1);
   });
 
-  it.each(['Cancel preparation', 'Refresh services'])('discards verified prefill when the owner clicks %s', async action => {
+  it.each([`Cancel preparation Space binding ID: ${bindingId}`, 'Refresh services'])('discards verified prefill when the owner clicks %s', async action => {
     const { commands } = recoveryFixture({ missingReviewer: true });
     const { user } = renderServices();
     await user.click((await prepare(user)).getByRole('button', { name: 'Withdraw and prepare' }));
     expect(await screen.findByLabelText('Service')).not.toHaveValue('');
     await user.click(screen.getByRole('button', { name: action }));
     expect(screen.queryByLabelText('Service')).toBeNull();
-    const assign = await screen.findByRole('button', { name: 'Assign roles' });
+    const assign = await screen.findByRole('button', { name: assignName(bindingId) });
     await waitFor(() => expect(assign).toBeEnabled());
     await user.click(assign);
     for (const role of ['Service', 'Publisher', 'Reviewer', 'Recipient']) {
@@ -1719,7 +1791,7 @@ describe('Owner prepares a fresh publication review', () => {
     await user.click(screen.getByRole('button', { name: `Withdraw ${summary.name}. Publication ID ${serviceId}` }));
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Withdraw' }));
     expect(await screen.findByText('Service withdrawn.')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Assign roles' }));
+    await user.click(screen.getByRole('button', { name: assignName(bindingId) }));
     for (const role of ['Service', 'Publisher', 'Reviewer', 'Recipient']) {
       expect(screen.getByLabelText(role)).toHaveValue('');
     }
@@ -1784,7 +1856,7 @@ describe('Owner prepares a fresh publication review', () => {
     const select = await screen.findByLabelText('Service');
     expect(select).toHaveTextContent('Original service');
     expect(select).not.toHaveTextContent(serverId);
-    await user.click(screen.getByRole('button', { name: 'Assign roles' }));
+    await user.click(screen.getByRole('button', { name: assignName(bindingId) }));
     const assign = within(await screen.findByRole('dialog'));
     expect(assign.getByRole('heading', { name: 'Assign roles for Original service?' })).toBeVisible();
     expect(assign.queryByText(serverId)).toBeNull();
