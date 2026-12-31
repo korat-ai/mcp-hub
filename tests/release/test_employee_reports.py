@@ -115,6 +115,7 @@ OWNER_REVOCATION_EXPECTED = {
     "OwnerRevocationRejectsStaleAuthority": (
         '(changed: "publication")', '(changed: "recipient")', '(changed: "registration")',
     ),
+    "OwnerRevocationKeepsSecondAppReadingTheSamePublication": ("",),
     "OwnerRevocationRetiresOnlySelectedApprovalAndPreservesIndependentAccess": (
         "(exchanged: False)", "(exchanged: True)",
     ),
