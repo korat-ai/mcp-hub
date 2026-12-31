@@ -60,6 +60,7 @@ class ShardTests(unittest.TestCase):
 
     def test_request_and_registered_cases_match_exactly_one_filter(self):
         cases = {
+            "access": ("ActionHttpRpcApprovedReplyUsesItsOwnWindowAfterAQueuedWrite",),
             "requests": (
                 "ReceiverMigrationRollbackPreservesAnOpeningCommittedAfterTheSnapshot",
                 "ReConnectWithNewTransport",

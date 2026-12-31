@@ -1233,6 +1233,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (catalog, 'ActionHttpRpcCancelledAuthorityReadDoesNotWaitForProviderOrStartTheTool'),
             (web, 'ServiceDeliveryChecksDirectoryDeadlineAcrossTheFinalBindingRead(expired: False)'),
             (web, 'ServiceDeliveryChecksDirectoryDeadlineAcrossTheFinalBindingRead(expired: True)'),
+            (web, 'ActionHttpRpcApprovedReplyUsesItsOwnWindowAfterAQueuedWrite'),
             (web, 'ActionHttpRpcStoppingTheAggregatorCancelsTheSourceWhileTheCallerRemainsLive'),
             (web, 'ActionHttpRpcPreservesOneSelectedCallAndValidatesBothWireForms'),
             (web, 'ActionHttpRpcHiddenAndUnknownAreIdenticalAndNotificationHasNoWrite'),
