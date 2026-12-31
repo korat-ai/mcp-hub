@@ -76,6 +76,7 @@ public sealed partial class OrganizationPublicationWebTests
         var ct = old.Token;
         await using var peer = await RegisterTransferAsync(accounts.Peer.Opening,
             old.Sender, old.Recipient, old.Network, ct);
+        await ReceiveTransferGuideAsync(peer, 39);
 
         // The first write has entered the application. Its callback still holds the NATS reader.
         await ReceiveTransferGuideAsync(old, 40);
@@ -83,30 +84,26 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.NotNull(first.ClaimedAt);
         Assert.Null(first.FinishedAt);
 
-        // The dispatch exception creates a data frame. Queue the close on the same subject
-        // before withdrawal, so neither a stalled reader nor a dropped subscription can pass.
-        await DispatchToFailedWorkerAsync(old);
+        var delayed = await ReadSourceGuideAsync(old, "before-removal");
+        var (errorId, guideId) = await QueueErrorAndGuideAsync(old, delayed);
+        Assert.NotEqual(errorId, guideId);
         Assert.Equal((old.Address, old.Session.Id), Assert.Single(dispatches));
-        Assert.True(await old.Sender.SendToConnectionAsync(old.Address, old.End, ct));
-        var pending = await TransferAttemptsAsync(old);
-        Assert.Equal(2, pending.Length);
-        Assert.All(pending, item => Assert.Null(item.FinishedAt));
-        Assert.Equal(first.AttemptId, Assert.Single(pending, a => a.ClaimedAt != null).AttemptId);
-        var queued = Assert.Single(pending, a => a.ClaimedAt == null);
+        await AssertHeldAsync();
         await accounts.Revoke();
         Assert.True(await old.Reservation.IsIndexedAsync(ct));
         Assert.True(old.Route.IsActive);
 
-        // The original callback must still be blocked and its error unclaimed
-        // on both sides of the owner's successful read.
+        // The original callback still owns the writer. Neither queued attempt
+        // can have been claimed, even after a new approval for the same employee.
         async Task AssertHeldAsync()
         {
             Assert.False(release.Task.IsCompleted);
             var current = await TransferAttemptsAsync(old);
-            Assert.Equal(2, current.Length);
+            Assert.Equal(3, current.Length);
             Assert.All(current, item => Assert.Null(item.FinishedAt));
             Assert.Equal(first.ClaimedAt, Assert.Single(current, a => a.AttemptId == first.AttemptId).ClaimedAt);
-            Assert.Null(Assert.Single(current, a => a.AttemptId == queued.AttemptId).ClaimedAt);
+            Assert.Null(Assert.Single(current, a => a.AttemptId == errorId).ClaimedAt);
+            Assert.Null(Assert.Single(current, a => a.AttemptId == guideId).ClaimedAt);
         }
 
         await AssertHeldAsync();
@@ -123,23 +120,37 @@ public sealed partial class OrganizationPublicationWebTests
         await DispatchToFailedWorkerAsync(fresh);
         Assert.Equal(new[] { (old.Address, old.Session.Id), (fresh.Address, fresh.Session.Id) }, dispatches);
         await ReceiveWorkerErrorAsync(fresh);
+        var renewed = await ReadSourceGuideAsync(fresh, "after-approval");
+        Assert.NotEqual(delayed.Frame.Ciphertext, renewed.Frame.Ciphertext);
+        Assert.True(await SendTransferAsync(fresh.Sender, fresh.Address, fresh.Reservation, renewed, ct));
+        Assert.Equal(renewed, await fresh.Output.ReadAsync(ct));
         Assert.True(old.Route.IsActive);
+        await AssertHeldAsync();
         release.SetResult();
         Assert.Equal(new[] { old.End }, await old.Output.ReadThroughAsync(old.End, ct));
+        await ReceiveTransferGuideAsync(peer, 43);
         await fresh.EndQueueAsync();
         await peer.EndQueueAsync();
 
         var completed = await TransferAttemptsAsync(old);
-        Assert.Equal(2, completed.Length);
-        AssertSettled(Assert.Single(completed, a => a.AttemptId == first.AttemptId), withheld: false);
-        AssertSettled(Assert.Single(completed, a => a.AttemptId == queued.AttemptId), withheld: true);
-        AssertSettled(Assert.Single(await TransferAttemptsAsync(fresh)), withheld: false);
-        AssertSettled(Assert.Single(await TransferAttemptsAsync(peer)), withheld: false);
+        Assert.Equal(3, completed.Length);
+        var admitted = Assert.Single(completed, a => a.AttemptId == first.AttemptId);
+        Assert.Equal(first.ClaimedAt, admitted.ClaimedAt);
+        AssertSettled(admitted, withheld: false);
+        AssertSettled(Assert.Single(completed, a => a.AttemptId == errorId), withheld: true);
+        AssertSettled(Assert.Single(completed, a => a.AttemptId == guideId), withheld: true);
+        var replacementRows = await TransferAttemptsAsync(fresh);
+        Assert.Equal(2, replacementRows.Length);
+        Assert.All(replacementRows, row => AssertSettled(row, withheld: false));
+        var peerRows = await TransferAttemptsAsync(peer);
+        Assert.Equal(3, peerRows.Length);
+        Assert.All(peerRows, row => AssertSettled(row, withheld: false));
         // Finishing the old callback must not disturb the replacement approval or the peer.
         await accounts.CheckReapproved();
 
         static void AssertSettled(MemberTransferAttempt attempt, bool withheld)
         {
+            Assert.Null(attempt.ActionId);
             Assert.NotNull(attempt.ClaimedAt);
             Assert.NotNull(attempt.FinishedAt);
             Assert.Equal(withheld, attempt.Withheld);

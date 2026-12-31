@@ -77,26 +77,32 @@ checks as a successful reply. A close for the original session may still
 reach that registration after withdrawal.
 
 The [queued error tests](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.TransferDelivery.Error.cs)
-pause the first writer after admission. The sender attempts the request,
-then publishes a close behind its error on the same connection. At this
-point only the first transfer has been claimed. In separate runs Marina
-removes Anna's assignment, Anna withdraws her request, or Marina revokes
-only that approval. In the last case Anna stays in the team and can
-request the same publication again.
-While the first writer is paused, Boris receives his own copy of the
-synthetic release guide. Anna gets a new approval and her new session
-receives its own JSON-RPC error for the same catalog request.
+pause Anna's first writer after admission. Behind it the sender queues the
+catalog error, a successful Runbooks reply and a close, in that order.
+An [independent subscription](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.TransferDelivery.Guide.cs)
+matches the exact error and guide on Anna's original NATS subject to their
+distinct attempt IDs. The close has no attempt. Only the first transfer
+has been claimed when access changes.
 
-After the writer resumes, the old queue delivers only the close. The
-original receiver finishes the first transfer normally and records the
-second as claimed, finished and withheld. Seeing the close distinguishes
-this outcome from a stalled queue. After delivery finishes, all three
-cases check membership and Boris's unchanged approval. When only one
-approval ends, the tests also compare the request histories that Anna
-and Marina see. The tests use separate NATS connections
-and synthetic accounts. The guide is a prepared response. These tests
-observe application callbacks. Tool invocation, failures on calls with a
-separate permission stamp and display on a device are outside their scope.
+In separate runs Marina removes Anna's assignment, Anna withdraws her
+request, or Marina revokes just one approval. While the old writer waits,
+Marina and Boris can still read. A new approval lets Anna receive a new
+error and guide on a different session. Both guide reads use the same
+JSON-RPC ID and document, with distinct synthetic receipts in `_meta`.
+
+After the writer resumes, the old callback finishes normally. Both queued
+attempts must have a claim, a finish and `Withheld` on the original session
+and receiver. Only the close reaches the old writer. Observing it rules
+out a stalled queue. Marina and Boris read again on their original
+connections. The tests also check membership, Boris's unchanged approval
+and, where applicable, the request histories visible to Anna and Marina.
+
+The test HTTP client reads directly from an in-memory source. The fixture
+assigns the receipt and hands the reply to the selected session's sender.
+The trace from a reply to a database attempt starts at publication. These
+tests use separate NATS connections and synthetic accounts. They do not
+establish how a live request selected a session, how a call with a separate
+permission stamp failed, or what an installed application displayed.
 
 ## Reading the result
 

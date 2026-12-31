@@ -163,9 +163,11 @@ public sealed partial class OrganizationPublicationWebTests
         await e.Sender.ForwardFrameWithOutcomeAsync(s.ClientNodeId, request, e.Token, memberAuthorized: true);
     }
 
-    private static async Task ReceiveWorkerErrorAsync(TransferExample e)
+    private static async Task ReceiveWorkerErrorAsync(TransferExample e) =>
+        AssertWorkerError(e, await e.Output.ReadAsync(e.Token));
+
+    private static void AssertWorkerError(TransferExample e, GatewayToNodeMessage error)
     {
-        var error = await e.Output.ReadAsync(e.Token);
         Assert.Equal(e.Session.Id.Value, error.Frame.SessionId);
         Assert.Equal("server_to_client", error.Frame.Direction);
         var line = error.Frame.Ciphertext.ToStringUtf8();
