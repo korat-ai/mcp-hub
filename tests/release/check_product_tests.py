@@ -896,6 +896,9 @@ PRODUCT_CASES = {
         "MemberToolInventoryScopesMismatchesAndDistinguishesEmptyFromUnknown",
         "MemberToolInventoryTracksIndependentSlotAgesAcrossReadsAndScopes",
         "MemberToolInventoryCountsIndependentDurableKeys",
+        "MemberRequestTransfersSeparateSenderFromReceiver",
+        "MemberRequestTransfersKeepOriginalRequestAfterRevocation",
+        "MemberRequestTransfersDistinguishMissingFromEmpty",
     ),
 }
 # A method count alone would accept a different theory input in place of a
