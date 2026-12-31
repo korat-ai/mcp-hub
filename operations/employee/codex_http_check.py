@@ -31,7 +31,7 @@ def require(condition, message):
         raise CheckFailed(message)
 
 
-def verify_listing(listing):
+def verify_listing(listing, *, empty_title=None):
     contract = runbooks_http.load_contract()
     tool = contract["tool"]
     require(contract["fixtureVersion"] == 1 and tool["name"] == "get_runbook",
@@ -41,7 +41,16 @@ def verify_listing(listing):
             "Expected one complete listing.")
     server = listing["data"][0]
     require(server["name"] == SERVER and server["authStatus"] == "unsupported"
-            and list(server["tools"]) == [runbooks_http.TOOL], "Unexpected server or tool.")
+            and isinstance(server["tools"], dict), "Unexpected server or tool.")
+    if empty_title is not None:
+        # An entry for a configured but unreachable server can also have no tools.
+        info = server.get("serverInfo")
+        require(not server["tools"] and isinstance(info, dict)
+                and info.get("name") == "synthetic-runbooks" and info.get("version") == "1"
+                and info.get("title") == empty_title,
+                "Expected an empty listing from the same fixture.")
+        return
+    require(list(server["tools"]) == [runbooks_http.TOOL], "Unexpected tool list.")
     found = server["tools"][runbooks_http.TOOL]
     require(found["name"] == runbooks_http.TOOL and found["annotations"].get("readOnlyHint") is True
             and json.dumps(found["inputSchema"], sort_keys=True) == json.dumps(tool["inputSchema"], sort_keys=True),
@@ -76,12 +85,30 @@ def verify_unavailable(response):
             ], "Expected only the explicit unavailable result.")
 
 
-def open_reader(rpc, source):
-    """Discover once and return a serial read bound to the original thread."""
+def start_thread(rpc):
     thread = rpc("thread/start", {"ephemeral": True})["thread"]["id"]
     require(isinstance(thread, str) and thread, "Missing temporary thread.")
-    listing = rpc("mcpServerStatus/list", {"threadId": thread, "detail": "toolsAndAuthOnly"})
-    verify_listing(listing)
+    return thread
+
+
+def status(rpc, thread):
+    return rpc("mcpServerStatus/list", {"threadId": thread, "detail": "toolsAndAuthOnly"})
+
+
+def check_empty_status(rpc, source, thread):
+    before = source.last_empty_title
+    listing = status(rpc, thread)
+    title = source.last_empty_title
+    require(source.valid and title and title != before and source.calls == 2 and source.reads == 1,
+            "Expected fresh empty discovery without another read.")
+    verify_listing(listing, empty_title=title)
+
+
+def open_reader(rpc, source, *, thread=None):
+    """Discover once and return a serial read bound to the original thread."""
+    if thread is None:
+        thread = start_thread(rpc)
+    verify_listing(status(rpc, thread))
     require(source.valid and "tools/list" in source.methods and source.calls == source.reads == 0
             and source.receipt is None, "Expected discovery before any read.")
 
@@ -104,13 +131,15 @@ def open_reader(rpc, source):
 
 
 def exercise(rpc, source):
-    call = open_reader(rpc, source)
+    thread = start_thread(rpc)
+    call = open_reader(rpc, source, thread=thread)
     result = call()
     require(source.reads == 1, "Expected one new read.")
     verified = verify_read(result, source.receipt)
     verify_unavailable(call())
     require(source.valid and source.calls == 2 and source.reads == 1,
             "Expected two distinct calls and just one read.")
+    check_empty_status(rpc, source, thread)
     return verified
 
 
@@ -202,13 +231,21 @@ def isolated_client(source, *, reader=None):
 
 
 def run():
-    with runbooks_http.fixture() as source, isolated_client(source) as (client, _):
-        title, marker = exercise(client.rpc, source)
+    with runbooks_http.fixture() as source:
+        with isolated_client(source) as (client, first):
+            title, marker = exercise(client.rpc, source)
+        require(not first.exists(), "The original profile remains.")
+        starts = source.methods.count("initialize")
+        with isolated_client(source) as (fresh, second):
+            check_empty_status(fresh.rpc, source, start_thread(fresh.rpc))
+            require(source.methods.count("initialize") > starts, "Missing new initialization.")
+        require(not second.exists(), "The fresh profile remains.")
     require(source.valid and source.calls == 2 and source.reads == 1, "Unexpected source activity.")
     return {"client": VERSION, "transport": "direct loopback HTTP", "tool": runbooks_http.TOOL,
             "title": title, "marker": marker,
             "discoveryBeforeRead": True, "requestsMatched": True,
             "textAndStructuredMatch": True, "receiptMatched": True,
+            "originalThreadRelistedEmpty": True, "freshProfileRelistedEmpty": True,
             "nextCallUnavailable": True, "calls": source.calls, "reads": source.reads,
             "signInTested": False, "hubTested": False, "revocationTested": False}
 

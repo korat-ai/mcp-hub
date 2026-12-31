@@ -11,7 +11,18 @@ python3 -IB operations/employee/codex_paired_read.py
 ```
 
 The first script checks one successful read followed by an explicit unavailable
-result. The second uses two independent processes on one local URL. Anna and
+result. The fixture then stops listing its tool. The script asks for status in
+the original thread, closes that client and checks again in a fresh profile
+on the same URL. Expect `originalThreadRelistedEmpty` and
+`freshProfileRelistedEmpty` to be true, with two calls and one read in total.
+During each explicit status check, the fixture must return an empty
+`tools/list`. It assigns a temporary server title at initialization. That
+title must be new and match the CLI status and the source's record of the
+empty listing. Overlapping initializations after the unavailable result
+invalidate the check. This serial fixture cannot show whether the client
+updates automatically or attribute concurrent requests to distinct sessions.
+
+The second script uses two independent processes on one local URL. Anna and
 Boris each discover the read-only tool and read the synthetic rollback runbook.
 The source holds Anna's second response for up to 15 seconds. The driver waits
 for that hold, checks Boris's fresh response, then releases and checks Anna's.
@@ -20,7 +31,8 @@ Only this paired fixture adds a per-read `sourceReceipt` alongside the unchanged
 [Runbooks v1 fields](../../sdks/conformance/runbooks-v1.json). It must match
 in the text, structured content and metadata of each reply.
 
-Require exit code 0, `peerReadWhileHeld` and `heldReplyMatched` true, and
+Require exit code 0 for both scripts. For the paired check, require
+`peerReadWhileHeld` and `heldReplyMatched` true, and
 `distinctReceipts` equal to 4. A timeout, mismatched request tag, replayed
 receipt or a new initialization after reads begin fails the check. Only the
 paired check emits a summary without document contents. The reader names

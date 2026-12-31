@@ -27,6 +27,7 @@ class _Evidence:
     url: str = field(repr=False)
     port: int
     methods: list[str] = field(default_factory=list)
+    last_empty_title: str | None = field(default=None, repr=False)
     call_tags: list[str | None] = field(default_factory=list, repr=False)
     reads: int = 0
     valid: bool = True
@@ -45,6 +46,7 @@ class _ReaderState:
     discovered: bool = False
     protocol: str | None = None
     first_call_id: str | int | None = None
+    listing_title: str | None = None
     lock: Lock = field(default_factory=Lock)
 
 
@@ -229,6 +231,11 @@ def _fixture(*, paired):
                 return
 
             if method == "initialize":
+                # This fixture has one active reader. A second initialization
+                # before the pending list would make its title ambiguous.
+                if state.listing_title is not None and not state.discovered:
+                    self.reject(400)
+                    return
                 client = params.get("clientInfo")
                 if (set(params) != {"protocolVersion", "capabilities", "clientInfo"} or
                         not isinstance(params.get("capabilities"), dict) or
@@ -246,6 +253,10 @@ def _fixture(*, paired):
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "synthetic-runbooks", "version": "1"},
                 }
+                if not paired and evidence.calls == 2:
+                    # Reject a cached status even when it has no tools either.
+                    state.listing_title = "Synthetic Runbooks " + secrets.token_hex(12)
+                    result["serverInfo"]["title"] = state.listing_title
             elif method == "notifications/initialized" and state.protocol and not params:
                 state.initialized = True
                 evidence.methods.append(method)
@@ -255,7 +266,11 @@ def _fixture(*, paired):
                 result = {}
             elif method == "tools/list" and state.initialized and not params:
                 state.discovered = True
-                result = {"tools": [tool]}
+                # Only the single-reader fixture withdraws its tool after the
+                # unavailable reply. Reinitializing must not bring it back.
+                result = {"tools": [] if not paired and evidence.calls == 2 else [tool]}
+                if not result["tools"]:
+                    evidence.last_empty_title = state.listing_title
             elif method == "tools/call" and state.initialized and state.discovered and params == {
                 "name": TOOL,
                 "arguments": contract["arguments"],
