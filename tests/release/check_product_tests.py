@@ -66,6 +66,7 @@ WITHDRAWAL_CASES = tuple(
     for legacy in (False, True)
 )
 OWNER_REVOCATION_CASES = (
+    "OwnerRevocationKeepsOtherRunbookSessionsForTheSameEmployee",
     "OwnerRevocationRetiresTheConfirmationCommittedWhileItWaited",
     "OwnerRevocationRequiresCurrentOwnerAndApprovedVersion",
     "OwnerRevocationBeforeConfirmationRejectsOldFormAndAllowsFreshApproval",
