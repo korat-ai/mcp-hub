@@ -71,6 +71,8 @@ def receiver_exit_fixture(pair):
     (pair / "receiver-exit.before").write_bytes(b"confirmation-required")
     (pair / "receiver-exit.after").write_bytes(b"completed-once")
     (pair / "receiver-exit.neighbors").write_bytes(b"fresh-replies-original-pending")
+    (pair / "receiver-exit.neighbors-withdraw").write_bytes(b"withdrawn-fresh-replies-original-pending")
+    (pair / "receiver-exit.neighbors-rejoin").write_bytes(b"assignment-closed-fresh-replies-original-pending")
     (pair / "receiver-exit.open-index").write_bytes(b"rechecked-closed-index-confirmation-required")
     for item in pair.glob("receiver-exit.neighbors*"):
         stage = item.name.removeprefix("receiver-exit.")
@@ -535,8 +537,9 @@ class EmployeeProcessTests(unittest.TestCase):
                     self.assertIn("Verified receiver recovery before and after the original drain confirmation\n", errors.getvalue())
                     self.assertIn("Verified recovery closed the lost receiver index and kept confirmation pending\n", errors.getvalue())
                     self.assertIn("Verified a fresh worker retried the closed receiver at its due time without completing withdrawal\n", errors.getvalue())
-                    self.assertIn("Verified fresh replies to the colleague and new approval while the original receiver "
-                                  "stayed pending\n", errors.getvalue())
+                    self.assertIn("Verified fresh replies to the colleague and new approval after owner revocation, "
+                                  "employee withdrawal and assignment closure followed by rejoin, while the original "
+                                  "receiver stayed pending\n", errors.getvalue())
                 reserved.assert_called_once_with(pair)
                 discovery.assert_called_once_with(pair, rounds=rounds)
                 self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n")
@@ -639,7 +642,7 @@ class EmployeeProcessTests(unittest.TestCase):
             start_exit_fixture(pair)
             recovery_exit_fixture(pair)
             receiver_exit_fixture(pair)
-            stages = ("before", "after", "neighbors", "open-index")
+            stages = ("before", "after", "neighbors", "open-index", "neighbors-withdraw", "neighbors-rejoin")
             for stage in stages:
                 with self.subTest(stage=stage):
                     receipt = pair / f"receiver-exit.{stage}"
@@ -699,6 +702,10 @@ class EmployeeProcessTests(unittest.TestCase):
                            b"receiver-resume.after exception ReceiverExitChild.cs:89",
                            b"receiver-exit.neighbors assertion ReceiverExitChild.cs:26",
                            b"receiver-resume.neighbors timeout unknown",
+                           b"receiver-exit.neighbors-withdraw assertion unknown",
+                           b"receiver-resume.neighbors-withdraw timeout unknown",
+                           b"receiver-exit.neighbors-rejoin incomplete unknown",
+                           b"receiver-resume.neighbors-rejoin exception ReceiverExitChild.cs:26",
                            b"receiver-exit.open-index incomplete unknown",
                            b"receiver-resume.open-index exception ReceiverExitChild.cs:116",
                            b"receiver-retry.open-index incomplete unknown",
@@ -717,6 +724,12 @@ class EmployeeProcessTests(unittest.TestCase):
                             b"recovery-exit.held-pending.restored incomplete unknown",
                             b"recovery-resume.skipped.restored timeout unknown",
                             b"recovery-resume.held-other.restored timeout unknown",
+                            b"receiver-retry.neighbors-withdraw timeout unknown",
+                            b"receiver-retry.neighbors-rejoin timeout unknown",
+                            b"receiver-exit.neighbors-withdrawn timeout unknown",
+                            b"receiver-resume.neighbors-rejoins timeout unknown",
+                            b"receiver-exit.neighbors-other timeout unknown",
+                            b"receiver-resume.neighbors-withdraw.ready timeout unknown",
                             detail + b"\nprivate", b"private " + detail, detail + b"\xff",
                             detail.replace(b"112", b"1" * 100), detail.replace(b"exception", b"private"),
                             detail.replace(b"held-skipped", b"private"), detail.replace(b"Recovery", b"/tmp/Recovery")):
