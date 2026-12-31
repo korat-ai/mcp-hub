@@ -122,6 +122,9 @@ OWNER_REVOCATION_EXPECTED = {
         "(scheduled: False, interrupted: False)", "(scheduled: False, interrupted: True)",
         "(scheduled: True, interrupted: False)", "(scheduled: True, interrupted: True)",
     ),
+    "OwnerRevocationWithholdsQueuedReplyWhenCloseNoticeFails": (
+        "(interrupted: False)", "(interrupted: True)",
+    ),
 }
 REQUEST_CASES = (
     "MemberImpactCountsDistinctApprovedRecipientsAndPendingReviewsAcrossRoles",

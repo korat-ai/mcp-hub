@@ -75,6 +75,8 @@ OWNER_REVOCATION_CASES = (
       for exchanged in (False, True)),
     *(("OwnerRevocationStopsQueuedDeliveryForOneApproval", f"scheduled: {scheduled}, interrupted: {interrupted}")
       for scheduled in (False, True) for interrupted in (False, True)),
+    *(("OwnerRevocationWithholdsQueuedReplyWhenCloseNoticeFails", f"interrupted: {interrupted}")
+      for interrupted in (False, True)),
 )
 # The full product gate must require these individual scenarios even when the
 # other tests in their partial classes still pass. Theory entries pair the

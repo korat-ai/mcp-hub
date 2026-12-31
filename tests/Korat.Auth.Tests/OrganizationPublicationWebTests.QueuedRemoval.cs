@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Threading.Channels;
 using Korat.Cloud;
@@ -18,6 +19,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NATS.Client.Core;
 using Orleans;
 using Broker = Korat.Auth.Tests.NatsRecipientIntegrationTests;
+using GatewayToNodeMessage = Korat.Relay.V1.GatewayToNodeMessage;
 
 namespace Korat.Auth.Tests;
 
@@ -49,7 +51,70 @@ public sealed partial class OrganizationPublicationWebTests
     public Task OwnerRevocationStopsQueuedDeliveryForOneApproval(bool scheduled, bool interrupted) =>
         QueuedRemovalAsync(RemovalScope.OwnerRevocation, interrupted, scheduled);
 
-    private static Task QueuedRemovalAsync(RemovalScope removal, bool interrupted, bool scheduled) =>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OwnerRevocationWithholdsQueuedReplyWhenCloseNoticeFails(bool interrupted)
+    {
+        var failure = new FailedCloseNotice();
+        await QueuedRemovalAsync(RemovalScope.OwnerRevocation, interrupted, scheduled: false, failure: failure);
+        failure.AssertRefused();
+    }
+
+    private sealed class FailedCloseNotice
+    {
+        private readonly ConcurrentQueue<(bool Original, string Reason)> _notices = new();
+        private readonly ConcurrentQueue<bool> _frames = new();
+        private readonly ConcurrentQueue<bool> _results = new();
+
+        internal IRelayBackplane ForTerminator(IRelayBackplane bus, QueuedReceiver original) =>
+            InvalidationFake<IRelayBackplane>((method, args) =>
+            {
+                if (method.Name == nameof(IRelayBackplane.PublishToConnectionAsync) &&
+                    args is [ConnectionId target, GatewayToNodeMessage { CloseSession: { } close } message, CancellationToken token])
+                {
+                    var selected = target == original.Session.AgentConnectionId && close.SessionId == original.Session.Id.Value;
+                    _notices.Enqueue((selected, close.Reason));
+                    if (selected) return FailAsync(target, message, token);
+                }
+                return method.Invoke(bus, args);
+            });
+
+        private async Task<bool> FailAsync(ConnectionId target, GatewayToNodeMessage message, CancellationToken token)
+        {
+            // Fail below the real adapter, which converts a send failure to false.
+            // Assert the attempted frame and the result back in the test, since
+            // the terminator also tolerates exceptions from the adapter.
+            var connection = InvalidationFake<INatsConnection>((method, args) =>
+            {
+                // The adapter reads the broker limit when reporting a failed send.
+                if (method.Name == "get_ServerInfo") return null;
+                if (method.Name != nameof(INatsConnection.PublishAsync) ||
+                    args is not [string subject, byte[] payload, ..])
+                    throw new NotSupportedException(method.Name);
+
+                _frames.Enqueue(subject == NatsSubjects.Conn(target) &&
+                    GatewayToNodeMessage.Parser.ParseFrom(payload).Equals(message));
+                return ValueTask.FromException(new IOException("Synthetic close notice send failure."));
+            });
+            var adapter = new NatsRelayBackplane(connection, NullLogger<NatsRelayBackplane>.Instance);
+            var sent = await adapter.PublishToConnectionAsync(target, message, token);
+            _results.Enqueue(sent);
+            return sent;
+        }
+
+        internal void AssertNotAttempted() => Assert.Empty(_notices);
+
+        internal void AssertRefused()
+        {
+            Assert.Equal((true, nameof(SessionCloseReason.Revoked)), Assert.Single(_notices));
+            Assert.True(Assert.Single(_frames));
+            Assert.False(Assert.Single(_results));
+        }
+    }
+
+    private static Task QueuedRemovalAsync(RemovalScope removal, bool interrupted, bool scheduled,
+        FailedCloseNotice? failure = null) =>
         Broker.WithBrokerAsync(url => WithRegisteredEntryAsync(async (writer, reader, _, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
@@ -124,10 +189,14 @@ public sealed partial class OrganizationPublicationWebTests
             // The worker has its own empty routing table. It can only reach
             // the original receiver through the normal distributed cleanup.
             var resolver = InvalidationFake<ISessionRouteResolver>((_, _) => Task.FromResult<SessionRouteInfo?>(null));
-            await using var table = new SessionRoutingTable(bus, resolver,
+            SessionRoutingTable NewRoutes(IRelayBackplane transport) => new(transport, resolver,
                 new McpToolCallInspector(new NotificationsNoopSink(), NullLogger<McpToolCallInspector>.Instance),
                 cluster.Client, NullLogger<SessionRoutingTable>.Instance, opening.Databases);
-            var terminator = new SessionTerminator(table, store, cluster.Client, NullLogger<SessionTerminator>.Instance);
+            // Keep the owner's real NATS sender and the employee transfers unchanged.
+            await using var table = NewRoutes(bus);
+            await using var closeRoutes = failure is null ? null : NewRoutes(failure.ForTerminator(bus, original));
+            var terminator = new SessionTerminator(closeRoutes ?? table, store, cluster.Client,
+                NullLogger<SessionTerminator>.Instance);
             // The owner's registration lives on a different NATS connection from the sender.
             await using var ownerLink = new NatsConnection(NatsUrl.ToOpts(url, "owner-replies") with
                 { RetryOnInitialConnect = false, MaxReconnectRetry = 0 });
@@ -297,15 +366,17 @@ public sealed partial class OrganizationPublicationWebTests
                     var active = await db.Sessions.AsNoTracking().SingleAsync(s => s.Id == original.Session.Id.Value, ct);
                     Assert.Equal(SessionStatus.Active, active.Status);
                 }
+                failure?.AssertNotAttempted();
                 await accounts.Revoke();
                 if (removal != RemovalScope.Assignment) await CheckWithdrawalAsync("pending");
                 if (!scheduled) Assert.True(original.Route.IsActive);
                 Assert.False(await RecoverAsync(firstPass: true));
+                failure?.AssertRefused();
                 Assert.False(original.Route.IsActive);
                 Assert.False(original.Route.Cleanup.IsCompleted);
                 var session = cluster.Client.GetGrain<ISessionGrain>(original.Session.Id.Value);
                 Assert.Equal(SessionStatus.Closed, (await session.GetAsync().WaitAsync(ct)).Status);
-                if (scheduled)
+                if (scheduled || failure is not null)
                 {
                     var closed = await db.Sessions.AsNoTracking().SingleAsync(s => s.Id == original.Session.Id.Value, ct);
                     Assert.Equal(SessionStatus.Closed, closed.Status);
