@@ -183,6 +183,53 @@ class RunbooksSourceTests(unittest.TestCase):
                 self.assertEqual(service.reads, [])
                 self.assertFalse(service.valid)
 
+    def test_discovery_requires_its_own_initialized_notification(self):
+        with source.fixture() as service:
+            self.session(service)
+            second = self.session(service, notify=False, discover=False)
+            self.assertEqual(service.initializations, 2)
+            self.assertTrue(service.valid)
+            # A call here could fail just because discovery was skipped.
+            self.assertEqual(self.rpc(service, "tools/list", request_id=2, headers=second)[:2],
+                             (400, b""))
+            self.assertEqual(service.reads, [])
+            self.assertFalse(service.valid)
+
+    def test_new_session_can_discover_and_read_while_an_earlier_reply_waits(self):
+        with ThreadPoolExecutor(max_workers=1) as pool, source.fixture() as service:
+            old = self.session(service)
+            baseline = self.receipt(self.call(service, old), 3)
+            first, = service.reads
+            self.assertTrue(first.receipt == baseline)
+            service.hold_next(first.session)
+            pending = pool.submit(self.call, service, old, 4)
+            try:
+                self.assertTrue(service.held.wait(3))
+                self.assertFalse(pending.done())
+                held = service.reads[-1]
+                self.assertEqual((held.session, held.ordinal), (first.session, 2))
+
+                fresh = self.session(service)
+                self.assertEqual(service.reads, [first, held])
+                # Reuse the outstanding request ID in the new session.
+                current = self.receipt(self.call(service, fresh, 4), 4)
+                new = service.reads[-1]
+                self.assertNotEqual(new.session, first.session)
+                self.assertTrue(new.receipt == current)
+                self.assertFalse(service.release.is_set())
+                self.assertFalse(pending.done())
+            finally:
+                service.release.set()
+
+            delayed = self.receipt(pending.result(timeout=3), 4)
+            later = self.receipt(self.call(service, fresh, 5), 5)
+            reads = service.reads
+            self.assertEqual([(r.session, r.ordinal) for r in reads],
+                             [(first.session, 1), (first.session, 2), (new.session, 1), (new.session, 2)])
+            self.assertTrue([r.receipt for r in reads] == [baseline, delayed, current, later])
+            self.assertEqual(len({r.receipt for r in reads}), 4)
+        self.assertTrue(service.valid)
+
     def test_session_calls_use_the_negotiated_protocol_version(self):
         for version in (None, "2025-11-25"):
             with self.subTest(version=version), source.fixture() as service:
