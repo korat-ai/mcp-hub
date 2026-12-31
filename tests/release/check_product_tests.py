@@ -880,6 +880,8 @@ PRODUCT_CASES = {
         "MemberActionInventoryScopesOriginalGrantAndDistinguishesEmptyFromUnknown",
         "MemberActionInventoryBindsConfirmationToOriginalOpening",
         "MemberActionInventoryKeepsUnconfirmedSkipSeparateFromUncertainOutput",
+        "MemberActionReceiverInventoryCorrelatesPublicationWithTheSameInvocation",
+        "MemberActionReceiverInventoryFollowsOnlyTheOriginalApproval",
         "MemberActionHistorySizeTracksOneOrganizationAcrossRevocation",
         "MemberActionHistorySizeCountsOnlyLinkedTransfersAndHttpWrites",
         "MemberActionHistorySizeMeasuresIndependentRequestGrowth",
