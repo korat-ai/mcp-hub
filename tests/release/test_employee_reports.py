@@ -109,6 +109,7 @@ OWNER_RECOVERY_EXPECTED = {
     ),
 }
 OWNER_REVOCATION_EXPECTED = {
+    "OwnerRevocationKeepsOtherRunbookSessionsForTheSameEmployee": ("",),
     "OwnerRevocationRetiresTheConfirmationCommittedWhileItWaited": ("",),
     "OwnerRevocationRequiresCurrentOwnerAndApprovedVersion": ("",),
     "OwnerRevocationBeforeConfirmationRejectsOldFormAndAllowsFreshApproval": ("",),
