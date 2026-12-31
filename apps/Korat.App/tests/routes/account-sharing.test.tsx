@@ -262,7 +262,9 @@ describe('Account → Team sharing', () => {
     expect(historyReads).toBe(readsBeforeConfirmation);
     await user.click(within(disableDialog).getByRole('button', { name: 'Turn off sharing' }));
     expect(await screen.findByText('Sharing is off.')).toBeVisible();
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Organization' }), organization.id);
+    const organizationSelect = screen.getByRole('combobox', { name: 'Organization' });
+    expect(within(organizationSelect).getByRole('option', { name: organization.name })).toHaveValue(organization.id);
+    await user.selectOptions(organizationSelect, organization.id);
     await user.click(screen.getByRole('button', { name: 'Enable sharing' }));
     expect(await screen.findByText(organization.name)).toBeVisible();
     await user.click(await screen.findByRole('button', { name: 'Access removal history' }));
@@ -275,6 +277,162 @@ describe('Account → Team sharing', () => {
       { accountId: owner, operationId: expect.stringMatching(uuid) },
       { accountId: owner, operationId: expect.stringMatching(uuid), organizationId: organization.id, bindingId },
       { accountId: owner, operationId: expect.stringMatching(uuid), organizationId: organization.id },
+    ]);
+  });
+
+  it.each(['en', 'ru', 'es'] as const)('identifies the selected same-name organization before and after enabling sharing in %s', async locale => {
+    setLanguage(locale);
+    const t = sharingMessages[locale];
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+
+    // The IDs have the same prefix and differ only in the final character.
+    const secondOrganization = { ...organization, id: 'ab000000-1111-4111-a111-111111111112' };
+    const uniqueOrganization = { id: 'ab000000-1111-4111-a111-111111111113', name: 'QA team' };
+    const state = overview(owner);
+    state.organizations = [organization, secondOrganization, uniqueOrganization];
+    state.ownedSpaces = [
+      { spaceId, name: spaceName, organizationId: null, bindingId: null },
+      { spaceId: secondSpaceId, name: spaceName, organizationId: null, bindingId: null },
+    ];
+    const commands: unknown[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/spaces/${secondSpaceId}/enable`, async ({ request }) => {
+        await recordCommand(request, commands);
+        state.ownedSpaces[1] = { spaceId: secondSpaceId, name: spaceName, organizationId: secondOrganization.id, bindingId };
+        // A fresh server response can list the organizations in a different order.
+        state.organizations = [secondOrganization, uniqueOrganization, organization];
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.post(`${path}/spaces/${secondSpaceId}/invite`, async ({ request }) => {
+        await recordCommand(request, commands);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const { client } = renderRoute();
+    const getCard = (id: string) => within(screen.getByText(id, { exact: true }).closest<HTMLElement>('[data-slot="card"]')!);
+    await screen.findByText(secondSpaceId, { exact: true });
+    const card = getCard(secondSpaceId);
+    const select = card.getByRole('combobox', { name: t.organization });
+    const idLabel = t.organizationId;
+    for (const { id, name } of [uniqueOrganization, organization, secondOrganization]) {
+      const option = within(select).getByRole('option', {
+        name: label => label.includes(name) && label.includes(id),
+      });
+      expect(option).toHaveValue(id);
+      await user.selectOptions(select, option);
+      expect(select).toHaveAccessibleDescription(`${idLabel}: ${id}`);
+      expect(card.getByText(id, { exact: true })).toBeVisible();
+    }
+    expect(commands).toEqual([]);
+
+    await user.click(card.getByRole('button', { name: t.enableSharing }));
+    await screen.findByText(t.sharingEnabled);
+    await waitFor(() => expect(getCard(secondSpaceId).getByRole('textbox', { name: t.colleagueAccountId })).toBeEnabled());
+    const expectSelectedHeader = () => {
+      const heading = getCard(secondSpaceId).getByRole('heading', { name: spaceName });
+      const header = heading.closest<HTMLElement>('[data-slot="card-header"]')!;
+      expect(header).toBeVisible();
+      expect(header).toHaveTextContent(organization.name);
+      expect(header).toHaveTextContent(`${idLabel}: ${secondOrganization.id}`);
+      expect(header).not.toHaveTextContent(organization.id);
+      expect(getCard(spaceId).getByText(t.sharingOff)).toBeVisible();
+    };
+    expectSelectedHeader();
+
+    state.organizations = [organization, uniqueOrganization, secondOrganization];
+    await act(() => client.invalidateQueries({ queryKey: ['organization-sharing'] }));
+    await waitFor(expectSelectedHeader);
+
+    const shared = getCard(secondSpaceId);
+    await user.type(shared.getByRole('textbox', { name: t.colleagueAccountId }), colleague);
+    await user.click(shared.getByRole('button', { name: t.sendInvitation }));
+    expect(await screen.findByText(t.invitationSent)).toBeVisible();
+    expect(commands).toEqual([
+      { accountId: owner, operationId: expect.stringMatching(uuid), organizationId: secondOrganization.id },
+      { accountId: owner, operationId: expect.stringMatching(uuid), organizationId: secondOrganization.id, bindingId, recipientId: colleague },
+    ]);
+  });
+
+  it('keeps a selection across a reorder but clears a removed organization before submission', async () => {
+    signedInAs(owner);
+    const other = { ...organization, id: 'ab000000-1111-4111-a111-111111111112' };
+    const state = overview(owner);
+    state.organizations = [organization, other];
+    state.ownedSpaces = [{ spaceId, name: spaceName, organizationId: null, bindingId: null }];
+    server.use(http.get(path, () => HttpResponse.json(state)));
+
+    const user = userEvent.setup();
+    const { client } = renderRoute();
+    const select = await screen.findByRole('combobox', { name: 'Organization' });
+    const enable = screen.getByRole('button', { name: 'Enable sharing' });
+    // Deliver a new overview without an intermediate loading screen remounting the form.
+    const update = (organizations: OrganizationSharingDto['organizations']) => {
+      client.setQueryData(['organization-sharing', owner], { ...state, organizations });
+    };
+    await user.selectOptions(select, other.id);
+    update([other, organization]);
+    await waitFor(() => expect(within(select).getAllByRole('option')[1]).toHaveValue(other.id));
+    expect(select).toHaveValue(other.id);
+    expect(enable).toBeEnabled();
+
+    update([organization]);
+    await waitFor(() => expect(enable).toBeDisabled());
+    expect(select).toHaveValue('');
+    expect(select).not.toHaveAccessibleDescription();
+    update([organization, other]);
+    await waitFor(() => expect(within(select).getAllByRole('option')).toHaveLength(4));
+    expect(select).toHaveValue('');
+    expect(enable).toBeDisabled();
+    await user.selectOptions(select, 'new');
+    await user.type(screen.getByRole('textbox', { name: 'Organization name' }), 'Old draft');
+    await user.selectOptions(select, other.id);
+    update([]);
+    expect(await screen.findByRole('textbox', { name: 'Organization name' })).toHaveValue('');
+    expect(enable).toBeDisabled();
+  });
+
+  it('clears an existing organization selection when creating a new one', async () => {
+    setLanguage('en');
+    const user = userEvent.setup();
+    document.cookie = csrfCookie;
+    signedInAs(owner);
+
+    const secondOrganization = { ...organization, id: 'ab000000-1111-4111-a111-111111111112' };
+    const newOrganization = { id: 'ab000000-1111-4111-a111-111111111113', name: 'New release team' };
+    const state = overview(owner);
+    state.organizations = [organization, secondOrganization];
+    state.ownedSpaces = [{ spaceId, name: spaceName, organizationId: null, bindingId: null }];
+    const commands: unknown[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/spaces/${spaceId}/enable`, async ({ request }) => {
+        await recordCommand(request, commands);
+        state.organizations.push(newOrganization);
+        state.ownedSpaces[0].organizationId = newOrganization.id;
+        state.ownedSpaces[0].bindingId = bindingId;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderRoute();
+    const select = await screen.findByRole('combobox', { name: 'Organization' });
+    await user.selectOptions(select, secondOrganization.id);
+    expect(select).toHaveAccessibleDescription(expect.stringContaining(secondOrganization.id));
+    await user.selectOptions(select, within(select).getByRole('option', { name: 'Create an organization' }));
+    expect(select).not.toHaveAccessibleDescription();
+    expect(screen.queryByText(secondOrganization.id, { exact: true })).toBeNull();
+    const enable = screen.getByRole('button', { name: 'Enable sharing' });
+    expect(enable).toBeDisabled();
+    await user.type(screen.getByRole('textbox', { name: 'Organization name' }), ` ${newOrganization.name} `);
+    await user.click(enable);
+    expect(await screen.findByText('Sharing enabled for this Space.')).toBeVisible();
+    expect(await screen.findByText(newOrganization.name, { exact: true })).toBeVisible();
+    expect(commands).toEqual([
+      { accountId: owner, operationId: expect.stringMatching(uuid), organizationName: newOrganization.name },
     ]);
   });
 
@@ -611,11 +769,15 @@ describe('Account → Team sharing', () => {
     const unboundSpaceId = 'cc000000-1111-4111-c111-111111111113';
     const resetSpaceId = 'cc000000-1111-4111-c111-111111111114';
     const resetBindingId = 'dd000000-1111-4111-d111-111111111114';
+    const unmanagedSpaceId = 'cc000000-1111-4111-c111-111111111115';
+    const unmanagedOrganizationId = 'ab000000-1111-4111-a111-111111111115';
     const state = ownerOverview();
+    state.organizations.push({ ...organization, id: 'ab000000-1111-4111-a111-111111111112' });
     state.ownedSpaces.push(
       { spaceId: secondSpaceId, name: spaceName, organizationId: organization.id, bindingId: newBindingId },
       { spaceId: unboundSpaceId, name: spaceName, organizationId: null, bindingId: null },
       { spaceId: resetSpaceId, name: spaceName, organizationId: organization.id, bindingId: resetBindingId, needsReset: true },
+      { spaceId: unmanagedSpaceId, name: spaceName, organizationId: unmanagedOrganizationId, bindingId: 'dd000000-1111-4111-d111-111111111115' },
     );
     server.use(http.get(path, () => HttpResponse.json(state)));
 
@@ -627,10 +789,15 @@ describe('Account → Team sharing', () => {
       expect(card).toHaveTextContent(`Space ID: ${id}`);
       expect(within(card).getByText(expectedBinding, { exact: true })).toBeVisible();
       expect(card).toHaveTextContent(`Space binding ID: ${expectedBinding}`);
+      expect(card).toHaveTextContent(`Organization ID: ${organization.id}`);
     }
-    for (const id of [unboundSpaceId, resetSpaceId]) {
+    for (const id of [unboundSpaceId, resetSpaceId, unmanagedSpaceId]) {
       const identifier = screen.getByText(id, { exact: true });
       const card = identifier.closest<HTMLElement>('[data-slot="card"]')!;
+      const header = card.querySelector('[data-slot="card-header"]');
+      expect(header).not.toHaveTextContent('Organization ID:');
+      expect(header).not.toHaveTextContent(organization.id);
+      expect(card).not.toHaveTextContent(unmanagedOrganizationId);
       expect(card).not.toHaveTextContent('Space binding ID:');
       expect(within(card).queryByText(resetBindingId, { exact: true })).toBeNull();
     }
