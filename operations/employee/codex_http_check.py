@@ -1,8 +1,10 @@
 """Run the Codex CLI directly against one temporary synthetic HTTP source."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import shutil
@@ -46,8 +48,10 @@ def verify_listing(listing):
             "Unexpected tool definition.")
 
 
-def verify_read(response, receipt):
+def verify_read(response, receipt, *, stamped=False):
     expected = runbooks_http.load_contract()["result"]
+    if stamped:
+        expected["sourceReceipt"] = receipt
     content = response.get("content")
     require((response.get("isError") is False or response.get("isError") is None)
             and response.get("structuredContent") == expected and isinstance(content, list)
@@ -72,7 +76,8 @@ def verify_unavailable(response):
             ], "Expected only the explicit unavailable result.")
 
 
-def exercise(rpc, source):
+def open_reader(rpc, source):
+    """Discover once and return a serial read bound to the original thread."""
     thread = rpc("thread/start", {"ephemeral": True})["thread"]["id"]
     require(isinstance(thread, str) and thread, "Missing temporary thread.")
     listing = rpc("mcpServerStatus/list", {"threadId": thread, "detail": "toolsAndAuthOnly"})
@@ -95,6 +100,11 @@ def exercise(rpc, source):
         require(source.valid and source.call_tags == sent, "Call did not match its HTTP request.")
         return response
 
+    return call
+
+
+def exercise(rpc, source):
+    call = open_reader(rpc, source)
     result = call()
     require(source.reads == 1, "Expected one new read.")
     verified = verify_read(result, source.receipt)
@@ -141,12 +151,18 @@ class Client:
         raise CheckFailed("Timed out waiting for the client.")
 
 
-def run():
+@contextmanager
+def isolated_client(source, *, reader=None):
+    """One installed client, limited to the temporary fixture's loopback port."""
     binary = shutil.which("codex")
     require(sys.platform == "darwin" and binary and Path("/usr/bin/sandbox-exec").is_file(),
             "The isolated client check needs macOS, sandbox-exec and Codex CLI 0.144.5.")
-    with tempfile.TemporaryDirectory(prefix="direct-read-", dir="/tmp") as directory, \
-            runbooks_http.fixture() as source:
+    require(type(source.port) is int and 0 < source.port < 65536 and
+            re.fullmatch(rf"http://127\.0\.0\.1:{source.port}/mcp/[A-Za-z0-9_-]+", source.url),
+            "Expected the temporary local fixture.")
+    require(reader in (None, "anna", "boris"), "Unknown fixture reader.")
+    header = "" if reader is None else f'http_headers = {{ "X-Runbooks-Reader" = "{reader}" }}\n'
+    with tempfile.TemporaryDirectory(prefix="direct-read-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         profile = root / "profile"
         profile.mkdir()
@@ -164,7 +180,7 @@ def run():
         (profile / "config.toml").write_text(
             'cli_auth_credentials_store = "file"\nmcp_oauth_credentials_store = "file"\n'
             'check_for_update_on_startup = false\n[analytics]\nenabled = false\n'
-            f'[mcp_servers.{SERVER}]\nurl = {json.dumps(source.url)}\n', encoding="utf-8")
+            f'[mcp_servers.{SERVER}]\nurl = {json.dumps(source.url)}\n{header}', encoding="utf-8")
 
         with subprocess.Popen(program + ["app-server", "--listen", "stdio://"], cwd=root, env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -174,7 +190,7 @@ def run():
                 client.rpc("initialize", {"clientInfo": {"name": "direct_read", "version": "1"},
                                           "capabilities": {"experimentalApi": True}})
                 process.stdin.write(b'{"method":"initialized","params":{}}\n')
-                title, marker = exercise(client.rpc, source)
+                yield client, profile
             finally:
                 process.stdin.close()
                 try:
@@ -184,6 +200,10 @@ def run():
                     raise CheckFailed("Client did not stop after the check.") from None
             require(process.returncode == 0, "Client did not exit normally.")
 
+
+def run():
+    with runbooks_http.fixture() as source, isolated_client(source) as (client, _):
+        title, marker = exercise(client.rpc, source)
     require(source.valid and source.calls == 2 and source.reads == 1, "Unexpected source activity.")
     return {"client": VERSION, "transport": "direct loopback HTTP", "tool": runbooks_http.TOOL,
             "title": title, "marker": marker,
