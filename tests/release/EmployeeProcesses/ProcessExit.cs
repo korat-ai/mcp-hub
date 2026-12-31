@@ -93,6 +93,14 @@ public sealed partial class OrganizationPublicationWebTests
             var ready = JsonSerializer.Deserialize<TCheckpoint>(await AwaitSignalAsync(readyFile, 60, exit))!;
             Assert.Equal(child.Id, ready.Pid);
             Assert.NotEqual(Environment.ProcessId, ready.Pid);
+            // Earlier workers do not publish a preparation stage. A current worker
+            // must have replaced the supervisor's initial marker before signalling.
+            if (!previousVersion && arguments is ["recovery-exit", var recoveryCase])
+            {
+                var progress = await File.ReadAllTextAsync(Handshake($"checking.{ChildRole(arguments)}"));
+                Assert.True(progress == $"recovery-exit.{recoveryCase} incomplete unknown stage=ready",
+                    "Missing recovery preparation stage at the ready checkpoint.");
+            }
             var before = await ReadExitSnapshotAsync(ready, read);
             Assert.False(child.HasExited);
             child.Kill();

@@ -115,22 +115,47 @@ def verify_report(report: Path, method: str) -> None:
         raise RuntimeError("Employee process result was missing or unsuccessful") from None
 
 
-def child_failure(env: dict[str, str], method: str) -> str:
-    # Only surface a bounded, structured checkpoint. Raw test output, TRX
-    # messages and assertion values can all contain application data.
-    if method not in METHODS or not env.get("LOCAL_PAIR_DIR"):
-        return ""
-    path = Path(env["LOCAL_PAIR_DIR"]) / f"failure.{method}"
+def read_checkpoint(path: Path) -> bytes | None:
+    # Distinguish a missing file from an existing but invalid diagnostic.
+    # Never open a symlink or block on a substituted special file.
     try:
-        if not path.exists():
-            path = path.with_name(f"checking.{method}")
         metadata = path.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > 120:
-            return ""
-        with path.open("rb") as stream:
-            line = stream.read(121)
+    except FileNotFoundError:
+        return None
     except OSError:
-        return ""
+        return b""
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > 120:
+        return b""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > 120:
+                return b""
+            line = stream.read(121)
+            return line if len(line) <= 120 else b""
+    except OSError:
+        return b""
+
+
+def recovery_exit_stage(line: bytes, method: str, stage_cases: tuple[str, ...] | None) -> tuple[bytes, bytes] | None:
+    if method != "EmployeeProcessOperator":
+        return None
+    match = re.fullmatch(
+        rb"(recovery-exit\.((?:held-|owner-)?(?:pending|skipped))) incomplete unknown "
+        rb"(stage=(fixture|queue|reserve|drain|finish|save|claim|ready))", line,
+    )
+    if match is None:
+        return None
+    checkpoint, case, suffix, stage = match.groups()
+    if ((stage_cases is not None and case.decode("ascii") not in stage_cases)
+            or (stage == b"finish" and not case.endswith(b"skipped"))
+            or (stage == b"claim" and not case.startswith(b"held-"))):
+        return None
+    return checkpoint, suffix
+
+
+def valid_checkpoint(line: bytes) -> bool:
     checkpoint, separator, detail = line.partition(b" ")
     if not re.fullmatch(
         rb"(?:writer-exit\.(?:pending|invoked|returned|confirmed)\.(?:on|off)|start-exit\.(?:reserved|invoked|committed|running)"
@@ -142,7 +167,29 @@ def child_failure(env: dict[str, str], method: str) -> str:
         rb"(?:assertion|timeout|cancelled|exception|incomplete) "
         rb"(?:unknown|(?:Writer|Start|Recovery|Receiver)ExitChild\.cs:[0-9]{1,6})", detail,
     ):
+        return False
+    return True
+
+
+def child_failure(env: dict[str, str], method: str, *, stage_cases: tuple[str, ...] | None = None) -> str:
+    # Only surface a bounded, structured checkpoint. Raw test output, TRX
+    # messages and assertion values can all contain application data.
+    if method not in METHODS or not env.get("LOCAL_PAIR_DIR"):
         return ""
+    root = Path(env["LOCAL_PAIR_DIR"])
+    failure = read_checkpoint(root / f"failure.{method}")
+    if failure is not None and not valid_checkpoint(failure):
+        return ""
+    checking = read_checkpoint(root / f"checking.{method}") or b""
+    stage = recovery_exit_stage(checking, method, stage_cases)
+    if failure is None:
+        if stage is None and not valid_checkpoint(checking):
+            return ""
+        line = checking
+    else:
+        line = failure
+        if stage is not None and failure.partition(b" ")[0] == stage[0]:
+            line += b" " + stage[1]
     return f" ({line.decode('ascii')})"
 
 

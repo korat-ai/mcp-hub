@@ -747,21 +747,96 @@ class EmployeeProcessTests(unittest.TestCase):
             path.symlink_to(target)
             self.assertEqual(runner.child_failure(env, method), "")
 
-    def test_full_run_allows_slow_roles_but_still_stops_a_stalled_role(self):
-        done, waiting = Mock(), Mock()
-        done.poll.return_value = 0
-        waiting.poll.return_value = None
+    def test_recovery_exit_stage_names_are_validated_for_each_case(self):
         with TemporaryDirectory() as directory:
-            detail = "recovery-resume.held-pending incomplete unknown"
-            (Path(directory) / "checking.EmployeeProcessOperator").write_text(detail)
-            with patch.object(runner, "start", side_effect=[done, waiting]), patch.object(runner, "verify_report"), \
-                    patch.object(runner, "stop") as stop, patch.object(runner, "time") as clock:
-                clock.monotonic.side_effect = [0, 301, 480]
-                with self.assertRaises(TimeoutError) as error:
-                    runner.run_tests(Path(directory), {"LOCAL_PAIR_DIR": directory}, [])
-                self.assertTrue(str(error.exception).endswith(f"480s waiting for EmployeeProcessOperator ({detail})"))
-                stop.assert_called_once_with([waiting])
-                self.assertEqual(waiting.poll.call_count, 2)
+            root = Path(directory)
+            env = {"LOCAL_PAIR_DIR": directory}
+            method = "EmployeeProcessOperator"
+            checking = root / f"checking.{method}"
+            failure = root / f"failure.{method}"
+            for case in ("pending", "skipped", "held-pending", "held-skipped", "owner-pending", "owner-skipped"):
+                detail = f"recovery-exit.{case} exception RecoveryExitChild.cs:41"
+                for stage in ("fixture", "queue", "reserve", "drain", "finish", "save", "claim", "ready"):
+                    with self.subTest(case=case, stage=stage):
+                        valid = ((stage != "finish" or case.endswith("skipped"))
+                                 and (stage != "claim" or case.startswith("held-")))
+                        marker = f"recovery-exit.{case} incomplete unknown stage={stage}"
+                        checking.write_text(marker)
+                        self.assertEqual(runner.child_failure(env, method), f" ({marker})" if valid else "")
+                        failure.write_text(detail)
+                        expected = f"{detail} stage={stage}" if valid else detail
+                        self.assertEqual(runner.child_failure(env, method), f" ({expected})")
+                        failure.unlink()
+
+    def test_recovery_exit_stage_never_replaces_or_extends_unrelated_diagnostics(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {"LOCAL_PAIR_DIR": directory}
+            method = "EmployeeProcessOperator"
+            checking = root / f"checking.{method}"
+            failure = root / f"failure.{method}"
+            detail = b"recovery-exit.held-skipped exception RecoveryExitChild.cs:41"
+            marker = b"recovery-exit.held-skipped incomplete unknown stage=claim"
+            failure.write_bytes(detail)
+            for invalid in (b"", marker + b"\n", marker + b" private", marker + b"\xff",
+                            marker.replace(b"claim", b"private"), marker.replace(b"held-skipped", b"held-pending"),
+                            marker.replace(b"held-skipped", b"missing"), marker.replace(b"exit", b"resume"),
+                            marker.replace(b"incomplete", b"exception"), marker.replace(b"unknown", b"RecoveryExitChild.cs:1"),
+                            marker.replace(b"claim", b"x" * 120)):
+                with self.subTest(invalid=invalid):
+                    checking.write_bytes(invalid)
+                    self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
+            checking.write_bytes(marker)
+            for other in (b"recovery-resume.held-skipped exception RecoveryExitChild.cs:41",
+                          b"recovery-exit.held-pending exception RecoveryExitChild.cs:41"):
+                failure.write_bytes(other)
+                self.assertEqual(runner.child_failure(env, method), f" ({other.decode()})")
+            for invalid_failure in (b"", marker, b"private"):
+                failure.write_bytes(invalid_failure)
+                self.assertEqual(runner.child_failure(env, method), "")
+            failure.unlink()
+            for invalid in (marker.replace(b"exit", b"resume"), marker + b"\n", marker + b" private"):
+                checking.write_bytes(invalid)
+                self.assertEqual(runner.child_failure(env, method), "")
+            checking.write_bytes(marker)
+            (root / "checking.EmployeeProcessRecorder").write_bytes(marker)
+            self.assertEqual(runner.child_failure(env, "EmployeeProcessRecorder"), "")
+            (root / "failure.EmployeeProcessRecorder").write_bytes(detail)
+            self.assertEqual(runner.child_failure(env, "EmployeeProcessRecorder"), f" ({detail.decode()})")
+            failure.symlink_to(root / "missing")
+            self.assertEqual(runner.child_failure(env, method), "")
+            failure.unlink()
+            checking.unlink()
+            other = root / "other"
+            other.write_bytes(marker)
+            os.link(other, checking)
+            self.assertEqual(runner.child_failure(env, method), "")
+            checking.unlink()
+            checking.symlink_to(other)
+            self.assertEqual(runner.child_failure(env, method), "")
+            failure.write_bytes(detail)
+            self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
+            checking.unlink()
+            os.mkfifo(checking)
+            self.assertEqual(runner.child_failure(env, method), f" ({detail.decode()})")
+
+    def test_full_run_allows_slow_roles_but_still_stops_a_stalled_role(self):
+        for detail in ("recovery-resume.held-pending incomplete unknown",
+                       "recovery-exit.held-pending incomplete unknown stage=claim"):
+            with self.subTest(detail=detail):
+                done, waiting = Mock(), Mock()
+                done.poll.return_value = 0
+                waiting.poll.return_value = None
+                with TemporaryDirectory() as directory:
+                    (Path(directory) / "checking.EmployeeProcessOperator").write_text(detail)
+                    with patch.object(runner, "start", side_effect=[done, waiting]), patch.object(runner, "verify_report"), \
+                            patch.object(runner, "stop") as stop, patch.object(runner, "time") as clock:
+                        clock.monotonic.side_effect = [0, 301, 480]
+                        with self.assertRaises(TimeoutError) as error:
+                            runner.run_tests(Path(directory), {"LOCAL_PAIR_DIR": directory}, [])
+                        self.assertTrue(str(error.exception).endswith(f"480s waiting for EmployeeProcessOperator ({detail})"))
+                        stop.assert_called_once_with([waiting])
+                        self.assertEqual(waiting.poll.call_count, 2)
 
     def test_timeout_and_launch_exception_clean_started_processes(self):
         process = Mock()
