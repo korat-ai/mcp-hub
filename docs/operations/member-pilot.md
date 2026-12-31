@@ -156,6 +156,15 @@ with the same configuration after approval. Follow the
 [two-role check](#verify-both-roles-and-the-mcp-result) below.
 Preparing a profile alone cannot establish authorization or a successful read.
 
+**Testing several profiles on one Mac.** When preparing sign-in with
+Codex CLI 0.144.5 `app-server`, start one attempt at a time. Separate
+profiles for this pilot use the same registered callback port. In a local
+test, the client still reported the port busy after a timeout. If this
+happens, exit only the isolated test process dedicated to the expired
+attempt. Retry with the same profile and registered callback. Keep working
+connections open. If you cannot identify that process or the error persists,
+ask IT for help.
+
 ## Offer settings in the employee catalog
 
 For an existing eligible pilot, opt in at startup with
