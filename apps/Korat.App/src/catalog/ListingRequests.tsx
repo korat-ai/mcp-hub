@@ -175,6 +175,16 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifi
   const clientReference = compactReferences(rows.map(row => row.clientId));
   const requestReference = compactReferences(rows.map(row => row.id));
   const endpoint = verifiedRequestEndpoint(listing);
+  // One registration can have two approvals for this service. Show what
+  // each one requested, even when only one can currently be confirmed.
+  const onlineOnly = new Set<string>();
+  const withOfflineAccess = new Set<string>();
+  if (verifiedHistory && endpoint) {
+    for (const row of rows) {
+      if (row.resource !== endpoint) continue;
+      (row.offlineAccess ? withOfflineAccess : onlineOnly).add(row.clientId);
+    }
+  }
   const onlyActiveRequest = rows.filter(row => {
     const status = requestStatus(row, now);
     return status === 'pending' || status === 'approved';
@@ -214,6 +224,12 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifi
                 <code title={row.clientId} className="block text-xs text-muted-foreground wrap-anywhere">
                   <bdi>{clientReference(row.clientId)}</bdi>
                 </code>
+                {row.resource === endpoint && onlineOnly.has(row.clientId) && withOfflineAccess.has(row.clientId) && (
+                  <p className="mt-1 text-xs wrap-anywhere">
+                    <span className="block text-muted-foreground">{requests.scopes}</span>{' '}
+                    <code>korat:mcp</code>{row.offlineAccess && <> <code>offline_access</code></>}
+                  </p>
+                )}
               </div>
               <Badge variant={status === 'pending' ? 'secondary' : 'outline'}>{requests[status]}</Badge>
             </div>
