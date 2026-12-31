@@ -72,6 +72,7 @@ OWNER_REVOCATION_CASES = (
     "OwnerRevocationBeforeConfirmationRejectsOldFormAndAllowsFreshApproval",
     *(("OwnerRevocationRejectsStaleAuthority", f'changed: "{change}"')
       for change in ("publication", "recipient", "registration")),
+    "OwnerRevocationKeepsSecondAppReadingTheSamePublication",
     *(("OwnerRevocationRetiresOnlySelectedApprovalAndPreservesIndependentAccess", f"exchanged: {exchanged}")
       for exchanged in (False, True)),
     *(("OwnerRevocationStopsQueuedDeliveryForOneApproval", f"scheduled: {scheduled}, interrupted: {interrupted}")
