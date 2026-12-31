@@ -189,6 +189,113 @@ describe('Space owner approval revocation', () => {
   const revoked = (row: ServiceRequestDto): ServiceRequestDto => ({ ...row, status: 'withdrawn', version: newerVersion,
     confirmation: null, canRevokeApproval: undefined, withdrawalCheck: 'pending' });
 
+  it('identifies same-named registrations in collapsed approvals and revokes only the selected registration', async () => {
+    document.cookie = '__Host-XSRF-TOKEN=synthetic-owner; path=/; Secure';
+    const t = serviceRequestMessages.en;
+    const first = approved({ employeeName: 'Anna Example', clientId: `${'synthetic-registration-'.repeat(4)}A` });
+    const selected = approved({
+      ...first, id: '44000000-1111-4111-a111-111111111112', version: '55000000-1111-4111-a111-111111111113',
+      clientId: `${'synthetic-registration-'.repeat(4)}a`,
+    });
+    const fixture = renderRequests('received', [first, selected]);
+    for (const row of [first, selected]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure.parentElement).not.toHaveAttribute('open');
+      expect(disclosure).toHaveTextContent(t.client);
+      expect(within(disclosure).getByText(row.clientId)).toBeVisible();
+      expect(disclosure).not.toHaveTextContent(row === first ? selected.clientId : first.clientId);
+      expect(disclosure).toHaveTextContent(row.id);
+    }
+
+    fixture.response.received = [selected, first];
+    await fixture.user.click(screen.getByRole('button', { name: t.refresh }));
+    const pane = await screen.findByRole('region', { name: receivedHeading });
+    const disclosures = () => [...pane.querySelectorAll<HTMLElement>('details[data-request-id] > summary')];
+    await waitFor(() => expect(disclosures()[0]?.parentElement).toHaveAttribute('data-request-id', selected.id));
+    const matches = disclosures().filter(item => within(item).queryByText(selected.clientId) !== null);
+    expect(matches).toHaveLength(1);
+    const disclosure = matches[0];
+    expect(disclosure.parentElement).not.toHaveAttribute('open');
+    await fixture.user.click(disclosure);
+    await fixture.user.click(within(disclosure.parentElement!).getByRole('button', { name: ownerAction }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(selected.clientId)).toBeVisible();
+    expect(dialog.queryByText(first.clientId)).toBeNull();
+    expect(fixture.calls).toEqual([]);
+    fixture.decision.mockImplementationOnce(() => {
+      fixture.response.received = [first, revoked(selected)];
+      return new HttpResponse(null, { status: 204 });
+    });
+    await fixture.user.click(dialog.getByRole('button', { name: ownerAction }));
+    expect(await screen.findByText(t.approvalRevoked)).toBeVisible();
+    expect(await summary(receivedHeading, first.id)).toHaveTextContent(t.approved);
+    expect(await summary(receivedHeading, selected.id)).toHaveTextContent(t.withdrawn);
+    expect(fixture.calls).toEqual([{
+      id: selected.id, action: 'revoke', body: { accountId: owner, version: selected.version }, csrf: 'synthetic-owner',
+    }]);
+  });
+
+  it('compares the original registration shown during a stale owner confirmation with the other displayed app', async () => {
+    const selected = approved();
+    const peer = approved({ id: '44000000-1111-4111-a111-111111111112', clientId: 'another-registration' });
+    const fixture = renderRequests('received', [selected, peer]);
+    const dialog = await openDialog(fixture, selected.id, receivedHeading, ownerAction);
+    fixture.decision.mockImplementationOnce(() => {
+      // A mismatched terminal read must not hide the distinction between the two original registrations.
+      fixture.response.received = [peer, { ...revoked(selected), clientId: peer.clientId }];
+      return new HttpResponse(null, { status: 204 });
+    });
+    await fixture.user.click(within(dialog).getByRole('button', { name: ownerAction }));
+    expect(await screen.findByText(serviceRequestMessages.en.approvalRevoked)).toBeVisible();
+    const original = await summary(receivedHeading, selected.id);
+    expect(original).toHaveTextContent(serviceRequestMessages.en.revocationAwaitingRead);
+    expect(original).toHaveTextContent(selected.clientId);
+    expect(original).not.toHaveTextContent(peer.clientId);
+    expect(await summary(receivedHeading, peer.id)).toHaveTextContent(peer.clientId);
+    expect(fixture.calls).toHaveLength(1);
+  });
+
+  it('recognizes visually matching application names and equivalent employee account IDs', async () => {
+    const first = approved({ clientName: 'Synthetic José\u200b' });
+    const second = approved({
+      ...first, id: '44000000-1111-4111-a111-111111111112', employeeId: employee.replaceAll('-', ''),
+      clientName: ' Synthetic  Jose\u0301 ', clientId: 'second-registration',
+    });
+    renderRequests('received', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure).toHaveTextContent(serviceRequestMessages.en.client);
+      expect(within(disclosure).getByText(row.clientId)).toBeVisible();
+    }
+  });
+
+  it.each([
+    {},
+    { employeeId: otherAccount, employeeName: 'Other Employee', clientId: 'second-registration' },
+    { clientName: 'Other Application', clientId: 'second-registration' },
+  ])('omits registration IDs where collapsed approvals need no app disambiguation (%j)', async fields => {
+    const first = approved();
+    const second = approved({ ...first, id: '44000000-1111-4111-a111-111111111112', ...fields });
+    renderRequests('received', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(receivedHeading, row.id);
+      expect(disclosure).not.toHaveTextContent(serviceRequestMessages.en.client);
+      expect(disclosure).not.toHaveTextContent(row.clientId);
+      if (first.clientName === second.clientName) expect(disclosure).toHaveTextContent(row.id);
+    }
+  });
+
+  it('leaves the employee’s sent summaries unchanged when app names match', async () => {
+    const first = approved();
+    const second = approved({ ...first, id: '44000000-1111-4111-a111-111111111112', clientId: 'another-registration' });
+    renderRequests('sent', [first, second]);
+    for (const row of [first, second]) {
+      const disclosure = await summary(sentHeading, row.id);
+      expect(disclosure).toHaveTextContent(row.id);
+      expect(disclosure).not.toHaveTextContent(row.clientId);
+    }
+  });
+
   it('confirms exactly one same-named approval by keyboard, localizes its scope, and reads its withdrawal check separately', async () => {
     document.cookie = '__Host-XSRF-TOKEN=synthetic-owner; path=/; Secure';
     const first = approved();

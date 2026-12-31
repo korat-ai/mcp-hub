@@ -19,7 +19,7 @@ import { formatMessage, useMessages } from '@/i18n';
 import { catalogMessages } from '@/i18n/catalog';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { api, ApiError } from '@/lib/api';
-import { visibleName } from '@/lib/format';
+import { repeatedLabels, visibleName } from '@/lib/format';
 import { queryKeys } from '@/lib/queryKeys';
 import type { MeDto, ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
 
@@ -209,6 +209,11 @@ function employeeNameKey(row: ServiceRequestDto) {
   return visibleName(row.employeeName?.replace(/\p{Default_Ignorable_Code_Point}/gu, '')) || row.employeeId;
 }
 
+function employeeAppLabel(row: ServiceRequestDto) {
+  const name = visibleName(row.clientName.replace(/\p{Default_Ignorable_Code_Point}/gu, ''));
+  return JSON.stringify([normalizeAccountId(row.employeeId), name]);
+}
+
 function canCheckPermission(row: ServiceRequestDto, accountId: string, now: number) {
   // The approval and its activation share a deadline. Older inboxes omit the confirmation hint.
   return normalizeAccountId(row.ownerId) === accountId && requestStatus(row, now) === 'approved' && row.withdrawalCheck == null
@@ -322,11 +327,21 @@ function RequestsForAccount({
     && decision.phase === 'idle' && !query.data.registrationChanged;
   const { disclosures, listRef, sentKeys } = useRequestDisclosures(rows, direction, preserveSent, refreshing, withdrawalReceipts);
   const inboxRead = sentKeys && queryClient.getQueryState(serviceRequestsKey(accountId))?.dataUpdateCount;
+  // Compare the labels actually shown, including the original selection while a revocation is unconfirmed.
+  const displayed = rows.map(observed => {
+    const receipt = withdrawalReceiptFor(withdrawalReceipts, observed, direction)
+      ?? (direction === 'received' ? withdrawalReceiptFor(ownerRevocationAttempts, observed, direction) : undefined);
+    const staleOwnerReceipt = direction === 'received' && receipt && !confirmsOwnerRevocation(observed, receipt);
+    return { row: staleOwnerReceipt ? receipt : observed, receipt, staleOwnerReceipt };
+  });
+  const ambiguousApps = direction === 'received'
+    ? repeatedLabels(displayed.map(({ row }) => ({ label: employeeAppLabel(row), id: row.clientId })))
+    : undefined;
   const summaryKey = (row: ServiceRequestDto) =>
     JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
   const nameCounts = new Map<string, number>();
   const employeeIdsByName = new Map<string, Set<string>>();
-  for (const row of rows) {
+  for (const { row } of displayed) {
     const key = summaryKey(row);
     nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
     if (direction === 'received') {
@@ -595,12 +610,7 @@ function RequestsForAccount({
       )}
       {rows.length > 0 && (
         <ul ref={listRef} className="space-y-2">
-          {rows.map(observed => {
-            const receipt = withdrawalReceiptFor(withdrawalReceipts, observed, direction)
-              ?? (direction === 'received' ? withdrawalReceiptFor(ownerRevocationAttempts, observed, direction) : undefined);
-            const staleOwnerReceipt = direction === 'received' && receipt && !confirmsOwnerRevocation(observed, receipt);
-            // A namesake or mismatched read cannot stand in for the owner's original request.
-            const row = staleOwnerReceipt ? receipt : observed;
+          {displayed.map(({ row, receipt, staleOwnerReceipt }) => {
             const status = requestStatus(row, now);
             const check = !query.data?.registrationChanged && (!receipt || (direction === 'received'
               ? confirmsOwnerRevocation(row, receipt) : confirmsWithdrawal(row, receipt)))
@@ -656,6 +666,12 @@ function RequestsForAccount({
                       <Badge className="h-auto min-w-0 whitespace-normal wrap-anywhere" variant={status === 'pending' ? 'secondary' : 'outline'}>{staleOwnerReceipt ? t.revocationAwaitingRead : t[status]}</Badge>
                       <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground group-open:rotate-180" />
                     </span>
+                    {ambiguousApps?.has(employeeAppLabel(row)) && (
+                      <span className="min-w-0 basis-full text-xs text-muted-foreground wrap-anywhere">
+                        {t.client}
+                        <bdi dir="ltr" className="block font-mono text-foreground wrap-anywhere">{row.clientId}</bdi>
+                      </span>
+                    )}
                     {direction === 'sent' && receipt && !confirmsWithdrawal(row, receipt) && (
                       <span className="min-w-0 basis-full text-sm text-muted-foreground wrap-anywhere">{t.changed}</span>
                     )}
