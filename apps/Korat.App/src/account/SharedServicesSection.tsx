@@ -486,6 +486,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
                 const prepared = activePreparation?.selection.bindingId === space.bindingId ? activePreparation : undefined;
                 return <AssignServiceRoles key={prepared ? prepared.operationId : space.bindingId}
                   space={space} accountId={accountId} disabled={!ready || Boolean(retry)}
+                  multipleSpaces={data.managed.length > 1}
                   preparation={prepared?.selection} onCancelPreparation={() => {
                     setPreparation(undefined);
                     setFeedback(undefined);

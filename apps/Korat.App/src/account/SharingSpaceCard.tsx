@@ -12,6 +12,7 @@ import type { OrganizationSharingDto, SharingBinding, SharingInvitationDto, Shar
 import { invitationIsExpired, normalizeAccountId, removalScopeForSpace, removalScopeKey } from './organizationSharing';
 import type { ConfirmedRemoval } from './organizationSharing';
 import { SharingRemovalHistory } from './SharingRemovalHistory';
+import { SpaceBindingLabel } from './SpaceBindingLabel';
 
 type SharingRecipient = { accountId: string; profileName?: string };
 
@@ -268,6 +269,7 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
         <p id={spaceIdentityId} className="wrap-anywhere text-xs text-muted-foreground">
           <SpaceIdLabel spaceId={space.spaceId} />
         </p>
+        {organization && binding && !space.needsReset && <SpaceBindingLabel bindingId={binding.bindingId} />}
         <p className="break-words text-muted-foreground">
           {organization?.name ?? (space.organizationId ? t.organizationSharing : t.sharingOff)}
         </p>
