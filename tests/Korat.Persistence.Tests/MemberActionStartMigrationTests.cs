@@ -195,6 +195,12 @@ public sealed partial class MemberActivationStorageTests
         KoratDbContext db, string service, char digit, Guid? receiver = null, Guid? organizationId = null)
     {
         var request = await ApproveRestrictedAsync(db, service, organizationId);
+        return await AddActionExecutionAsync(db, request, digit, receiver);
+    }
+
+    private static async Task<(MemberHttpExecution, MemberActionPolicyRecord)> AddActionExecutionAsync(
+        KoratDbContext db, MemberServiceRequest request, char digit, Guid? receiver)
+    {
         var activation = Activation(request);
         var grant = GrantRow(request, activation);
         var policy = EnrollmentPolicy(request, activation, grant, "restricted", new byte[4]);
