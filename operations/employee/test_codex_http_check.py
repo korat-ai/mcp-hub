@@ -83,6 +83,8 @@ class CodexHttpCheckTests(unittest.TestCase):
     def test_unavailable_is_an_explicit_result_without_the_previous_document(self):
         check.verify_unavailable(self.unavailable)
         for bad in (self.success, {}, {"isError": 1}, {"isError": None},
+                    {"document": self.success["structuredContent"]},
+                    {"error": {"data": self.success["structuredContent"]}},
                     {"_meta": self.success["_meta"]}, {"structuredContent": self.success["structuredContent"]},
                     {"content": self.success["content"]}, {"content": []}):
             candidate = {**self.unavailable, **bad} if bad else {}
