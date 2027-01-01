@@ -51,6 +51,12 @@ the search term in memory. A similarly named service must never take the
 place of the original selection. The approval time is the decision time,
 displayed in the browser's time zone and chosen UI language.
 
+If a fresh, complete catalog no longer contains the shared publication
+selected from the results, clear that selection and ask the employee to
+choose again. Even if the same ID reappears later, wait for an explicit
+selection before fetching its details. A local filter or an interrupted
+read does not establish that a publication has disappeared.
+
 ### Finding the right application
 
 If two shared rows have the same visible service and Space names, the list

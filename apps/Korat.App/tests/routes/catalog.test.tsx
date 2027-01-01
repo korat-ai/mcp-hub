@@ -1489,6 +1489,116 @@ describe('MCP Catalog', () => {
     expect(screen.getByRole('button', { name: 'Space connection instructions' })).toBeVisible();
   });
 
+  it.each([false, true])('requires a new deliberate selection after a shared publication disappears on mobile=%s', async mobile => {
+    const data = fullCatalog();
+    const selectedPublication = data.shared.services[0];
+    const namesake = { ...selectedPublication, id: otherId };
+    data.shared.services = [selectedPublication, namesake];
+    const readListing = vi.fn((id: string) => HttpResponse.json(listing(sameId, { id })));
+    server.use(http.get(path, () => HttpResponse.json(data)), http.get(listingPath(':id'), ({ params }) => readListing(String(params.id))));
+    const { user } = renderCatalog({ mobile });
+    const ref = (id: string) => new RegExp(id.replaceAll('-', ''));
+    const notice = catalogReturnMessages.en.unavailable;
+    const shared = () => within(screen.getByRole('region', { name: catalogText.shared }));
+
+    await user.type(await screen.findByRole('searchbox'), 'Rollback');
+    expect(screen.getByText('3 services found')).toBeVisible();
+    expect(readListing).not.toHaveBeenCalled();
+    await user.click(shared().getByRole('button', { name: ref(sameId) }));
+    expect(await details().findByText(organizationName)).toBeVisible();
+    expect(details().getByText(sameId.replaceAll('-', ''))).toBeVisible();
+    expect(readListing.mock.calls).toEqual([[sameId]]);
+
+    data.shared.services = [namesake];
+    await user.click(screen.getByRole('button', { name: catalogText.refresh }));
+    expect(await screen.findByText('2 services found')).toBeVisible();
+    expect(await screen.findByText(notice)).toBeVisible();
+    expect(shared().getByRole('button', { name: /Release Rollback.*Service listing/ })).toHaveAttribute('aria-pressed', 'false');
+    expect(within(screen.getByRole('region', { name: catalogText.owned })).getByRole('button', { name: /Release Rollback.*Space setup/ })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('region', { name: catalogText.details })).toBeNull();
+    expect(readListing).toHaveBeenCalledTimes(1);
+
+    data.shared.services = [selectedPublication, namesake];
+    await user.click(screen.getByRole('button', { name: catalogText.refresh }));
+    expect(await screen.findByText('3 services found')).toBeVisible();
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(screen.getByRole('searchbox')).toHaveValue('Rollback');
+    const returned = shared().getByRole('button', { name: ref(sameId) });
+    expect(returned).toHaveAttribute('aria-pressed', 'false');
+    expect(shared().getByRole('button', { name: ref(otherId) })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('region', { name: catalogText.details })).toBeNull();
+    expect(readListing).toHaveBeenCalledTimes(1);
+
+    await user.click(returned);
+    expect(await details().findByText(organizationName)).toBeVisible();
+    expect(details().getByText(sameId.replaceAll('-', ''))).toBeVisible();
+    expect(screen.queryByText(notice)).toBeNull();
+    expect(readListing.mock.calls).toEqual([[sameId], [sameId]]);
+  });
+
+  it('remembers a missing selection while the account check hides two catalog reads', async () => {
+    const account = deferred();
+    const readListing = vi.fn(() => HttpResponse.json(listing()));
+    let data = fullCatalog();
+    server.use(http.get(path, () => HttpResponse.json(data)), http.get(listingPath(sameId), readListing));
+    const { user, client } = renderCatalog();
+    await user.click(await sharedRow());
+    expect(await details().findByText(organizationName)).toBeVisible();
+    server.use(http.get('/api/auth/me', async () => {
+      await account.promise;
+      return HttpResponse.json({ userId: owner, displayName: 'Synthetic User', primaryEmail: 'synthetic@example.test' });
+    }));
+
+    const refreshAccount = client.invalidateQueries({ queryKey: queryKeys.auth.me() });
+    try {
+      expect(await screen.findByText(catalogText.refreshing)).toBeVisible();
+      const key = ['catalog', owner];
+      // Both reads may finish before React has a chance to render the first one.
+      await act(async () => {
+        for (const snapshot of [emptyCatalog(), fullCatalog()]) {
+          data = snapshot;
+          await client.refetchQueries({ queryKey: key, exact: true });
+          expect(client.getQueryData(key)).toEqual(snapshot);
+        }
+      });
+      expect(screen.queryByText(catalogReturnMessages.en.unavailable)).toBeNull();
+      expect(screen.queryByRole('region', { name: catalogText.details })).toBeNull();
+    } finally {
+      account.resolve();
+      await act(async () => { await refreshAccount; });
+    }
+
+    expect(await sharedRow()).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText(catalogReturnMessages.en.unavailable)).toBeVisible();
+    expect(readListing).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report a disappearance when a shared selection is filtered out', async () => {
+    const reread = deferred();
+    server.use(http.get(path, () => HttpResponse.json(fullCatalog())));
+    mockListings();
+    const { user } = renderCatalog();
+    await user.click(await sharedRow());
+    expect(await details().findByText(organizationName)).toBeVisible();
+    await user.type(screen.getByRole('searchbox'), offlineName);
+    expect(screen.getByText('1 service found')).toBeVisible();
+    expect(screen.queryByRole('region', { name: catalogText.shared })).toBeNull();
+    expect(screen.queryByText(catalogReturnMessages.en.unavailable)).toBeNull();
+
+    server.use(http.get(path, async () => { await reread.promise; return HttpResponse.json(fullCatalog()); }));
+    try {
+      await user.click(screen.getByRole('button', { name: catalogText.refresh }));
+      expect(await screen.findByText(catalogText.refreshing)).toBeVisible();
+    } finally { reread.resolve(); }
+    expect(await screen.findByText('1 service found')).toBeVisible();
+    expect(screen.queryByText(catalogReturnMessages.en.unavailable)).toBeNull();
+
+    await user.clear(screen.getByRole('searchbox'));
+    expect(await sharedRow()).toHaveAttribute('aria-pressed', 'true');
+    expect(await details().findByText(organizationName)).toBeVisible();
+    expect(screen.queryByText(catalogReturnMessages.en.unavailable)).toBeNull();
+  });
+
   it('removes the withdrawn listing from results and inspector after refreshing', async () => {
     const data = fullCatalog();
     server.use(http.get(path, () => HttpResponse.json(data)));
