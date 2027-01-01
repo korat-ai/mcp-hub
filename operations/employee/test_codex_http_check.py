@@ -80,6 +80,25 @@ class CodexHttpCheckTests(unittest.TestCase):
         with self.assertRaises(check.CheckFailed):
             check.verify_read({**self.success, "_meta": {"sourceReceipt": None}}, None)
 
+    def test_another_read_cannot_hide_in_extra_fields_of_a_success(self):
+        other = {**self.success["structuredContent"], "sourceReceipt": "other-reader"}
+        for stamped in (False, True):
+            clean = copy.deepcopy(self.success)
+            receipt = clean["_meta"]["sourceReceipt"]
+            if stamped:
+                clean["structuredContent"]["sourceReceipt"] = receipt
+                clean["content"][0]["text"] = json.dumps(clean["structuredContent"])
+            check.verify_read(clean, receipt, stamped=stamped)
+            for kind, value in (("document", other), ("receipt", other["sourceReceipt"])):
+                for location, change in (
+                    ("result", {"extra": value}),
+                    ("metadata", {"_meta": {**clean["_meta"], "extra": value}}),
+                    ("text block", {"content": [{**clean["content"][0], "extra": value}]}),
+                ):
+                    with self.subTest(stamped=stamped, kind=kind, location=location), \
+                            self.assertRaises(check.CheckFailed):
+                        check.verify_read({**clean, **change}, receipt, stamped=stamped)
+
     def test_unavailable_is_an_explicit_result_without_the_previous_document(self):
         check.verify_unavailable(self.unavailable)
         for bad in (self.success, {}, {"isError": 1}, {"isError": None},
