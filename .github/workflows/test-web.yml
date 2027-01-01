@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/test-web.yml'
       - 'apps/Korat.App/**'
+      - 'docs/operations/member-pilot.md'
       - 'operations/employee/**'
       - 'sdks/conformance/runbooks-v1.json'
 

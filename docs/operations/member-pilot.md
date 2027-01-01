@@ -149,12 +149,33 @@ identity scopes, a callback override or another resource parameter.
 If the port is busy or the address differs, resolve this with IT before
 starting a request.
 
-In a terminal using this work configuration, the
-[Codex CLI login command](https://developers.openai.com/codex/mcp/)
-for the generated entry is `codex mcp login work_catalog`. Start it again
-with the same configuration after approval. Follow the
-[two-role check](#verify-both-roles-and-the-mcp-result) below.
-Preparing a profile alone cannot establish authorization or a successful read.
+**Open the work profile.** Ask IT for the directory containing the prepared
+`config.toml`. In a macOS or Linux terminal, replace `$HOME/Work Codex` in
+both commands with its absolute path. Keep the double quotes. Use the
+full path instead of `~` inside quotes. Each command selects the work
+directory only for that invocation.
+
+```sh
+env CODEX_HOME="$HOME/Work Codex" codex mcp get work_catalog
+```
+
+Check that the entry is enabled and shows the exact shared URL from IT.
+If it is missing, disabled or different, stop and ask IT to check the profile.
+Even a matching URL cannot confirm the client ID, callback or permissions.
+Keep the output private.
+
+Once IT has verified the profile, start
+[sign-in](https://developers.openai.com/codex/mcp/) and follow the browser
+prompt with your work account.
+
+```sh
+env CODEX_HOME="$HOME/Work Codex" codex mcp login work_catalog
+```
+
+After approval, repeat the login command with the same directory. Reuse
+your `env CODEX_HOME=…` prefix when starting Codex CLI for the
+[two-role check](#verify-both-roles-and-the-mcp-result) below. Verify
+sign-in, the available tools and a successful read separately.
 
 **Testing several profiles on one Mac.** When preparing sign-in with
 Codex CLI 0.144.5 `app-server`, start one attempt at a time. Separate
