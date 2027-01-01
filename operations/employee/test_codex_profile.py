@@ -1,7 +1,10 @@
 import contextlib
 import io
+import subprocess
+import sys
 import tomllib
 import unittest
+from unittest import mock
 
 import codex_profile
 
@@ -79,6 +82,74 @@ class CodexProfileTests(unittest.TestCase):
                 },
             },
         })
+
+    def compare(self, snippet, **options):
+        args = ["compare", *arguments("profile", **options)[1:]]
+        return subprocess.run(
+            [sys.executable, "-IB", codex_profile.__file__, *args],
+            input=snippet, capture_output=True, timeout=10,
+        )
+
+    def test_compare_accepts_catalog_and_it_copies(self):
+        # Literal catalog example, independent of the Python renderer.
+        copy = (
+            b"mcp_oauth_callback_port = 45127\n\n"
+            b"[mcp_servers.work_catalog]\n"
+            b'url = "https://team.example.test/mcp"\n'
+            b'scopes = ["korat:mcp"]\n\n'
+            b"[mcp_servers.work_catalog.oauth]\n"
+            b'client_id = "public-example"'
+        )
+        for ending in (b"\n", b"\r\n"):
+            for final in (b"", ending):
+                result = self.compare(copy.replace(b"\n", ending) + final)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout.splitlines(), [b"Profile matches the supplied settings."])
+                self.assertEqual(result.stderr, b"")
+        rendered = self.invoke(arguments("profile", client_id="public-second"))[1].encode()
+        self.assertEqual(self.compare(rendered, client_id="public-second").returncode, 0)
+
+    def test_compare_rejects_a_different_or_incomplete_copy_without_echo(self):
+        copy = self.invoke(arguments("profile"))[1].encode()
+        for snippet in (
+            copy.replace(b"\n", b"\r\n") + b"x",
+            b"", copy[:-2], copy + b"\n", copy + copy, copy + b"# DO_NOT_ECHO",
+            copy.replace(b"public-example", b"public-second"),
+            copy.replace(b"45127", b"45128"),
+            copy.replace(b"/mcp", b"/mcp/personal"),
+            copy.replace(b"team.", b"test."),
+            copy.replace(b'"korat:mcp"', b'"korat:mcp", "offline_access"'),
+            copy.replace(b"client_id", b"client_Id"),
+            copy.replace(b"\n", b"\r"), b"\xffDO_NOT_ECHO", b"x" * 4096,
+        ):
+            with self.subTest(size=len(snippet)):
+                result = self.compare(snippet)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr.splitlines(),
+                                 [b"error: The copy does not match the supplied settings."])
+
+    def test_compare_requires_the_registered_profile_options(self):
+        copy = self.invoke(arguments("profile"))[1].encode()
+        for changed in ({"callback": CALLBACK + "/DO_NOT_ECHO"},
+                        {"version": "0.144.6"}, {"port": "45128"},
+                        {"client_id": "invalid/DO_NOT_ECHO"}):
+            result = self.compare(copy, **changed)
+            expected = self.invoke(arguments("profile", **changed))
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (2, b"", expected[2].encode()))
+            self.assertNotIn(b"DO_NOT_ECHO", result.stderr)
+
+    def test_compare_does_not_prompt_or_report_read_errors_verbatim(self):
+        args = ["compare", *arguments("profile")[1:]]
+        with mock.patch("sys.stdin") as stream:
+            stream.isatty.return_value = True
+            self.assert_rejected(args)
+            stream.buffer.read.assert_not_called()
+            stream.isatty.return_value = False
+            stream.buffer.read.side_effect = OSError("DO_NOT_ECHO")
+            self.assert_rejected(args)
+            stream.buffer.read.assert_called_once()
 
     def test_registered_callback_must_match_exactly(self):
         for callback in (
