@@ -187,6 +187,63 @@ describe('IT-approved Codex settings', () => {
     + 'scopes = ["korat:mcp"]\n\n[mcp_servers.work_catalog.oauth]\nclient_id = "release-console"\n';
   const approvedProfile = (row: ServiceRequestDto) => ({ ...profile, requestId: row.id, requestVersion: row.version });
 
+  it.each(['focus', 'visibility'] as const)('rechecks the open guide after %s even when the catalog timestamp is unchanged', async event => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const approved = request('approved');
+    const withdrawn = request('withdrawn', { version: revision, confirmation: null });
+    const current = { ...listing, codexWorkProfile: approvedProfile(approved) };
+    server.use(http.get(listingPath, () => HttpResponse.json(current)), http.get(requestsPath, () => inbox([approved])));
+    const { user, query } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(hints.getByText(workLogin)).toBeVisible();
+
+    const key = ['catalog', employee];
+    const before = query.getQueryState(key)!;
+    const reads: string[] = [];
+    server.use(
+      http.get('/api/catalog', () => { reads.push('catalog'); return HttpResponse.json(catalog); }),
+      http.get(listingPath, () => { reads.push('listing'); return HttpResponse.json(listing); }),
+      http.get(requestsPath, () => { reads.push('requests'); return inbox([withdrawn]); }),
+    );
+    act(() => {
+      if (event === 'focus') window.dispatchEvent(new Event('focus'));
+      else { focusManager.setFocused(false); focusManager.setFocused(true); }
+    });
+    await waitFor(() => expect(query.getQueryState(key)?.dataUpdateCount).toBe(before.dataUpdateCount + 1));
+    expect(query.getQueryState(key)?.dataUpdatedAt).toBe(before.dataUpdatedAt);
+    await waitFor(() => expect(reads).toContain('listing'));
+    expect(await screen.findByRole('button', { name: t.newRequestGuideTitle })).toBeVisible();
+    expect(screen.queryByText(workLogin)).toBeNull();
+    expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(reads.filter(read => read === 'listing')).toHaveLength(1);
+    expect(reads.slice(reads.indexOf('listing') + 1)).toEqual(['requests']);
+  });
+
+  it('rejects a click on the previous settings after an identical catalog read but before repaint', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const approved = request('approved');
+    server.use(http.get(listingPath, () => HttpResponse.json({ ...listing, codexWorkProfile: approvedProfile(approved) })),
+      http.get(requestsPath, () => inbox([approved])));
+    const { user, query } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
+    await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    const copy = hints.getByRole('button', { name: t.codexProfileCopyComparison });
+    const write = vi.spyOn(navigator.clipboard, 'writeText');
+    const key = ['catalog', employee];
+    const before = query.getQueryState(key)!;
+    await act(async () => {
+      await query.invalidateQueries({ queryKey: key, exact: true });
+      expect(query.getQueryState(key)?.dataUpdateCount).toBe(before.dataUpdateCount + 1);
+      expect(query.getQueryState(key)?.fetchStatus).toBe('idle');
+      expect(copy).toBeInTheDocument();
+      copy.click();
+    });
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('retains focus without another inbox read when withdrawal is cancelled on an already checked listing', async () => {
     const approved = request('approved');
     const read = vi.fn();

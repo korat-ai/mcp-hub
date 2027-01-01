@@ -201,6 +201,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
   const pendingInstructionsFailure = useRef<ServiceRequestDto | undefined>(undefined);
   const disconnections = useRef(0);
   const query = useCatalog(accountId, !catalogBlocked);
+  const catalogRead = client.getQueryState(catalogQueryKey(accountId))?.dataUpdateCount ?? 0;
   const { refetch: refreshCatalog } = query;
   const desktop = useSyncExternalStore(subscribeToDesktop, desktopMatches);
   const subscribeToOnline = useCallback((notify: () => void) => onlineManager.subscribe((connected) => {
@@ -267,7 +268,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     && query.isSuccess && query.isFetchedAfterMount && !query.isFetching
     && (desktop || !mobileOpen);
   const { listing, queryKey: listingKey } = useSharedListing({
-    accountId, entry: sharedEntry, visit: listingVisit, catalogUpdatedAt: query.dataUpdatedAt, refreshOnFocus: false,
+    accountId, entry: sharedEntry, visit: listingVisit, catalogRead, refreshOnFocus: false,
     expectedRevision: () => sharedEntry?.id === returnRevision.current?.id ? returnRevision.current?.revision : undefined,
     onFailure: (failure, entry) => {
       if (latestListingVisit.current !== listingVisit) return;
