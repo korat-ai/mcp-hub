@@ -39,6 +39,16 @@ paired check emits a summary without document contents. The reader names
 are synthetic labels. These checks establish no Hub sign-in, Space permissions,
 revocation, cross-node delivery or desktop UI behavior.
 
+The paired script also runs a second round in two new temporary profiles.
+The source reads the guide for Anna again, holds that response as above,
+then sends an empty HTTP 404. Boris must receive another fresh copy in the
+same thread after the failure. In `emptyHeldReply`, require `heldHttp404`,
+`peerReadWhileHeld` and `peerReadAfterFailure` to be true. Five distinct
+source reads yield four delivered documents. The check matches the tool,
+request ID and exact transport diagnostic from the pinned CLI against the
+fixture's confirmation. A timeout, a 503 or a normal tool error fails it.
+A 404 alone cannot establish why a document was unavailable.
+
 The driver controls and HTTP fixture tests also run on Linux without a CLI.
 
 ```sh

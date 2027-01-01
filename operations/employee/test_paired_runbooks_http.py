@@ -62,11 +62,61 @@ class PairedRunbooksHttpTests(unittest.TestCase):
             pair.release.set()
             receipts.add(self.receipt(pending.result(timeout=2), pair.anna, 4))
             self.assertEqual(len(receipts), 4)
+            self.assertFalse(pair.empty_reply_sent.is_set())
             for service in (pair.anna, pair.boris):
                 self.assertEqual(service.methods, ["initialize", "notifications/initialized",
                                                    "tools/list", "tools/call", "tools/call"])
                 self.assertTrue(service.valid)
         self.assertTrue(pair.anna.valid and pair.boris.valid)
+
+    def test_empty_held_reply_with_three_boris_reads(self):
+        with ThreadPoolExecutor(max_workers=1) as pool, runbooks_http.paired_fixture(
+                empty_held_reply=True) as pair:
+            receipts = set()
+            for service in (pair.anna, pair.boris):
+                self.initialize(service)
+                self.discover(service)
+                receipts.add(self.receipt(self.read(service, 3, service.reader + "-1"), service, 3))
+
+            pending = pool.submit(self.read, pair.anna, 4, "anna-2")
+            self.assertTrue(pair.held.wait(2))
+            self.assertEqual((pair.anna.calls, pair.anna.reads), (2, 2))
+            self.assertEqual(pair.anna.call_tags, ["anna-1", "anna-2"])
+            self.assertTrue(pair.anna.receipt)
+            receipts.add(pair.anna.receipt)
+            self.assertFalse(pending.done())
+            self.assertFalse(pair.empty_reply_sent.is_set())
+
+            receipts.add(self.receipt(self.read(pair.boris, 4, "boris-2"), pair.boris, 4))
+            self.assertFalse(pair.release.is_set())
+            self.assertFalse(pending.done())
+            self.assertFalse(pair.empty_reply_sent.is_set())
+            pair.release.set()
+            self.assertEqual(pending.result(timeout=2), (404, b""))
+            self.assertTrue(pair.empty_reply_sent.wait(2))
+
+            receipts.add(self.receipt(self.read(pair.boris, 5, "boris-3"), pair.boris, 5))
+            self.assertEqual(len(receipts), 5)
+            self.assertEqual(pair.boris.call_tags, ["boris-1", "boris-2", "boris-3"])
+        self.assertTrue(pair.anna.valid and pair.boris.valid)
+
+    def test_third_read_is_reserved_for_the_peer_with_a_new_request_id(self):
+        with runbooks_http.paired_fixture(empty_held_reply=True) as pair:
+            pair.release.set()
+            for service in (pair.anna, pair.boris):
+                self.initialize(service)
+                self.discover(service)
+                self.assertEqual(self.read(service, 3, "first")[0], 200)
+                self.assertEqual(self.read(service, 4, "second")[0], 404 if service is pair.anna else 200)
+
+            for request_id in (3, 4):
+                self.assertEqual(self.read(pair.boris, request_id, "repeat"), (400, b""))
+            self.assertEqual(self.read(pair.boris, 5, "third")[0], 200)
+            self.assertEqual(self.read(pair.boris, 6, "extra"), (400, b""))
+            self.assertEqual(self.read(pair.anna, 5, "extra"), (400, b""))
+            self.assertEqual(pair.boris.call_tags, ["first", "second", "third"])
+            self.assertEqual(pair.anna.call_tags, ["first", "second"])
+            self.assertFalse(pair.anna.valid or pair.boris.valid)
 
     def test_initialization_discovery_ids_and_call_limit_are_per_reader(self):
         with runbooks_http.paired_fixture() as pair:
@@ -98,29 +148,34 @@ class PairedRunbooksHttpTests(unittest.TestCase):
                 self.assertEqual((pair.anna.methods, pair.boris.methods), ([], []))
 
     def test_held_read_times_out_without_document(self):
-        with patch.object(runbooks_http, "_HOLD_TIMEOUT", 0.05), runbooks_http.paired_fixture() as pair:
-            self.initialize(pair.anna)
-            self.discover(pair.anna)
-            self.assertEqual(self.read(pair.anna, 3, "anna-1")[0], 200)
-            self.assertEqual(self.read(pair.anna, 4, "anna-2"), (503, b""))
-            self.assertTrue(pair.held.is_set())
-            self.assertFalse(pair.anna.valid)
-            self.assertFalse(pair.release.is_set())
-            self.assertTrue(pair.boris.valid)
-
-    def test_context_exit_releases_pending_read_and_marks_invalid(self):
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            with runbooks_http.paired_fixture() as pair:
+        for empty in (False, True):
+            with self.subTest(empty=empty), patch.object(runbooks_http, "_HOLD_TIMEOUT", 0.05), \
+                    runbooks_http.paired_fixture(empty_held_reply=empty) as pair:
                 self.initialize(pair.anna)
                 self.discover(pair.anna)
                 self.assertEqual(self.read(pair.anna, 3, "anna-1")[0], 200)
-                pending = pool.submit(self.read, pair.anna, 4, "anna-2")
-                self.assertTrue(pair.held.wait(2))
-                self.assertFalse(pending.done())
-            self.assertTrue(pair.release.is_set())
-            self.assertEqual(pending.result(timeout=2), (503, b""))
-            self.assertFalse(pair.anna.valid)
-            self.assertTrue(pair.boris.valid)
+                self.assertEqual(self.read(pair.anna, 4, "anna-2"), (503, b""))
+                self.assertTrue(pair.held.is_set())
+                self.assertFalse(pair.anna.valid)
+                self.assertFalse(pair.release.is_set())
+                self.assertTrue(pair.boris.valid)
+                self.assertFalse(pair.empty_reply_sent.is_set())
+
+    def test_context_exit_releases_pending_read_and_marks_invalid(self):
+        for empty in (False, True):
+            with self.subTest(empty=empty), ThreadPoolExecutor(max_workers=1) as pool:
+                with runbooks_http.paired_fixture(empty_held_reply=empty) as pair:
+                    self.initialize(pair.anna)
+                    self.discover(pair.anna)
+                    self.assertEqual(self.read(pair.anna, 3, "anna-1")[0], 200)
+                    pending = pool.submit(self.read, pair.anna, 4, "anna-2")
+                    self.assertTrue(pair.held.wait(2))
+                    self.assertFalse(pending.done())
+                self.assertTrue(pair.release.is_set())
+                self.assertEqual(pending.result(timeout=2), (503, b""))
+                self.assertFalse(pair.anna.valid)
+                self.assertTrue(pair.boris.valid)
+                self.assertFalse(pair.empty_reply_sent.is_set())
 
 
 if __name__ == "__main__":

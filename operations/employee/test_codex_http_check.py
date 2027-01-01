@@ -95,6 +95,40 @@ class CodexHttpCheckTests(unittest.TestCase):
             with self.assertRaises(check.CheckFailed):
                 check.reply(message, 1)
 
+    def test_only_the_paired_read_can_accept_the_pinned_clients_empty_404(self):
+        import codex_paired_read as paired
+
+        # Shape observed with the installed CLI 0.144.5 for an empty HTTP 404.
+        message = (
+            "tool call failed for `synthetic_runbooks/runbooks__get_runbook`: Transport send error: "
+            "Transport [rmcp::transport::worker::WorkerTransport<rmcp::transport::"
+            "streamable_http_client::StreamableHttpClientWorker<codex_rmcp_client::"
+            "http_client_adapter::StreamableHttpClientAdapter>>] error: unexpected server response: HTTP 404: "
+        )
+        error = {"code": -32603, "message": message}
+        reply = {"id": 1, "error": error}
+
+        def request(frame, method="mcpServer/tool/call", **options):
+            client = check.Client(SimpleNamespace(stdin=io.BytesIO(), stdout=SimpleNamespace(fileno=lambda: 12)))
+            client.pending = json.dumps(frame).encode() + b"\n"
+            return client.rpc(method, {}, **options)
+
+        with self.assertRaises(check.CheckFailed):
+            request(reply)
+        decoder = paired.read_or_empty_404
+        self.assertIs(request(reply, tool_reply=decoder), paired.EMPTY_404)
+        with self.assertRaises(check.CheckFailed):
+            request(reply, "mcpServerStatus/list", tool_reply=decoder)
+        self.assertEqual(request({"id": 1, "result": self.success}, tool_reply=decoder), self.success)
+        for changed in (dict(reply, id=True), dict(reply, id=2), dict(reply, result=self.success),
+                        dict(reply, error=dict(error, data=self.success)),
+                        dict(reply, error=dict(error, code=-32603.0)),
+                        dict(reply, error=dict(error, message=message.replace("404", "503"))),
+                        dict(reply, error=dict(error, message=message + "unexpected document")),
+                        dict(reply, error=dict(error, message="timed out on request 404"))):
+            with self.subTest(frame=changed), self.assertRaises(check.CheckFailed):
+                request(changed, tool_reply=decoder)
+
     def test_split_reply_and_notifications_keep_their_request_ids(self):
         stream = io.BytesIO()
         client = check.Client(SimpleNamespace(stdin=stream, stdout=SimpleNamespace(fileno=lambda: 12)))

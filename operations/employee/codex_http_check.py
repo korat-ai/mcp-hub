@@ -150,6 +150,11 @@ def reply(message, expected):
     return message["result"]
 
 
+def notification(message):
+    return (isinstance(message, dict) and isinstance(message.get("method"), str)
+            and set(message) <= {"method", "params", "jsonrpc"})
+
+
 class Client:
     """Serial app-server requests. Ignore notifications, never service requests."""
 
@@ -158,7 +163,7 @@ class Client:
         self.identifier = 0
         self.pending = b""
 
-    def rpc(self, method, params):
+    def rpc(self, method, params, *, tool_reply=reply):
         self.identifier += 1
         request = {"method": method, "params": params, "id": self.identifier}
         self.process.stdin.write(json.dumps(request).encode() + b"\n")
@@ -174,10 +179,31 @@ class Client:
                 continue
             line, self.pending = self.pending.split(b"\n", 1)
             message = json.loads(line, object_pairs_hook=runbooks_http.unique_object)
-            if "method" in message and "id" not in message:
+            if notification(message):
                 continue
-            return reply(message, self.identifier)
+            decode = tool_reply if method == "mcpServer/tool/call" else reply
+            return decode(message, self.identifier)
         raise CheckFailed("Timed out waiting for the client.")
+
+    def finish(self):
+        """Account for any trailing RPC replies, including buffered partial lines."""
+        require(self.process.poll() is None, "The client exited before shutdown.")
+        self.process.stdin.close()
+        tail = bytearray(self.pending)
+        deadline = time.monotonic() + 5
+        while True:
+            left = deadline - time.monotonic()
+            require(left > 0 and select.select([self.process.stdout], [], [], left)[0],
+                    "Client output did not close.")
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            tail.extend(chunk)
+            require(len(tail) <= 4 * 1024 * 1024, "Oversized client output at shutdown.")
+        require(not tail or tail.endswith(b"\n"), "Partial client reply at shutdown.")
+        for line in tail.splitlines():
+            require(notification(json.loads(line, object_pairs_hook=runbooks_http.unique_object)),
+                    "Unexpected additional client reply.")
 
 
 @contextmanager
@@ -220,6 +246,7 @@ def isolated_client(source, *, reader=None):
                                           "capabilities": {"experimentalApi": True}})
                 process.stdin.write(b'{"method":"initialized","params":{}}\n')
                 yield client, profile
+                client.finish()
             finally:
                 process.stdin.close()
                 try:
