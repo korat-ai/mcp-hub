@@ -38,6 +38,18 @@ The deployment check requires four successful jobs in the same attempt
 (`guard`, `build`, `product_tests`, `publish`). A [workflow test](../tests/release/test_employee_workflow.py)
 compares checkout, setup and test steps across the two workflows.
 
+Before transferring the image, `build` copies the entire `/app/wwwroot/app`
+directory from a stopped container into a fresh directory. The
+[catalog browser test](../apps/Korat.App/tests/browser/catalog-search.mjs)
+opens those packaged files in Chrome without rebuilding the frontend. It
+checks search, shared service details and the access removal status. The
+version dialog must show the full reviewed commit for the frontend even when
+the simulated API reports a different commit. Missing entry assets, a stale
+frontend or a failed browser check stop the transfer.
+
+The browser uses local responses for sign-in and API calls. Check routing,
+work sign-in and actual tool calls separately on the installed application.
+
 Of the six .NET suites, only Auth runs in five parallel parts. Each
 process has its own temporary PostgreSQL 16 cluster on a private Unix socket.
 Broker tests start their own instances on test-local ports. Persistence uses a

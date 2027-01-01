@@ -147,15 +147,33 @@ jobs:
             | awk -v version="$runtime" '$1 == "Microsoft.AspNetCore.App" && $2 == version { found=1 } END { exit !found }'
           container=$(docker create reviewed-image:check)
           trap 'docker rm "$container" >/dev/null' EXIT
-          for file in Korat.Cloud.dll wwwroot/app/index.html; do
-            target="$RUNNER_TEMP/$(basename "$file")"
-            docker cp "$container:/app/$file" "$target"
-            test -s "$target"
-          done
+          docker cp "$container:/app/Korat.Cloud.dll" "$RUNNER_TEMP/Korat.Cloud.dll"
+          test -s "$RUNNER_TEMP/Korat.Cloud.dll"
+          web="$RUNNER_TEMP/packaged-web"
+          [[ ! -e "$web" && ! -L "$web" ]] ||
+            { echo "::error::Expected a fresh directory for the packaged web files."; exit 1; }
+          docker cp "$container:/app/wwwroot/app" "$web"
+          test -s "$web/index.html"
           digest=$(skopeo inspect --raw "$source" | sha256sum | cut -d ' ' -f1)
           archive=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d ' ' -f1)
           echo "digest=sha256:$digest" >> "$GITHUB_OUTPUT"
           echo "archive_sha256=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Install Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Test packaged catalog
+        working-directory: apps/Korat.App
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            { echo "::error::The catalog check requires the full reviewed commit."; exit 1; }
+          npm ci --ignore-scripts --no-audit --no-fund
+          VITE_COMMIT_SHA="$GITHUB_SHA" node tests/browser/catalog-search.mjs "$RUNNER_TEMP/packaged-web"
 
       - name: Transfer validated image
         id: upload
