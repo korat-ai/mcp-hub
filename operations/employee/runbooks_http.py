@@ -1,5 +1,6 @@
 """Temporary, read-only Streamable HTTP fixture for the native Codex check."""
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
@@ -28,11 +29,14 @@ class _Evidence:
     port: int
     methods: list[str] = field(default_factory=list)
     last_empty_title: str | None = field(default=None, repr=False)
+    last_visible_title: str | None = field(default=None, repr=False)
+    empty_listings: int = 0
     call_tags: list[str | None] = field(default_factory=list, repr=False)
     reads: int = 0
     valid: bool = True
     receipt: str | None = field(default=None, repr=False)
     reader: str | None = None
+    first_list_sent: Event = field(default_factory=Event, repr=False, compare=False)
 
     @property
     def calls(self):
@@ -49,6 +53,7 @@ class _ReaderState:
     listing_title: str | None = None
     lock: Lock = field(default_factory=Lock)
     second_call_id: str | int | None = None
+    restored: bool = False
 
 
 @dataclass
@@ -58,6 +63,8 @@ class _Pair:
     held: Event
     release: Event
     empty_reply_sent: Event
+    unavailable_reply_sent: Event
+    restore_anna: Callable[[], _Evidence]
 
 
 def unique_object(pairs):
@@ -78,13 +85,21 @@ def fixture():
     return _fixture(paired=False)
 
 
-def paired_fixture(*, empty_held_reply=False):
+def paired_fixture(*, empty_held_reply=False, post_failure_call=False, withdraw_after_refusal=False,
+                   stamp_lists=False):
     """Serve two independent test readers at the same loopback URL."""
-    return _fixture(paired=True, empty_held_reply=empty_held_reply)
+    if withdraw_after_refusal and not post_failure_call:
+        raise ValueError("Withdrawal requires the additional call.")
+    if post_failure_call and not empty_held_reply:
+        raise ValueError("The additional call requires the empty held reply.")
+    return _fixture(paired=True, empty_held_reply=empty_held_reply,
+                    post_failure_call=post_failure_call, withdraw_after_refusal=withdraw_after_refusal,
+                    stamp_lists=stamp_lists)
 
 
 @contextmanager
-def _fixture(*, paired, empty_held_reply=False):
+def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdraw_after_refusal=False,
+             stamp_lists=False):
     contract = load_contract()
     tool = {**contract["tool"], "name": TOOL}
     document = contract["result"]
@@ -105,6 +120,7 @@ def _fixture(*, paired, empty_held_reply=False):
     held = Event()
     release = Event()
     empty_reply_sent = Event()
+    unavailable_reply_sent = Event()
     closing = Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -198,6 +214,9 @@ def _fixture(*, paired, empty_held_reply=False):
                                      object_pairs_hook=unique_object,
                                      parse_constant=_reject_constant)
                 with self.state.lock:
+                    if paired and self.state is not states[self.state.evidence.reader]:
+                        self.reject(400)
+                        return
                     self.dispatch(request)
             except (ValueError, OSError, RecursionError):
                 self.reject(400)
@@ -233,6 +252,11 @@ def _fixture(*, paired, empty_held_reply=False):
                 self.reject(400)
                 return
 
+            tool_withdrawn = (
+                (not paired and evidence.calls == 2)
+                or (withdraw_after_refusal and evidence.reader == "anna" and not state.restored
+                    and unavailable_reply_sent.is_set())
+            )
             if method == "initialize":
                 # This fixture has one active reader. A second initialization
                 # before the pending list would make its title ambiguous.
@@ -256,8 +280,8 @@ def _fixture(*, paired, empty_held_reply=False):
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "synthetic-runbooks", "version": "1"},
                 }
-                if not paired and evidence.calls == 2:
-                    # Reject a cached status even when it has no tools either.
+                if tool_withdrawn or state.restored or stamp_lists:
+                    # Distinguish a fresh listing from cached status with the same tools.
                     state.listing_title = "Synthetic Runbooks " + secrets.token_hex(12)
                     result["serverInfo"]["title"] = state.listing_title
             elif method == "notifications/initialized" and state.protocol and not params:
@@ -269,16 +293,25 @@ def _fixture(*, paired, empty_held_reply=False):
                 result = {}
             elif method == "tools/list" and state.initialized and not params:
                 state.discovered = True
-                # Only the single-reader fixture withdraws its tool after the
-                # unavailable reply. Reinitializing must not bring it back.
-                result = {"tools": [] if not paired and evidence.calls == 2 else [tool]}
+                # Reinitializing must not bring back a withdrawn tool.
+                result = {"tools": [] if tool_withdrawn else [tool]}
                 if not result["tools"]:
+                    evidence.empty_listings += 1
                     evidence.last_empty_title = state.listing_title
+                elif state.listing_title is not None:
+                    evidence.last_visible_title = state.listing_title
             elif method == "tools/call" and state.initialized and state.discovered and params == {
                 "name": TOOL,
                 "arguments": contract["arguments"],
             }:
-                call_limit = 3 if empty_held_reply and evidence.reader == "boris" else 2
+                extended_anna = post_failure_call and evidence.reader == "anna"
+                call_limit = 3 if empty_held_reply and (evidence.reader == "boris" or extended_anna) else 2
+                if state.restored:
+                    call_limit = 1
+                unavailable_call = extended_anna and not state.restored and evidence.calls == 2
+                if unavailable_call and not empty_reply_sent.is_set():
+                    self.reject(400)
+                    return
                 if (evidence.calls >= call_limit or
                         request_id in (state.first_call_id, state.second_call_id)):
                     self.reject(400)
@@ -289,7 +322,7 @@ def _fixture(*, paired, empty_held_reply=False):
                     state.first_call_id = request_id
                 elif evidence.calls == 2:
                     state.second_call_id = request_id
-                if paired or evidence.calls == 1:
+                if (paired and not unavailable_call) or evidence.calls == 1:
                     evidence.reads += 1
                     evidence.receipt = "synthetic-read:" + secrets.token_urlsafe(24)
                     # A new _meta alone cannot distinguish replayed content.
@@ -307,7 +340,7 @@ def _fixture(*, paired, empty_held_reply=False):
 
             evidence.methods.append(method)
             held_read = (paired and method == "tools/call" and evidence.reader == "anna" and
-                         evidence.calls == 2)
+                         not state.restored and evidence.calls == 2)
             if held_read:
                 held.set()
                 if not release.wait(_HOLD_TIMEOUT):
@@ -321,6 +354,10 @@ def _fixture(*, paired, empty_held_reply=False):
                 empty_reply_sent.set()
                 return
             self.respond(200, {"jsonrpc": "2.0", "id": request_id, "result": result})
+            if method == "tools/list":
+                evidence.first_list_sent.set()
+            if method == "tools/call" and unavailable_call:
+                unavailable_reply_sent.set()
 
     class FixtureServer(ThreadingHTTPServer if paired else HTTPServer):
         daemon_threads = False
@@ -335,7 +372,30 @@ def _fixture(*, paired, empty_held_reply=False):
             states = {name: _ReaderState(_Evidence(url, port, reader=name))
                       for name in ("anna", "boris")}
             primary = states["anna"]
-            result = _Pair(primary.evidence, states["boris"].evidence, held, release, empty_reply_sent)
+            original_anna = primary
+            original_boris = states["boris"]
+
+            def restore_anna():
+                nonlocal primary
+                # Do not wait on a handler whose held response needs the driver.
+                if not withdraw_after_refusal or not unavailable_reply_sent.is_set():
+                    raise RuntimeError("Restoration requires the explicit source refusal.")
+                with original_anna.lock, original_boris.lock:
+                    if closing.is_set() or states["anna"] is not original_anna:
+                        raise RuntimeError("Restoration is available only once in the active fixture.")
+                    anna = original_anna.evidence
+                    boris = original_boris.evidence
+                    if (not anna.valid or not boris.valid or
+                            (anna.calls, anna.reads) != (3, 2) or (boris.calls, boris.reads) != (2, 2) or
+                            not anna.empty_listings or not original_anna.discovered or not anna.last_empty_title or
+                            anna.last_empty_title != original_anna.listing_title):
+                        raise RuntimeError("Expected a fresh empty listing and two peer reads before restoration.")
+                    primary = _ReaderState(_Evidence(url, port, reader="anna"), restored=True)
+                    states["anna"] = primary
+                    return primary.evidence
+
+            result = _Pair(primary.evidence, original_boris.evidence, held, release, empty_reply_sent,
+                           unavailable_reply_sent, restore_anna)
         else:
             primary = _ReaderState(_Evidence(url, port))
             result = primary.evidence

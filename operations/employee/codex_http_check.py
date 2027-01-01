@@ -1,6 +1,7 @@
 """Run the Codex CLI directly against one temporary synthetic HTTP source."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ if __name__ == "__main__":  # Keep imports local even with python3 -I.
 import runbooks_http
 
 SERVER = "synthetic_runbooks"
+SECOND_SERVER = "synthetic_runbooks_2"
 VERSION = "codex-cli 0.144.5"
 
 
@@ -26,12 +28,17 @@ class CheckFailed(Exception):
     """Use only fixed diagnostics. Never echo paths, client output or RPC data."""
 
 
+@dataclass(frozen=True)
+class ToolCallError:
+    code: int
+
+
 def require(condition, message):
     if not condition:
         raise CheckFailed(message)
 
 
-def verify_listing(listing, *, empty_title=None):
+def verify_listing(listing, *, empty_title=None, server_name=SERVER):
     contract = runbooks_http.load_contract()
     tool = contract["tool"]
     require(contract["fixtureVersion"] == 1 and tool["name"] == "get_runbook",
@@ -40,7 +47,7 @@ def verify_listing(listing, *, empty_title=None):
     require(listing.get("nextCursor") is None and len(listing["data"]) == 1,
             "Expected one complete listing.")
     server = listing["data"][0]
-    require(server["name"] == SERVER and server["authStatus"] == "unsupported"
+    require(server["name"] == server_name and server["authStatus"] == "unsupported"
             and isinstance(server["tools"], dict), "Unexpected server or tool.")
     if empty_title is not None:
         # An entry for a configured but unreachable server can also have no tools.
@@ -101,36 +108,70 @@ def status(rpc, thread):
     return rpc("mcpServerStatus/list", {"threadId": thread, "detail": "toolsAndAuthOnly"})
 
 
-def check_empty_status(rpc, source, thread):
+def start_replacement(rpc, source):
+    # On the pinned CLI, thread/start can return before startup even reaches
+    # the fixture. Only a list sent for this new process can unblock status.
+    offset = len(source.methods)
+    source.first_list_sent.clear()
+    thread = start_thread(rpc)
+    require(source.first_list_sent.wait(10) and source.valid and
+            [m for m in source.methods[offset:] if m != "ping"]
+            == ["initialize", "notifications/initialized", "tools/list"],
+            "Incomplete replacement startup discovery.")
+    return thread
+
+
+def check_empty_status(rpc, source, thread, *, expected_calls=2, expected_reads=1):
     before = source.last_empty_title
     listing = status(rpc, thread)
     title = source.last_empty_title
-    require(source.valid and title and title != before and source.calls == 2 and source.reads == 1,
+    require(source.valid and title and title != before
+            and source.calls == expected_calls and source.reads == expected_reads,
             "Expected fresh empty discovery without another read.")
     verify_listing(listing, empty_title=title)
 
 
-def open_reader(rpc, source, *, thread=None):
+def open_reader(rpc, source, *, thread=None, sent=None, fresh_visible=False):
     """Discover once and return a serial read bound to the original thread."""
     if thread is None:
         thread = start_thread(rpc)
-    verify_listing(status(rpc, thread))
+    previous = source.last_visible_title if fresh_visible else None
+    listing = status(rpc, thread)
+    verify_listing(listing)
+    if fresh_visible:
+        info = listing["data"][0].get("serverInfo")
+        title = source.last_visible_title
+        require(title and title != previous and isinstance(info, dict)
+                and info.get("name") == "synthetic-runbooks" and info.get("version") == "1"
+                and info.get("title") == title,
+                "Expected the restored fixture's newly issued title.")
     require(source.valid and "tools/list" in source.methods and source.calls == source.reads == 0
             and source.receipt is None, "Expected discovery before any read.")
+    return bind_reader(rpc, source, thread, SERVER, sent)
 
+
+def bind_reader(rpc, source, thread, server_name, sent=None):
+    """Bind each tagged call to a previously checked name in this thread."""
     # A retry of the first call can also produce a total of two requests.
     # Match each app-server request to its own HTTP delivery in order.
-    sent = []
+    if sent is None:
+        sent = []
+    require(not sent, "Expected an empty request log.")
 
-    def call():
+    def call(*, allow_client_error_without_http=False):
         require(source.valid and source.call_tags == sent, "Unexpected call before sending.")
         sent.append(f"{len(sent) + 1}-{secrets.token_hex(16)}")
         response = rpc("mcpServer/tool/call", {
-            "threadId": thread, "server": SERVER, "tool": runbooks_http.TOOL,
+            "threadId": thread, "server": server_name, "tool": runbooks_http.TOOL,
             "arguments": {"runbook_id": "release-rollback"},
             "_meta": {runbooks_http.REQUEST_TAG: sent[-1]},
         })
-        require(source.valid and source.call_tags == sent, "Call did not match its HTTP request.")
+        # Only the separately requested diagnostic call may fail before HTTP.
+        # All earlier app-server requests still require an exact source delivery.
+        expected = sent
+        if allow_client_error_without_http and isinstance(response, ToolCallError):
+            expected = sent[:-1]
+        require(source.valid and source.call_tags == expected, "Call did not match its HTTP request.")
         return response
 
     return call
@@ -213,7 +254,7 @@ class Client:
 
 
 @contextmanager
-def isolated_client(source, *, reader=None):
+def isolated_client(source, *, reader=None, same_profile=False):
     """One installed client, limited to the temporary fixture's loopback port."""
     binary = shutil.which("codex")
     require(sys.platform == "darwin" and binary and Path("/usr/bin/sandbox-exec").is_file(),
@@ -222,7 +263,13 @@ def isolated_client(source, *, reader=None):
             re.fullmatch(rf"http://127\.0\.0\.1:{source.port}/mcp/[A-Za-z0-9_-]+", source.url),
             "Expected the temporary local fixture.")
     require(reader in (None, "anna", "boris"), "Unknown fixture reader.")
-    header = "" if reader is None else f'http_headers = {{ "X-Runbooks-Reader" = "{reader}" }}\n'
+    require(not same_profile or reader is None, "Choose a single reader or the paired profile.")
+    entries = ((SERVER, "anna"), (SECOND_SERVER, "boris")) if same_profile else ((SERVER, reader),)
+    servers = ""
+    for name, slot in entries:
+        servers += f'[mcp_servers.{name}]\nurl = {json.dumps(source.url)}\n'
+        if slot is not None:
+            servers += f'http_headers = {{ "X-Runbooks-Reader" = "{slot}" }}\n'
     with tempfile.TemporaryDirectory(prefix="direct-read-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         profile = root / "profile"
@@ -241,7 +288,7 @@ def isolated_client(source, *, reader=None):
         (profile / "config.toml").write_text(
             'cli_auth_credentials_store = "file"\nmcp_oauth_credentials_store = "file"\n'
             'check_for_update_on_startup = false\n[analytics]\nenabled = false\n'
-            f'[mcp_servers.{SERVER}]\nurl = {json.dumps(source.url)}\n{header}', encoding="utf-8")
+            + servers, encoding="utf-8")
 
         with subprocess.Popen(program + ["app-server", "--listen", "stdio://"], cwd=root, env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -270,7 +317,7 @@ def run():
         require(not first.exists(), "The original profile remains.")
         starts = source.methods.count("initialize")
         with isolated_client(source) as (fresh, second):
-            check_empty_status(fresh.rpc, source, start_thread(fresh.rpc))
+            check_empty_status(fresh.rpc, source, start_replacement(fresh.rpc, source))
             require(source.methods.count("initialize") > starts, "Missing new initialization.")
         require(not second.exists(), "The fresh profile remains.")
     require(source.valid and source.calls == 2 and source.reads == 1, "Unexpected source activity.")

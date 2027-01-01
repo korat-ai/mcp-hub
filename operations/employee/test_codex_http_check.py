@@ -4,6 +4,7 @@ import copy
 from contextlib import contextmanager, nullcontext
 import io
 import json
+from threading import Event
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -150,6 +151,28 @@ class CodexHttpCheckTests(unittest.TestCase):
             with self.subTest(frame=changed), self.assertRaises(check.CheckFailed):
                 request(changed, tool_reply=decoder)
 
+    def test_additional_request_decoder_distinguishes_client_error_from_document(self):
+        import codex_paired_read as paired
+
+        decoder = paired.read_or_client_error
+        diagnostic = f"tool call failed for `{check.SERVER}/{runbooks_http.TOOL}`: Connection closed"
+        error = {"code": -32603, "message": diagnostic}
+        reply = {"id": 1, "error": error}
+        self.assertEqual(decoder(reply, 1), check.ToolCallError(-32603))
+        arbitrary_suffix = " opaque unrelated diagnostic text"
+        self.assertEqual(decoder(dict(reply, error=dict(error, message=diagnostic + arbitrary_suffix)), 1),
+                         check.ToolCallError(-32603))
+        self.assertEqual(decoder({"id": 1, "result": self.success}, 1), self.success)
+        for changed in (dict(reply, id=True), dict(reply, id=2), dict(reply, result=self.success),
+                        dict(reply, error=dict(error, data=self.success)),
+                        dict(reply, error=dict(error, code=-32603.0)),
+                        dict(reply, error=dict(error, message="Unrelated client error")),
+                        dict(reply, error=dict(error, message=diagnostic + " synthetic-read:unexpected")),
+                        dict(reply, error=dict(error, message=diagnostic + " SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1")),
+                        dict(reply, error=dict(error, message=diagnostic + " /tmp/private"))):
+            with self.subTest(frame=changed), self.assertRaises(check.CheckFailed):
+                decoder(changed, 1)
+
     def test_split_reply_and_notifications_keep_their_request_ids(self):
         stream = io.BytesIO()
         client = check.Client(SimpleNamespace(stdin=stream, stdout=SimpleNamespace(fileno=lambda: 12)))
@@ -220,14 +243,16 @@ class CodexHttpCheckTests(unittest.TestCase):
 
     def test_new_profile_cannot_reuse_the_original_discovery_or_read_again(self):
         def run(fault):
-            source = SimpleNamespace(valid=True, calls=2, reads=1, methods=["initialize"],
-                                     last_empty_title="current" if fault == "no-list" else "previous")
+            source = SimpleNamespace(valid=True, calls=2, reads=1, methods=["initialize", "tools/list"],
+                                     first_list_sent=Event(), last_empty_title="current" if fault == "no-list" else "previous")
             profiles = []
 
             def rpc(method, params):
                 if method == "thread/start":
                     if fault != "no-init":
-                        source.methods.append("initialize")
+                        source.methods.extend(["initialize", "notifications/initialized", "tools/list"])
+                    # A signal without the new process's full history must not count.
+                    source.first_list_sent.set()
                     return {"thread": {"id": "fresh"}}
                 self.assertEqual(method, "mcpServerStatus/list")
                 self.assertEqual(params["threadId"], "fresh")
