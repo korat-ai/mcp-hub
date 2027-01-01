@@ -99,10 +99,32 @@ afterEach(() => {
   window.sessionStorage.clear();
 });
 
+const genericLogin = 'env CODEX_HOME="$HOME/Work Codex" codex mcp login "<name>"';
+const workLogin = 'env CODEX_HOME="$HOME/Work Codex" codex mcp login work_catalog';
+
+function expectProfileSteps(scope: ReturnType<typeof within>, messages: typeof t, prepared: boolean) {
+  const path = scope.getByText(messages.codexWorkDirectory);
+  const inspect = scope.getByText(prepared
+    ? 'env CODEX_HOME="$HOME/Work Codex" codex mcp get work_catalog'
+    : 'env CODEX_HOME="$HOME/Work Codex" codex mcp get "<name>"');
+  const verify = scope.getByText(messages.codexWorkCheckAddress);
+  const signIn = scope.getByText(messages.codexWorkLogin);
+  const login = scope.getByText(prepared ? workLogin : genericLogin);
+  const steps = [path, inspect, verify, signIn, login];
+  steps.forEach((step, index) => {
+    expect(step).toBeVisible();
+    if (index > 0) expect(steps[index - 1].compareDocumentPosition(step)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  expect(path).toHaveTextContent('macOS');
+  expect(path).toHaveTextContent('Linux');
+  expect(path).toHaveTextContent('$HOME/Work Codex');
+  expect(scope.getAllByText(/codex mcp (get|login)/)).toEqual([inspect, login]);
+}
+
 const codexWorkTexts = [
-  { locale: 'en', initial: /personal Space separate/, resume: /original entry/, check: /stop and contact IT/, login: /<name>.*work account/ },
-  { locale: 'ru', initial: /личного Пространства/, resume: /прежнее подключение/, check: /остановитесь и обратитесь в ИТ/, login: /<name>.*рабочей учётной записью/ },
-  { locale: 'es', initial: /Espacio personal/, resume: /conexión original/, check: /detente y consulta con TI/, login: /<name>.*cuenta de trabajo/ },
+  { locale: 'en', initial: /personal Space separate/, resume: /original entry/, check: /stop and contact IT/, login: /work account.*verified by IT/ },
+  { locale: 'ru', initial: /личного Пространства/, resume: /прежнее подключение/, check: /остановитесь и обратитесь в ИТ/, login: /рабочей учётной записью.*проверили в ИТ/ },
+  { locale: 'es', initial: /Espacio personal/, resume: /conexión original/, check: /detente y consulta con TI/, login: /cuenta de trabajo.*verificado por TI/ },
 ] as const;
 
 describe.each(['first', 'again', 'resume'] as const)('Codex work instructions for %s access', state => {
@@ -134,8 +156,9 @@ describe.each(['first', 'again', 'resume'] as const)('Codex work instructions fo
     expect(disclosure.closest('details')).toHaveAttribute('open');
     expect(hints.getByText(state === 'resume' ? resume : initial)).toBeVisible();
     expect(hints.getByText(check)).toBeVisible();
-    expect(hints.getByText(login)).toBeVisible();
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(messages.codexWorkLogin)).toHaveTextContent(login);
+    expect(hints.getByText(messages.codexWorkEntry)).toHaveTextContent('<name>');
+    expectProfileSteps(hints, messages, false);
     expect(hints.queryByText(state === 'resume' ? initial : resume)).toBeNull();
     expect(hints.getByText(check).compareDocumentPosition(hints.getByText(endpoint))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     if (state === 'resume') {
@@ -154,7 +177,7 @@ describe.each(['first', 'again', 'resume'] as const)('Codex work instructions fo
     expect(network.mock.calls.slice(beforeOpen)).toEqual([]);
     await user.click(guide);
     expect(hints.queryByText(title)).toBeNull();
-    expect(hints.queryByText('codex mcp login <name>')).toBeNull();
+    expect(hints.queryByText(genericLogin)).toBeNull();
   });
 });
 
@@ -262,7 +285,7 @@ describe('IT-approved Codex settings', () => {
     await user.click(await screen.findByRole('button', { name: stage === 'setup' ? t.requestGuideTitle : t.resumeGuideTitle }));
     await user.click(screen.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
     if (stage === 'setup') {
-      expect(screen.getByText('codex mcp login <name>')).toBeVisible();
+      expect(screen.getByText(genericLogin)).toBeVisible();
       expect(screen.queryByText(/mcp_oauth_callback_port/)).toBeNull();
       expect(screen.queryByRole('button', { name: t.codexProfileCopy })).toBeNull();
     } else {
@@ -283,7 +306,7 @@ describe('IT-approved Codex settings', () => {
     await user.click(await hints.findByRole('button', { name: setup ? t.requestGuideTitle : t.resumeGuideTitle }));
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
     expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
   });
 
   it.each(['en', 'ru', 'es'] as const)('offers the exact standalone settings and comparison in %s', async locale => {
@@ -304,8 +327,10 @@ describe('IT-approved Codex settings', () => {
     expect(hints.queryByText(messages.requestGuideCodex)).toBeNull();
     await user.click(hints.getByText(messages.codexWorkGuideTitle, { selector: 'summary' }));
     expect(hints.getByText(messages.codexProfileStart)).toBeVisible();
-    expect(hints.getByText('codex mcp login work_catalog')).toBeVisible();
-    expect(hints.queryByText('codex mcp login <name>')).toBeNull();
+    expectProfileSteps(hints, messages, true);
+    expect(hints.getByText(messages.codexProfileCheck)).toBeVisible();
+    expect(hints.queryByText(messages.codexProfileResumeEntry)).toBeNull();
+    expect(hints.queryByText(genericLogin)).toBeNull();
     expect(screen.getByText(/mcp_oauth_callback_port/).textContent).toBe(expectedToml);
     expect(write).not.toHaveBeenCalled();
     await user.click(hints.getByRole('button', { name: messages.codexProfileCopy }));
@@ -321,7 +346,8 @@ describe('IT-approved Codex settings', () => {
     await user.click(resume);
     await user.click(screen.getByText(messages.codexWorkGuideTitle, { selector: 'summary' }));
     expect(screen.getByText(messages.codexProfileResume)).toBeVisible();
-    expect(screen.getByText(messages.codexProfileResumeLogin)).toBeVisible();
+    expect(screen.getByText(messages.codexProfileResumeEntry)).toHaveTextContent('work_catalog');
+    expectProfileSteps(screen, messages, true);
     expect(screen.queryByText(messages.codexProfileStart)).toBeNull();
     expect(screen.queryByRole('button', { name: messages.codexProfileCopy })).toBeNull();
     await user.click(screen.getByRole('button', { name: messages.codexProfileCopyComparison }));
@@ -335,7 +361,7 @@ describe('IT-approved Codex settings', () => {
     await user.click(await hints.findByRole('button', { name: t.requestGuideTitle }));
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
     expect(hints.getByText(t.requestGuideCodex)).toBeVisible();
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
     expect(hints.queryByRole('button', { name: t.codexProfileCopy })).toBeNull();
     const key = query.getQueryCache().findAll({ queryKey: ['shared-service-listing', employee], type: 'active' })[0]?.queryKey;
     expect(key).toBeDefined();
@@ -357,7 +383,7 @@ describe('IT-approved Codex settings', () => {
     const hints = await selectListing(user);
     await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
     expect(hints.queryByRole('button', { name: t.codexProfileCopyComparison })).toBeNull();
     expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
   });
@@ -369,7 +395,7 @@ describe('IT-approved Codex settings', () => {
     const hints = await selectListing(user);
     await user.click(await hints.findByRole('button', { name: t.newRequestGuideTitle }));
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
     expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
   });
 
@@ -383,7 +409,7 @@ describe('IT-approved Codex settings', () => {
     const first = (await hints.findAllByRole('button', { name: t.resumeGuideTitle }))[0];
     await user.click(first);
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
     expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
   });
 
@@ -428,7 +454,7 @@ describe('IT-approved Codex settings', () => {
     expect(write).not.toHaveBeenCalled();
     await user.click(await hints.findByRole('button', { name: t.newRequestGuideTitle }, { timeout: 2_500 }));
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
     expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
   });
 
@@ -464,7 +490,7 @@ describe('IT-approved Codex settings', () => {
     if (outcome === 'withdrawn') {
       await user.click(await hints.findByRole('button', { name: t.newRequestGuideTitle }));
       await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
-      expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+      expect(hints.getByText(genericLogin)).toBeVisible();
     } else expect(await hints.findByRole('button', { name: t.confirmedGuideTitle })).toBeVisible();
     expect(hints.queryByText(/mcp_oauth_callback_port/)).toBeNull();
     expect(write).not.toHaveBeenCalled();
@@ -631,7 +657,7 @@ describe('Starting a request for a shared service', () => {
     await user.click(await hints.findByRole('button', { name: t.requestGuideTitle }));
     expect(hints.getByText(endpoint)).toBeVisible();
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
     const queue = within(screen.getByRole('region', { name: requests.sent }));
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -643,7 +669,7 @@ describe('Starting a request for a shared service', () => {
       expect(screen.queryByText(endpoint)).toBeNull();
       expect(screen.queryByText(t.requestGuideCodex)).toBeNull();
       expect(screen.queryByText(t.codexWorkGuideTitle)).toBeNull();
-      expect(screen.queryByText('codex mcp login <name>')).toBeNull();
+      expect(screen.queryByText(genericLogin)).toBeNull();
       expect(screen.queryByText(t.requestGuideConsentOnly)).toBeNull();
     } finally {
       release();
@@ -1173,7 +1199,7 @@ describe('Returning to the registered app after approval', () => {
     await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
     expect(hints.getByText(endpoint)).toBeVisible();
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
     const write = vi.spyOn(navigator.clipboard, 'writeText');
     clock.mockReturnValue(now + 61_000);
     // The clipboard action may occur before the next render from the one-second UI clock.
@@ -1186,7 +1212,7 @@ describe('Returning to the registered app after approval', () => {
     expect(hints.queryByRole('button', { name: t.requestGuideCopyAddress })).toBeNull();
     expect(hints.queryByText(endpoint)).toBeNull();
     expect(hints.queryByText(t.codexWorkGuideTitle)).toBeNull();
-    expect(hints.queryByText('codex mcp login <name>')).toBeNull();
+    expect(hints.queryByText(genericLogin)).toBeNull();
     expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
   });
 
@@ -1197,7 +1223,7 @@ describe('Returning to the registered app after approval', () => {
     const hints = await selectListing(user);
     await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
     const queue = within(screen.getByRole('region', { name: requests.sent }));
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -1211,7 +1237,7 @@ describe('Returning to the registered app after approval', () => {
       expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
       expect(screen.queryByText(endpoint)).toBeNull();
       expect(screen.queryByText(t.codexWorkGuideTitle)).toBeNull();
-      expect(screen.queryByText('codex mcp login <name>')).toBeNull();
+      expect(screen.queryByText(genericLogin)).toBeNull();
     } finally {
       release();
     }
@@ -1283,7 +1309,7 @@ describe('Returning to the registered app after approval', () => {
     const hints = await selectListing(user);
     await user.click(await hints.findByRole('button', { name: t.resumeGuideTitle }));
     await user.click(hints.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
-    expect(hints.getByText('codex mcp login <name>')).toBeVisible();
+    expect(hints.getByText(genericLogin)).toBeVisible();
     expect(hints.getByText(endpoint)).toBeVisible();
     await user.click(hints.getByRole('button', { name: t.confirmedGuideTitle }));
     expect(hints.getByText(t.confirmedAppRecovery)).toBeVisible();
@@ -1292,7 +1318,7 @@ describe('Returning to the registered app after approval', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull());
     expect(screen.queryByText(endpoint)).toBeNull();
     expect(screen.queryByText(t.codexWorkGuideTitle)).toBeNull();
-    expect(screen.queryByText('codex mcp login <name>')).toBeNull();
+    expect(screen.queryByText(genericLogin)).toBeNull();
     expect(screen.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
     expect(screen.queryByText(t.confirmedAppRecovery)).toBeNull();
     expect(window.sessionStorage.getItem('korat:catalog-return')).toBeNull();
