@@ -608,8 +608,8 @@ function RequestsForAccount({
             const hint = receipt ? undefined : requestHint(row, direction, now);
             const attempt = !receipt && !query.data?.registrationChanged
               ? connectionAttemptHint(row, direction, accountId, now) : undefined;
-            const hintMessage = direction === 'received' && hint === 'confirmationUnavailable'
-              ? t.ownerConfirmationUnavailable : hint && t[hint];
+            const ownerUnavailableHint = direction === 'received' && hint === 'confirmationUnavailable';
+            const hintMessage = ownerUnavailableHint ? t.ownerConfirmationUnavailable : hint && t[hint];
             const nameKey = direction === 'received' ? employeeNameKey(row) : row.employeeId;
             const showEmployeeName = nameKey !== row.employeeId;
             const showEmployeeId = staleOwnerReceipt || !showEmployeeName || (employeeIdsByName.get(nameKey)?.size ?? 0) > 1;
@@ -671,6 +671,9 @@ function RequestsForAccount({
                   </summary>
                   <div className="space-y-3 border-t border-border px-3 py-3 sm:px-4">
                     {hint === 'confirmationRecorded' && navigation}
+                    {ownerUnavailableHint && (
+                      <p className="text-sm text-muted-foreground wrap-anywhere">{t.ownerSourceCheck}</p>
+                    )}
                     <RequestFacts request={row} withdrawalMessage={check && t[check]} />
                     <div className="flex flex-wrap gap-2">
                       {employeeReviewEnabled && !receipt && canCheckPermission(row, accountId, now) && (

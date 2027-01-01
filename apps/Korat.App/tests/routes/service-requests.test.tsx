@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { setLanguage, type Locale } from '@/i18n';
+import { publicationMessages } from '@/i18n/publication';
 import { serviceRequestMessages } from '@/i18n/serviceRequests';
 import { serviceRequestsKey, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { queryKeys } from '@/lib/queryKeys';
@@ -30,6 +31,7 @@ const confirmedAppCheck = 'Check whether the service works in that app. If it do
 const otherRequestConfirmed = 'Another request for this service is already confirmed in this app. It won’t be replaced automatically.';
 const confirmationUnavailable = 'This request can’t be confirmed in the app yet.';
 const employeeConfirmationUnavailable = `${confirmationUnavailable} Ask your administrator to check the app registration and exact return address.`;
+const ownerSourceCheck = /Source version/;
 
 function request(overrides: Partial<ServiceRequestDto> = {}): ServiceRequestDto {
   const now = Date.now();
@@ -1238,6 +1240,15 @@ describe('employee and owner service requests', () => {
       : 'Esta solicitud aún no se puede confirmar en la aplicación.')).toBeVisible();
     act(() => setLanguage('en'));
 
+    await fixture.user.click(unavailableSummary);
+    const details = within(unavailableSummary.parentElement!);
+    expect(within(unavailableSummary).queryByText(ownerSourceCheck)).not.toBeInTheDocument();
+    if (role === 'received') expect(details.getByText(ownerSourceCheck)).toBeVisible();
+    else {
+      expect(details.queryByText(ownerSourceCheck)).not.toBeInTheDocument();
+      expect(details.getByRole('button', { name: 'Withdraw request' })).toBeVisible();
+    }
+    const reads = fixture.reads.mock.calls.length;
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(expiresAt));
     await waitFor(() => {
       expect(otherSummary).toHaveTextContent('Expired');
@@ -1245,7 +1256,62 @@ describe('employee and owner service requests', () => {
     }, { timeout: 2_000 });
     expect(within(otherSummary).queryByText(otherRequestConfirmed)).not.toBeInTheDocument();
     expect(within(unavailableSummary).queryByText(unavailableMessage)).not.toBeInTheDocument();
+    expect(details.queryByText(ownerSourceCheck)).not.toBeInTheDocument();
     expect(within(confirmedSummary).getByText(confirmationRecorded)).toBeVisible();
+    expect(fixture.reads).toHaveBeenCalledTimes(reads);
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('keeps the source check with the exact owner request and out of the decision dialog', async () => {
+    const row = request({ status: 'approved', confirmation: 'unavailable', canRevokeApproval: true });
+    const others = [
+      { confirmation: 'confirmed' }, { confirmation: 'returnToApp' }, { confirmation: 'otherConfirmed' },
+      { confirmation: null }, { withdrawalCheck: 'pending' }, { status: 'withdrawn' }, { status: 'pending' },
+    ] as const;
+    const namesakes = others.map((fields, index) => request({
+      ...row, id: `44000000-1111-4111-a111-${111111111120 + index}`,
+      publicationId: `66000000-1111-4111-a111-${111111111120 + index}`, ...fields,
+    }));
+    const fixture = renderRequests('received', [...namesakes, row]);
+    const selected = await summary(receivedHeading, row.id);
+    await fixture.user.click(selected);
+    const details = within(selected.parentElement!);
+    expect(details.getByText(row.publicationId)).toBeVisible();
+    expect(details.getByText(row.revision)).toBeVisible();
+    expect(details.queryByRole('link')).not.toBeInTheDocument();
+    for (const locale of ['en', 'ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      const guidance = serviceRequestMessages[locale].ownerSourceCheck;
+      expect(details.getByText(guidance)).toBeVisible();
+      expect(guidance).toContain(publicationMessages[locale].sourceVersion);
+      expect(screen.getAllByText(guidance)).toHaveLength(1);
+      expect(within(selected).queryByText(guidance)).not.toBeInTheDocument();
+    }
+    act(() => setLanguage('en'));
+    await fixture.user.click(details.getByRole('button', { name: 'Revoke approval' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(confirmationUnavailable)).toBeVisible();
+    expect(dialog.queryByText(ownerSourceCheck)).not.toBeInTheDocument();
+    await fixture.user.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(details.getByText(ownerSourceCheck)).toBeVisible();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('keeps the owner check independent of a changed registration in the owner’s sent requests', async () => {
+    const row = request({ status: 'approved', confirmation: 'unavailable' });
+    const fixture = renderRequests('received', [row]);
+    await fixture.user.click(await summary(receivedHeading, row.id));
+    expect(screen.getByText(ownerSourceCheck)).toBeVisible();
+    fixture.response.registrationChanged = true;
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    const refreshed = await summary(receivedHeading, row.id);
+    await fixture.user.click(refreshed);
+    expect(within(refreshed).getByText(confirmationUnavailable)).toBeVisible();
+    expect(within(refreshed.parentElement!).getByText(ownerSourceCheck)).toBeVisible();
+    fixture.response.received = [{ ...row, confirmation: 'returnToApp' }];
+    await fixture.user.click(screen.getByRole('button', { name: 'Refresh requests' }));
+    expect(await summary(receivedHeading, row.id)).toHaveTextContent(ownerNextStep);
+    expect(screen.queryByText(ownerSourceCheck)).not.toBeInTheDocument();
     expect(fixture.calls).toEqual([]);
   });
 

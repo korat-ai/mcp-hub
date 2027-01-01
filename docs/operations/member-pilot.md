@@ -38,17 +38,32 @@ to obtain a current publication for that employee.
 | `Organizations:MemberExpiryEnabled` | `true` to schedule the expiry worker |
 | `Organizations:MemberRecoveryEnabled` and `Organizations:MemberCompletionEnabled` | `true` for scheduled invalidation and its completion checks |
 | `Organizations:MemberHttpCoverageEnabled` | `true` to record new member HTTP work |
-| `Organizations:MemberPilot:OrganizationId` and `Organizations:MemberPilot:SourceRevision` | Nonzero GUIDs for the organization and the reviewed source revision |
+| `Organizations:MemberPilot:OrganizationId` and `Organizations:MemberPilot:SourceRevision` | Nonzero GUIDs for the organization and the **Source version** from the matching Space |
 | `Organizations:MemberPilot:SpaceId` and `Organizations:MemberPilot:ServerId` | Exact Space and MCP server IDs |
 | `Organizations:MemberPilot:ClientId` | Exact configured `Korat:Cloud:SpaceMcpOAuth:ClientId` |
 | `Organizations:MemberPilot:RedirectUri` | One literal entry in `Korat:Cloud:SpaceMcpOAuth:RedirectUris` with no user information or fragment |
 | `Organizations:MemberPilot:Enabled` | `true` only after preparing the isolated installation. Defaults to off. |
 
-For the approved source, use `serverId` and `sourceRevision` from the owner’s
-source list under **Account → Team sharing → Services**. In the management
-response for `GET /api/organization-sharing/services` these are in
-`managed[].sources[]`. The request card’s **Reviewed revision** identifies
-the reviewed publication candidate.
+Match the approved publication to its source before enabling the pilot.
+The owner can do this before anyone requests access.
+
+1. In **Account → Team sharing**, find the intended Space by its Space ID.
+   Under **Services → Review workflow**, check the **Space binding ID** and
+   recipient on the approved publication. For the two-employee check, expect
+   a different **Publication ID** for each employee, the same Space binding
+   and the same **Source version**.
+2. In the owner’s management response to `GET /api/organization-sharing/services`,
+   match `managed[].bindingId` to that Space binding. Use `serverId` and
+   `sourceRevision` from the same entry in its `sources` list. Verify the
+   source version against each approved publication in the check. Stop if
+   the match is missing or ambiguous. Service names alone can repeat.
+
+If the app cannot confirm an approved request, match its **Publication
+reference** to the **Publication ID** in **Review workflow**. The request’s
+**Reviewed revision** identifies the publication candidate. Putting it in
+`Organizations:MemberPilot:SourceRevision` can let startup succeed while
+neither employee can confirm. Also check the app registration and exact
+return address. The unavailable message alone does not identify the cause.
 
 Use double underscores in environment variable names, for example
 `Organizations__MemberPilot__Enabled`. Startup checks the pilot settings,
