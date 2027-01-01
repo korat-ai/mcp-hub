@@ -108,6 +108,46 @@ outcome is unknown after interruption. It proves neither a crash nor receipt
 by the employee. Preserve the original decision and follow the escalation
 steps below. Never replay the action or its reply to test delivery.
 
+## Age a claimed transfer that has no completion record
+
+For a case with an outstanding transfer, run the
+[transfer inventory](../../operations/employee/action-transfer-inventory.sql)
+in the same private psql session before `\q`. Keep the verified organization
+and original activation, including after revocation. This requires the same
+read permissions as the receiver inventory. If unavailable, escalate.
+
+```text
+\i operations/employee/action-transfer-inventory.sql
+```
+
+The seven fields share one snapshot. Compare times within this report.
+Other reports can observe a different moment.
+
+- `open_claimed_transfers` counts unfinished restricted action transfers
+  claimed for this approval. It excludes reservations without a claim,
+  ordinary messages and finished transfers.
+- `oldest_claimed_at` is the earliest claim in that set. Subtract it from
+  this statement's `as_of` (UTC) to estimate the oldest wait. A reservation
+  can predate the claim. When that transfer finishes, the next oldest
+  remaining claim sets the age. An empty set has a null date. Escalate
+  if the displayed minimum is later than the snapshot. A single minimum
+  cannot reveal clock discrepancies in every other row.
+- `invoked_receivers` and `oldest_receiver_invoked_at` cover recorded
+  invocations without a recorded return. `returned_receivers` and
+  `oldest_receiver_returned_at` cover recorded returns, including explicit
+  declines. Each date is the earliest in its own group. Subtracting them
+  cannot measure callback duration.
+
+Both groups require a returned publication for the same start,
+publication reservation and reply. An open claim can have neither
+date, even if a receiver returned before the publication did. No row means the original case could not be
+matched. Zero claims leave the other removal checks in force.
+
+A missing completion can persist after the receiver drains. Treat delivery
+as unknown even when a return is recorded. Preserve the evidence and
+escalate. Never replay the action or its reply, or mark removal complete
+on the basis of a snapshot or elapsed time.
+
 ## Stop and escalate
 
 - On missing target, missing schema, unknown writer version, timeout, or
