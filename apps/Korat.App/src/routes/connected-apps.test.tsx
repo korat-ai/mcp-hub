@@ -204,6 +204,50 @@ describe('Connected apps', () => {
     expect(screen.getByText(accessMessages.en.noAppMatches)).toBeVisible();
   });
 
+  it('finds both registrations with copied direction marks and reviews only the chosen IDs', async () => {
+    const first = { ...primary, clientDisplayName: 'Atlas', spaceName: 'Payments' };
+    const second = { ...lookalike, clientDisplayName: 'At\u200Elas', spaceName: 'Pay\u200Fments' };
+    const other = { ...first, id: 'unrelated', spaceName: 'Dispatch', spaceId: 'dispatch' };
+    listConsents.mockResolvedValue([first, other, second]);
+    const { user } = renderPage();
+
+    const search = await screen.findByRole('searchbox');
+    await user.type(search, 'atlas payments');
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    await user.clear(search);
+    await user.paste('\u2068Atlas\u2069 \u061CPayments');
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    expect(listConsents.mock.calls).toEqual([[]]);
+
+    await user.type(search, ' ' + second.clientId);
+    const row = screen.getByRole('listitem');
+    expect(within(row).getByText(second.clientId)).toBeVisible();
+    await user.click(within(row).getByRole('button', rowAction));
+    const dialog = within(await screen.findByRole('dialog'));
+    for (const label of [second.clientDisplayName, second.clientId, second.spaceName, second.spaceId]) {
+      expect(dialog.getByText(label)).toBeVisible();
+    }
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(revokeConsent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    // A direction mark between accents must not prevent canonical reordering before uppercasing.
+    { query: 'ᾴ', match: 'α\u0345\u200E\u0301', other: 'ΑΊ' },
+    { query: '👩💻', match: '👩💻', other: '👩\u200D💻' },
+    { query: 'نیم', match: 'نیم', other: 'نی\u200Cم' },
+  ])('matches pasted $query while preserving meaningful joiners and accents', async ({ query, match, other }) => {
+    listConsents.mockResolvedValue([
+      { ...primary, clientDisplayName: match }, { ...lookalike, clientDisplayName: other },
+    ]);
+    const { user } = renderPage();
+    await user.click(await screen.findByRole('searchbox'));
+    await user.paste(query);
+    expect(within(screen.getByRole('listitem')).getByText(primary.clientId)).toBeVisible();
+    expect(revokeConsent).not.toHaveBeenCalled();
+  });
+
   it('reviews only the consent selected in the filtered list and never retargets it after a refresh', async () => {
     const replacement = { ...primary, id: 'consent-replacement' };
     listConsents.mockResolvedValue([lookalike, primary]);
