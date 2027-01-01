@@ -70,7 +70,8 @@ def verify_read(response, receipt, *, stamped=False):
 
 
 def verify_unavailable(response):
-    require(response.get("isError") is True and response.get("structuredContent") is None
+    require(isinstance(response, dict) and set(response) <= {"isError", "content", "_meta", "structuredContent"}
+            and response.get("isError") is True and response.get("structuredContent") is None
             and response.get("_meta") is None and response.get("content") == [
                 {"type": "text", "text": runbooks_http.UNAVAILABLE}
             ], "Expected only the explicit unavailable result.")
