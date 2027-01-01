@@ -257,6 +257,33 @@ describe('Space owner approval revocation', () => {
     expect(fixture.calls).toHaveLength(1);
   });
 
+  it('keeps the original publication visible if the owner receives a mismatched revocation response', async () => {
+    const selected = approved({ organizationName: 'Release · Operations', spaceName: 'Team' });
+    const peer = approved({
+      id: '44000000-1111-4111-a111-111111111112', publicationId: '66000000-1111-4111-a111-111111111112',
+      organizationName: 'Release', spaceName: 'Operations · Team',
+    });
+    const fixture = renderRequests('received', [selected, peer]);
+    const dialog = await openDialog(fixture, selected.id, receivedHeading, ownerAction);
+    expect(within(dialog).getByText(selected.publicationId)).toBeVisible();
+    fixture.decision.mockImplementationOnce(() => {
+      fixture.response.received = [peer, { ...revoked(selected), name: 'Replacement', publicationId: peer.publicationId }];
+      return new HttpResponse(null, { status: 204 });
+    });
+    await fixture.user.click(within(dialog).getByRole('button', { name: ownerAction }));
+    expect(await screen.findByText(serviceRequestMessages.en.approvalRevoked)).toBeVisible();
+    const original = await summary(receivedHeading, selected.id);
+    expect(original).toHaveTextContent(serviceRequestMessages.en.revocationAwaitingRead);
+    expect(original).toHaveTextContent(selected.name);
+    expect(original).not.toHaveTextContent('Replacement');
+    expect(original).toHaveTextContent(selected.publicationId);
+    expect(original).not.toHaveTextContent(peer.publicationId);
+    const other = await summary(receivedHeading, peer.id);
+    expect(other).toHaveTextContent(peer.publicationId);
+    expect(other).toHaveTextContent(serviceRequestMessages.en.approved);
+    expect(fixture.calls.map(call => call.id)).toEqual([selected.id]);
+  });
+
   it('recognizes visually matching application names and equivalent employee account IDs', async () => {
     const first = approved({ clientName: 'Synthetic José\u200b' });
     const second = approved({
@@ -487,6 +514,7 @@ describe('Space owner approval revocation', () => {
 
   it.each([
     { version: newerVersion }, { canRevokeApproval: undefined }, { offlineAccess: true }, { clientId: 'changed-app' },
+    { publicationId: '66000000-1111-4111-a111-111111111112' },
     { employeeId: otherAccount }, { employeeName: 'Sam Renamed' }, { spaceName: 'Operations Renamed' },
     { confirmation: 'returnToApp' }, { status: 'withdrawn' }, { expiresAt: new Date(Date.now() - 1_000).toISOString() },
   ] satisfies Partial<ServiceRequestDto>[])('revalidates the selected approval before posting (%j)', async fields => {
@@ -811,6 +839,44 @@ describe('withdrawal check in the original request details', () => {
 });
 
 describe('employee and owner service requests', () => {
+  it.each(['sent', 'received'] as const)('distinguishes visually identical %s publications before opening a request', async role => {
+    const first = request({ name: 'Release Rollback', organizationName: 'José' });
+    const second = request({
+      ...first, id: '44000000-1111-4111-a111-111111111112', publicationId: '66000000-1111-4111-a111-111111111112',
+      name: 'Release  Rollback', organizationName: 'Jose\u0301', spaceName: 'Team\u200e Operations', clientName: 'Synthetic  Console',
+    });
+    const other = request({
+      ...first, id: '44000000-1111-4111-a111-111111111113', spaceName: 'Another Space',
+    });
+    const fixture = renderRequests(role, [first, other, second]);
+    const heading = role === 'sent' ? sentHeading : receivedHeading;
+    for (const row of [first, second]) {
+      const item = await summary(heading, row.id);
+      expect(item.parentElement).not.toHaveAttribute('open');
+      expect(within(item).getByText(row.id)).toBeVisible();
+      expect(item).toHaveTextContent(serviceRequestMessages.en.publication);
+      expect(within(item).getByText(row.publicationId)).toBeVisible();
+      expect(item).not.toHaveTextContent(row === first ? second.publicationId : first.publicationId);
+      expect(item).not.toHaveTextContent(row.clientId);
+    }
+    const distinct = await summary(heading, other.id);
+    expect(distinct).not.toHaveTextContent(other.id);
+    expect(distinct).not.toHaveTextContent(other.publicationId);
+    fixture.response[role] = [{ ...second, publicationId: first.publicationId }, first];
+    await fixture.user.click(screen.getByRole('button', { name: serviceRequestMessages.en.refresh }));
+    await waitFor(() => {
+      const pane = screen.getByRole('region', { name: heading });
+      expect(Array.from(pane.querySelectorAll('[data-request-id]'), item => item.getAttribute('data-request-id')))
+        .toEqual([second.id, first.id]);
+    });
+    for (const row of [first, second]) {
+      const item = await summary(heading, row.id);
+      expect(item).toHaveTextContent(row.id);
+      expect(item).not.toHaveTextContent(serviceRequestMessages.en.publication);
+    }
+    expect(fixture.calls).toEqual([]);
+  });
+
   it.each([
     ['sent', sentHeading, false],
     ['sent', sentHeading, true],
@@ -832,8 +898,13 @@ describe('employee and owner service requests', () => {
       const disclosure = await summary(heading, row.id);
       const details = disclosure.parentElement!;
       expect(details).not.toHaveAttribute('open');
-      if (repeated) expect(disclosure).toHaveTextContent(row.id);
-      else expect(disclosure).not.toHaveTextContent(row.id);
+      if (repeated) {
+        expect(disclosure).toHaveTextContent(row.id);
+        expect(disclosure).toHaveTextContent(row.publicationId);
+      } else {
+        expect(disclosure).not.toHaveTextContent(row.id);
+        expect(disclosure).not.toHaveTextContent(row.publicationId);
+      }
       await fixture.user.click(disclosure);
       expect(details).toHaveAttribute('open');
       const facts = within(details.querySelector('dl')!);
@@ -1497,10 +1568,13 @@ describe('employee and owner service requests', () => {
     }));
     const fixture = renderRequests('received', [...namesakes, row]);
     const selected = await summary(receivedHeading, row.id);
+    expect(within(selected).getByText(row.publicationId)).toBeVisible();
+    expect(within(selected).queryByText(row.revision)).toBeNull();
     await fixture.user.click(selected);
     const details = within(selected.parentElement!);
-    expect(details.getByText(row.publicationId)).toBeVisible();
-    expect(details.getByText(row.revision)).toBeVisible();
+    const facts = within(selected.parentElement!.querySelector('dl')!);
+    expect(facts.getByText(row.publicationId)).toBeVisible();
+    expect(facts.getByText(row.revision)).toBeVisible();
     expect(details.queryByRole('link')).not.toBeInTheDocument();
     for (const locale of ['en', 'ru', 'es'] as const) {
       act(() => setLanguage(locale));
