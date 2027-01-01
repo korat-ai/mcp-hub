@@ -134,6 +134,12 @@ export function useCatalog(accountId: string, refreshOnFocus: boolean) {
   });
 }
 
+// Ignore copied direction marks and text/emoji presentation selectors for
+// comparison only. Joiners can change a word or an emoji, so keep them.
+export function catalogLabelKey(text: string) {
+  return visibleName(text.replace(/[\u061C\u200E\u200F]|\uFE0E|\uFE0F/gu, ''));
+}
+
 export function catalogEntries({ owned, shared }: CatalogDto): CatalogEntry[] {
   const entries: CatalogEntry[] = owned.services.map(({ id, name, mode, action }) => {
     const base = { key: `owned:${id}`, name, spaceName: owned.spaceName, mode };
@@ -148,7 +154,7 @@ export function catalogEntries({ owned, shared }: CatalogDto): CatalogEntry[] {
   // Use the same eight-hex or full reference as the application's review form.
   const repeated = new Set<string>();
   const seen = new Set<string>();
-  const label = (name: string, space: string) => JSON.stringify([visibleName(name), visibleName(space)]);
+  const label = (name: string, space: string) => JSON.stringify([catalogLabelKey(name), catalogLabelKey(space)]);
   for (const { id, name, spaceName } of shared.services) {
     for (const key of [label(name, spaceName), id.slice(0, 8).toLowerCase()]) {
       if (seen.has(key)) repeated.add(key);

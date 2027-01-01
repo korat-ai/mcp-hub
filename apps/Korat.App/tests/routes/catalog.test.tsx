@@ -183,6 +183,53 @@ describe('shared catalog request guidance', () => {
     expect(details().queryByText(ref(sameId))).toBeNull();
   });
 
+  it('keeps requests with the right publication when only presentation marks distinguish the labels', async () => {
+    const data = fullCatalog();
+    const marked = { ...data.shared.services[0], id: otherId, name: 'Release Roll\uFE0Eback', spaceName: 'Release Spa\uFE0Fce' };
+    data.shared.services[1] = marked;
+    const read = vi.fn(() => HttpResponse.json(listing(otherId, marked)));
+    server.use(http.get(path, () => HttpResponse.json(data)), http.get(listingPath(otherId), read));
+    const { user } = renderCatalog({ serviceRequests: () => serviceQueue([
+      serviceRequest(1, { status: 'withdrawn', confirmation: null, withdrawalCheck: 'completed' }),
+      serviceRequest(2, { name: marked.name, spaceName: marked.spaceName, publicationId: marked.id, confirmation: 'confirmed' }),
+    ]) });
+    const shared = within(await screen.findByRole('region', { name: catalogText.shared }));
+    const ref = (id: string) => id.replaceAll('-', '');
+    expect(shared.getByRole('button', { name: new RegExp(ref(sameId)) })).toBeVisible();
+    await user.type(screen.getByRole('searchbox'), 'rollback space');
+    expect(shared.getAllByRole('button')).toHaveLength(2);
+    const target = shared.getByRole('button', { name: new RegExp(ref(marked.id)) });
+    expect(target.textContent).toContain(marked.name);
+    expect(target.textContent).toContain(marked.spaceName);
+    expect(read).not.toHaveBeenCalled();
+    await user.click(target);
+    const hints = await findRequestHints();
+    expect(await hints.findByText(requestText.approved)).toBeVisible();
+    expect(hints.queryByText(requestText.withdrawn)).toBeNull();
+    expect(details().getByText(ref(marked.id))).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['👩\u200D💻', '👩💻'],
+    ['می\u200Cروم', 'میروم'],
+  ])('keeps meaningful joiners when searching for %s', async (name, other) => {
+    const data = emptyCatalog();
+    data.shared.services = [
+      { id: sameId, name, spaceName, mode: 'anonymousHttp' },
+      { id: otherId, name: other, spaceName, mode: 'anonymousHttp' },
+    ];
+    server.use(http.get(path, () => HttpResponse.json(data)));
+    const { user } = renderCatalog();
+    const shared = within(await screen.findByRole('region', { name: catalogText.shared }));
+    expect(shared.getAllByRole('button')).toHaveLength(2);
+    expect(shared.queryAllByText(requestText.publication, { exact: false })).toHaveLength(0);
+    await user.click(screen.getByRole('searchbox'));
+    await user.paste(name);
+    expect(shared.getByRole('button').textContent).toContain(name);
+    expect(shared.queryByText(other)).toBeNull();
+  });
+
   it('distinguishes matching display labels even when the browser collapses whitespace', async () => {
     const data = fullCatalog();
     data.shared.services[1] = { ...data.shared.services[0], id: otherId, name: 'Release  Rollback', spaceName: ' Release Space ' };
@@ -242,7 +289,8 @@ describe('shared catalog request guidance', () => {
     server.use(http.get(path, () => HttpResponse.json(data)));
     const { user } = renderCatalog();
     const search = await screen.findByRole('searchbox', { name: catalogText.search });
-    for (const term of ['rollback release', 'CAFÉ rollback release', 'Cafe\u0301 Roll\u00adback \ufeffRelease\u2060']) {
+    for (const term of ['rollback release', 'CAFÉ rollback release', 'Cafe\u0301 Roll\u00adback \ufeffRelease\u2060',
+      'Caf\uFE0Eé roll\u200Eback rele\uFE0Fase', 'Caf\u200Fé roll\u061Cback release']) {
       await user.clear(search);
       await user.type(search, term);
       expect(search).toHaveValue(term);
