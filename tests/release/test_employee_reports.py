@@ -125,6 +125,9 @@ ASSIGNMENT_EXPECTED = {
         "(fixedUrl: False)", "(fixedUrl: True)",
     ),
     "AssignmentRetirementPreservesColleaguePersonalSpaceAndOtherOrganization": ("",),
+    "InvalidationCompletionHostedRequiresExplicitOptInAfterOwnerClosesAssignment": (
+        "(enabled: False)", "(enabled: True)",
+    ),
     "LiveDirectoryExpiryRemovalOrSuspensionAndRejoinNeverRestoreAnOldGeneration": (
         "(suspended: False)", "(suspended: True)",
     ),
@@ -136,6 +139,9 @@ OWNER_REVOCATION_EXPECTED = {
     "OwnerRevocationRetiresTheConfirmationCommittedWhileItWaited": ("",),
     "OwnerRevocationRequiresCurrentOwnerAndApprovedVersion": ("",),
     "OwnerRevocationBeforeConfirmationRejectsOldFormAndAllowsFreshApproval": ("",),
+    "OwnerRevocationCompletionAfterRestartPreservesFreshApproval": (
+        "(reapproveBeforeCheckpoint: False)", "(reapproveBeforeCheckpoint: True)",
+    ),
     "OwnerRevocationRejectsStaleAuthority": (
         '(changed: "publication")', '(changed: "recipient")', '(changed: "registration")',
     ),
