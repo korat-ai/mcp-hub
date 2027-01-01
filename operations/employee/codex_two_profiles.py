@@ -1,4 +1,4 @@
-"""Rehearse two installed Codex clients losing one synthetic tool together."""
+"""Rehearse one or both installed Codex clients losing a synthetic tool."""
 
 from contextlib import ExitStack
 import json
@@ -92,28 +92,36 @@ class Profile:
         self.verify()
 
 
-def exercise(profiles, *, second_first):
+def start_readers(profiles, stack, rows, *, both_visible):
     seen = set()
+    slots = (profiles.first, profiles.second, profiles.owner)
+    require(len({s.url for s in slots}) == 1 and tuple(s.reader for s in slots) == ("first", "second", "marina"),
+            "Expected three test slots on the same URL.")
+    readers = [Profile(s, stack, seen) for s in slots]
+    require(len({r.path for r in readers}) == 3, "Expected distinct temporary profiles.")
+    if both_visible:
+        profiles.show_second.set()
+    for reader in readers:
+        reader.open(both_visible or reader.slot is not profiles.second)
+    require(len({r.client.process.pid for r in readers}) == 3, "Expected distinct installed clients.")
+
+    def call(phase, reader, available, *, stopped=None):
+        reader.call(available)
+        for active in readers:
+            active.verify()
+            require((active.client.process.poll() is None) == (active is not stopped),
+                    "Unexpected process state during a read.")
+        rows.append([phase, reader.slot.reader, "document" if available else "unavailable"])
+
+    return readers, call
+
+
+def exercise(profiles, *, second_first):
     rows = []
     with ExitStack() as stack:
-        slots = (profiles.first, profiles.second, profiles.owner)
-        require(len({s.url for s in slots}) == 1 and tuple(s.reader for s in slots) == ("first", "second", "marina"),
-                "Expected three test slots on the same URL.")
-        a, b, owner = readers = [Profile(s, stack, seen) for s in slots]
-        require(len({r.path for r in readers}) == 3, "Expected distinct temporary profiles.")
+        readers, call = start_readers(profiles, stack, rows, both_visible=False)
+        a, b, owner = readers
         order = (b, a) if second_first else (a, b)
-
-        def call(phase, reader, available, *, stopped=None):
-            reader.call(available)
-            for active in readers:
-                active.verify()
-                require((active.client.process.poll() is None) == (active is not stopped),
-                        "Unexpected process state during a read.")
-            rows.append([phase, reader.slot.reader, "document" if available else "unavailable"])
-
-        for r in readers:
-            r.open(r is not b)
-        require(len({r.client.process.pid for r in readers}) == 3, "Expected distinct installed clients.")
         call("initial", a, True)
         call("initial", b, False)
         call("initial", owner, True)
@@ -156,9 +164,114 @@ def run(*, second_first=False):
             "title": fixture.load_contract()["result"]["title"], "attempts": rows}
 
 
-def main():
+def run_selective(selected, decide):
+    """Use the confirmed reader, never the row position, to change the example."""
+    require(selected in ("first", "second"), "Expected a reader to withdraw.")
+    rows = []
+    with fixture.two_profile_fixture() as profiles, ExitStack() as stack:
+        readers, call = start_readers(profiles, stack, rows, both_visible=True)
+        target = next(r for r in readers if r.slot.reader == selected)
+        original = {r: (r.client.process, r.thread) for r in readers}
+
+        def sample(phase, *, withdrawn=False, stopped=None):
+            for r in readers:
+                if r is stopped:
+                    continue
+                if phase != "restart" or r is not target:
+                    process, thread = original[r]
+                    require(r.client.process is process and r.thread == thread, "Unexpected reconnection.")
+                call(phase, r, not withdrawn or r is not target, stopped=stopped)
+
+        sample("initial")
+        require(decide("cancel") is None, "Cancellation changed the selection.")
+        sample("cancelled")
+        confirmed = decide("confirm")
+        require(confirmed == selected, "Expected confirmation for the selected reader.")
+        profiles.hide_one(confirmed)
+        sample("beforeRefresh", withdrawn=True)
+        for reader in readers:
+            reader.refresh(reader is not target)
+        sample("afterRefresh", withdrawn=True)
+        target.process.close()
+        sample("stopped", withdrawn=True, stopped=target)
+        target.open(False)
+        require(target.client.process is not original[target][0], "Expected a new process.")
+        sample("restart", withdrawn=True)
+    for r in readers:
+        r.verify()
+        require(not r.path.exists(), "Temporary profile still present.")
+        require((len(r.tags), r.reads) == ((5, 2) if r is target else (6, 6)), "Incomplete selective run.")
+    return {"version": check.VERSION, "directFixture": True, "signIn": False, "withdrawn": confirmed,
+            "title": fixture.load_contract()["result"]["title"], "attempts": rows}
+
+
+def run_replacement(decide):
+    """Withdraw first, approve second, and activate second on separate decisions."""
+    rows = []
+    with fixture.two_profile_fixture() as profiles, ExitStack() as stack:
+        readers, call = start_readers(profiles, stack, rows, both_visible=False)
+        first, second, owner = readers
+        original = {r: (r.client.process, r.thread) for r in readers}
+
+        def sample(phase, first_available, second_available, *, stopped=None):
+            for reader, available in zip(readers, (first_available, second_available, True)):
+                if reader is stopped or (phase == "revoked" and reader is second):
+                    continue
+                if phase != "restart" or reader is not first:
+                    process, thread = original[reader]
+                    require(reader.client.process is process and reader.thread == thread, "Unexpected reconnection.")
+                call(phase, reader, available, stopped=stopped)
+
+        def decision(phase, expected):
+            selected = decide(phase)
+            require(isinstance(selected, str) and selected == expected, f"Unexpected {phase} decision.")
+            return selected
+
+        sample("initial", True, False)
+        profiles.hide_one(decision("revoke", "first"))
+        sample("revoked", False, False)
+        first.refresh(False)
+        second.refresh(False)
+        sample("refreshed", False, False)
+
+        decision("approve", "second")
+        first.refresh(False)
+        second.refresh(False)
+        sample("approved", False, False)
+
+        decision("activate", "second")
+        profiles.show_second.set()
+        first.refresh(False)
+        second.refresh(True)
+        sample("activated", False, True)
+        first.process.close()
+        sample("stopped", False, True, stopped=first)
+        first.open(False)
+        require(first.client.process is not original[first][0], "Expected a new process.")
+        sample("restart", False, True)
+    for reader in readers:
+        reader.verify()
+        require(not reader.path.exists(), "Temporary profile still present.")
+    require([(len(r.tags), r.reads) for r in readers] == [(6, 1), (6, 3), (7, 7)],
+            "Incomplete replacement run.")
+    return {"version": check.VERSION, "directFixture": True, "signIn": False,
+            "title": fixture.load_contract()["result"]["title"], "attempts": rows}
+
+
+def main(argv=()):
+    args = tuple(argv)
+    if args not in ((), ("--withdraw-one",), ("--replace-approval",)):
+        return 2
     try:
-        print(json.dumps([run(), run(second_first=True)]))
+        if args == ("--replace-approval",):
+            choices = {"revoke": "first", "approve": "second", "activate": "second"}
+            print(json.dumps(run_replacement(choices.__getitem__)))
+        elif args == ("--withdraw-one",):
+            def example(reader):
+                return run_selective(reader, lambda phase: reader if phase == "confirm" else None)
+            print(json.dumps([example("first"), example("second")]))
+        else:
+            print(json.dumps([run(), run(second_first=True)]))
     except check.CheckFailed as failure:
         print(str(failure), file=sys.stderr)
         return 1
@@ -169,6 +282,4 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 1:
-        raise SystemExit(2)
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
