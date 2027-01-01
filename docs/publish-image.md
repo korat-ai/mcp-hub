@@ -41,7 +41,10 @@ compares checkout, setup and test steps across the two workflows.
 Before transferring the image, `build` copies the entire `/app/wwwroot/app`
 directory from a stopped container into a fresh directory. The
 [catalog browser test](../apps/Korat.App/tests/browser/catalog-search.mjs)
-opens those packaged files in Chrome without rebuilding the frontend. It
+opens those packaged files in Chrome without rebuilding the frontend.
+In a fresh profile it opens the catalog before sign-in, checks the work
+account option against the simulated provider response and follows the
+link to a local stub that expects the catalog as the return path. It also
 checks search, shared service details and the access removal status. The
 version dialog must show the full reviewed commit for the frontend even when
 the simulated API reports a different commit. Missing entry assets, a stale

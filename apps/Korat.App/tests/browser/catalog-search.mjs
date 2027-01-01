@@ -246,6 +246,87 @@ async function checkVersionDialog(page, field, requests, locale) {
   assert.equal(await field.inputValue(), 'Guía Delta');
 }
 
+const workSignIn = {
+  en: 'Sign in with a work account',
+  ru: 'Войти с рабочей учётной записью',
+  es: 'Iniciar sesión con una cuenta de trabajo',
+};
+
+// Start signed out. Hold the provider response until the personal
+// sign-in choices are usable, then follow the work link only to a local stub.
+async function exerciseCatalogEntry(browser, locale, width, enabled) {
+  const context = await browser.newContext({ locale, viewport: { width, height: 844 },
+    reducedMotion: 'reduce', serviceWorkers: 'block' });
+  const requests = [], failures = [];
+  const space = '/api/space';
+  const options = '/api/auth/signin-options';
+  const query = '?' + new URLSearchParams({ returnUrl: '/app/catalog' });
+  const destination = requestOrigin + '/signin/korat' + query;
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  try {
+    await mockRequests(context, { [options]: pending }, requestOrigin, requests, failures);
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    page.on('pageerror', error => failures.push(error.message));
+    page.on('popup', () => failures.push('Unexpected popup'));
+    page.on('response', response => {
+      if (response.url() === requestOrigin + space && response.status() === 401) requests.push(space);
+    });
+    await page.route('**/*', route => {
+      const request = route.request();
+      if (request.method() === 'GET' && !request.postData()) {
+        if (request.url() === requestOrigin + space) {
+          return route.fulfill({ status: 401, json: {} });
+        }
+        if (enabled && request.url() === destination && request.isNavigationRequest()) {
+          requests.push(destination);
+          return route.fulfill({ contentType: 'text/plain', body: 'Work sign-in selected' });
+        }
+      }
+      return route.fallback();
+    });
+
+    await Promise.all([page.waitForRequest(requestOrigin + options), page.goto(requestOrigin + '/app/catalog')]);
+    const google = page.locator('a[href^="/signin/google"]');
+    const email = page.locator('input[type=email]');
+    const work = page.locator('a[href^="/signin/korat"]');
+    await google.waitFor();
+    assert.equal(page.url(), requestOrigin + '/app/signin' + query);
+    assert.equal(await page.locator('html').getAttribute('lang'), locale);
+    assert.ok(await page.locator('a[href^="/signin/github"]').isVisible());
+    assert.ok(await email.isVisible() && await email.isEnabled());
+    assert.equal(await work.count(), 0);
+    await google.focus();
+    assert.ok(await google.evaluate(element => element === document.activeElement));
+
+    const response = page.waitForResponse(requestOrigin + options);
+    release({ workSignIn: enabled });
+    assert.equal((await response).status(), 200);
+    assert.deepEqual(requests, [space, options]);
+    const label = page.getByRole('link', { name: workSignIn[locale], exact: true });
+    if (enabled) await label.waitFor();
+    else await page.waitForLoadState('networkidle');
+    assert.equal(await work.count(), enabled ? 1 : 0);
+    assert.equal(await label.count(), enabled ? 1 : 0);
+    assert.ok(await google.evaluate(element => element === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert.ok(await (enabled ? work : email).evaluate(element => element === document.activeElement));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (enabled) {
+      assert.equal(await work.evaluate(link => link.href), destination);
+      await page.keyboard.press('Enter');
+      await page.getByText('Work sign-in selected', { exact: true }).waitFor();
+      assert.equal(page.url(), destination);
+    }
+    assert.deepEqual(requests, enabled ? [space, options, destination] : [space, options]);
+    assert.deepEqual(failures, []);
+  } finally {
+    release();
+    await context.close();
+  }
+}
+
 async function exercise(browser, locale, width, scale) {
   const mobile = width < 600;
   const context = await browser.newContext({ locale, viewport: { width, height: 844 }, isMobile: mobile,
@@ -1409,6 +1490,14 @@ async function exerciseActionMetadata(browser, width, scale, separateTitles, fie
 const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'] });
 const failed = [];
 try {
+  for (const locale of Object.keys(languages)) for (const width of [320, 1280]) {
+    for (const enabled of [false, true]) {
+      const title = `Catalog entry · ${locale} · ${width}px · work sign-in ${enabled ? 'on' : 'off'}`;
+      console.log(title);
+      try { await exerciseCatalogEntry(browser, locale, width, enabled); }
+      catch (error) { failed.push(`${title}: ${error.message}`); }
+    }
+  }
   for (const locale of Object.keys(requestLanguages)) {
     const title = `Shared service details · ${locale} · 320px · 200% root font`;
     console.log(title);
