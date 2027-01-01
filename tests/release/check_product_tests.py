@@ -65,6 +65,9 @@ QUEUED_REMOVAL_CASES = tuple(
         "QueuedRemovalScheduledRecoveryKeepsPeerAndFreshApproval",
     )
     for self_removal in (False, True) for interrupted in (False, True)
+) + tuple(
+    ("ReapprovedReceiverDeliversWhileOriginalQueuedRemovalIsStillDraining", f'removal: "{removal}"')
+    for removal in ("owner", "employee", "assignment")
 )
 # The owner must keep seeing a pending removal until the last receipt is stored.
 REMOVAL_CONFIRMATION_CASES = (

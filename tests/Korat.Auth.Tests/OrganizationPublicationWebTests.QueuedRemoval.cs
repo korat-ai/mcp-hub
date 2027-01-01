@@ -52,6 +52,19 @@ public sealed partial class OrganizationPublicationWebTests
         QueuedRemovalAsync(RemovalScope.OwnerRevocation, interrupted, scheduled);
 
     [SkippableTheory]
+    [InlineData("owner")]
+    [InlineData("employee")]
+    [InlineData("assignment")]
+    public Task ReapprovedReceiverDeliversWhileOriginalQueuedRemovalIsStillDraining(string removal) =>
+        QueuedRemovalAsync(removal switch
+        {
+            "owner" => RemovalScope.OwnerRevocation,
+            "employee" => RemovalScope.EmployeeWithdrawal,
+            "assignment" => RemovalScope.Assignment,
+            _ => throw new ArgumentOutOfRangeException(nameof(removal))
+        }, interrupted: false, scheduled: false, reapproveWhileHeld: true);
+
+    [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task OwnerRevocationWithholdsQueuedReplyWhenCloseNoticeFails(bool interrupted)
@@ -114,7 +127,7 @@ public sealed partial class OrganizationPublicationWebTests
     }
 
     private static Task QueuedRemovalAsync(RemovalScope removal, bool interrupted, bool scheduled,
-        FailedCloseNotice? failure = null) =>
+        FailedCloseNotice? failure = null, bool reapproveWhileHeld = false) =>
         Broker.WithBrokerAsync(url => WithRegisteredEntryAsync(async (writer, reader, _, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
@@ -172,6 +185,8 @@ public sealed partial class OrganizationPublicationWebTests
                 return attempt.AttemptId;
             }
 
+            var observedReceipts = new List<(QueuedReceiver Receiver, MemberTransferAttempt Receipt)>();
+
             async Task CheckCallbackAsync(QueuedReceiver receiver, byte value)
             {
                 var id = await PublishAsync(receiver, value);
@@ -184,6 +199,7 @@ public sealed partial class OrganizationPublicationWebTests
                 var session = cluster.Client.GetGrain<ISessionGrain>(row.SessionId);
                 Assert.Equal(SessionStatus.Active, (await session.GetAsync().WaitAsync(ct)).Status);
                 Assert.True(receiver.Route.IsActive);
+                if (reapproveWhileHeld) observedReceipts.Add((receiver, row));
             }
 
             // The worker has its own empty routing table. It can only reach
@@ -338,6 +354,22 @@ public sealed partial class OrganizationPublicationWebTests
                 return check;
             }
 
+            async Task<(RegisteredRunbookApproval Approved, QueuedReceiver Fresh)> OpenFreshAsync()
+            {
+                var approved = await accounts.Reapprove();
+                var fresh = await OpenQueuedReceiverAsync(cluster, silos[1], approved, probe, ct);
+                Assert.NotEqual(original.Handle, fresh.Handle);
+                Assert.NotEqual(original.Session.Id, fresh.Session.Id);
+                Assert.Equal(opening.Consumer, approved.Opening.Consumer);
+                var peerId = accounts.Peer.Opening.Pin.ActivationId;
+                var freshId = approved.Opening.Pin.ActivationId;
+                var issued = await activations.Where(a => a.Id == activationId || a.Id == peerId || a.Id == freshId)
+                    .ToDictionaryAsync(a => a.Id, a => a.IssuedAt, ct);
+                Assert.True(issued[activationId] < issued[peerId]);
+                Assert.True(issued[peerId] < issued[freshId]);
+                return (approved, fresh);
+            }
+
             try
             {
                 await ownerReply(0x61);
@@ -386,11 +418,32 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.False(probe.Release.Task.IsCompleted);
                 Assert.Null((await ReadAsync(first)).FinishedAt);
                 Assert.Null((await ReadAsync(second)).ClaimedAt);
+
+                (RegisteredRunbookApproval Approved, QueuedReceiver Fresh)? early = null;
+                if (reapproveWhileHeld)
+                {
+                    early = await OpenFreshAsync();
+                    var (approval, receiver) = early.Value;
+                    await CheckCallbackAsync(receiver, 0x50);
+                    Assert.True(await approval.Principal.CanDeliverAsync(ct));
+                    Assert.False(await accounts.Member.Principal.CanDeliverAsync(ct));
+                }
+
                 await CheckCallbackAsync(peer, 0x42);
                 await ownerReply(0x62);
                 Assert.False(probe.Release.Task.IsCompleted);
                 Assert.Null((await ReadAsync(first)).FinishedAt);
                 Assert.Null((await ReadAsync(second)).ClaimedAt);
+                if (reapproveWhileHeld)
+                {
+                    // The replacement and peer have both delivered before the old
+                    // callback is released. The original completion must still be pending.
+                    Assert.False(original.Route.IsActive);
+                    Assert.False(original.Route.Cleanup.IsCompleted);
+                    Assert.Equal(claim, (await ReadAsync(first)).ClaimedAt);
+                    Assert.Null((await ReadAsync(second)).FinishedAt);
+                    await CheckPendingAsync(heldCheck);
+                }
 
                 if (interrupted) probe.Release.TrySetException(new IOException("Interrupted test callback."));
                 else probe.Release.TrySetResult();
@@ -405,18 +458,8 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.True(withheld.Withheld);
                 await CheckPendingAsync(heldCheck);
 
-                // Reapprove before the next cleanup pass for the old grant.
-                var approved = await accounts.Reapprove();
-                var fresh = await OpenQueuedReceiverAsync(cluster, silos[1], approved, probe, ct);
-                Assert.NotEqual(original.Handle, fresh.Handle);
-                Assert.NotEqual(original.Session.Id, fresh.Session.Id);
-                Assert.Equal(opening.Consumer, approved.Opening.Consumer);
-                var peerId = accounts.Peer.Opening.Pin.ActivationId;
-                var freshId = approved.Opening.Pin.ActivationId;
-                var issued = await activations.Where(a => a.Id == activationId || a.Id == peerId || a.Id == freshId)
-                    .ToDictionaryAsync(a => a.Id, a => a.IssuedAt, ct);
-                Assert.True(issued[activationId] < issued[peerId]);
-                Assert.True(issued[peerId] < issued[freshId]);
+                // Reapprove before the next cleanup pass if the replacement is not open yet.
+                var (approved, fresh) = early ?? await OpenFreshAsync();
                 await CheckPendingAsync(heldCheck);
                 Assert.Equal(!interrupted, await RecoverAsync());
                 if (interrupted)
@@ -470,14 +513,39 @@ public sealed partial class OrganizationPublicationWebTests
                 else Assert.Equal(expected, probe.Admissions.ToArray());
                 Assert.Equivalent(attempted, await ReadAsync(first), strict: true);
                 Assert.Equivalent(withheld, await ReadAsync(second), strict: true);
-                Assert.Equal(new (string, string, byte)[]
+                var expectedCalls = new List<(string, string, byte)>
                 {
                     (peer.Handle, peer.Session.Id.Value, 0x41),
                     (original.Handle, original.Session.Id.Value, 0x31),
                     (peer.Handle, peer.Session.Id.Value, 0x42),
                     (peer.Handle, peer.Session.Id.Value, 0x43),
                     (fresh.Handle, fresh.Session.Id.Value, 0x51)
-                }, probe.Calls.ToArray());
+                };
+                if (reapproveWhileHeld)
+                {
+                    expectedCalls.Insert(2, (fresh.Handle, fresh.Session.Id.Value, 0x50));
+
+                    // Attribute every receipt to the actual registered receiver and
+                    // session, and confirm that later cleanup changed none of them.
+                    Assert.Equal(5, observedReceipts.Count);
+                    observedReceipts.Add((original, attempted));
+                    observedReceipts.Add((original, withheld));
+                    var coverage = await db.Set<MemberTransferCoverage>().AsNoTracking()
+                        .ToDictionaryAsync(row => row.Handle, row => row.ReceiverId, ct);
+                    Assert.Equal(3, coverage.Count);
+                    Assert.Equal(3, coverage.Values.Distinct().Count());
+                    foreach (var (receiver, receipt) in observedReceipts)
+                    {
+                        Assert.Equal((receiver.Handle, coverage[receiver.Handle], receiver.Session.Id.Value),
+                            (receipt.Handle, receipt.ReceiverId, receipt.SessionId));
+                        Assert.NotNull(receipt.ClaimedAt);
+                        Assert.NotNull(receipt.FinishedAt);
+                        Assert.Equivalent(receipt, await ReadAsync(receipt.AttemptId), strict: true);
+                    }
+                    var receiptIds = await receipts.Select(row => row.AttemptId).ToArrayAsync(ct);
+                    Assert.Equal(observedReceipts.Select(entry => entry.Receipt.AttemptId).Order(), receiptIds.Order());
+                }
+                Assert.Equal(expectedCalls, probe.Calls.ToArray());
             }
             finally
             {
