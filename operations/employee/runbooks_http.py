@@ -1,7 +1,7 @@
 """Temporary, read-only Streamable HTTP fixture for the native Codex check."""
 
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import json
@@ -49,10 +49,9 @@ class _ReaderState:
     initialized: bool = False
     discovered: bool = False
     protocol: str | None = None
-    first_call_id: str | int | None = None
+    call_ids: set[str | int] = field(default_factory=set, repr=False)
     listing_title: str | None = None
     lock: Lock = field(default_factory=Lock)
-    second_call_id: str | int | None = None
     restored: bool = False
 
 
@@ -66,6 +65,7 @@ class _Pair:
     unavailable_reply_sent: Event
     restore_anna: Callable[[], _Evidence]
     prepare_restart: Callable[[], None]
+    marina: _Evidence | None = None
 
 
 def unique_object(pairs):
@@ -87,15 +87,17 @@ def fixture():
 
 
 def paired_fixture(*, empty_held_reply=False, post_failure_call=False, withdraw_after_refusal=False,
-                   stamp_lists=False):
-    """Serve two independent test readers at the same loopback URL."""
+                   stamp_lists=False, with_owner=False):
+    """Serve independent test readers at the same loopback URL."""
+    if with_owner and not (empty_held_reply and post_failure_call and withdraw_after_refusal):
+        raise ValueError("The owner requires the withdrawal and restoration scenario.")
     if withdraw_after_refusal and not post_failure_call:
         raise ValueError("Withdrawal requires the additional call.")
     if post_failure_call and not empty_held_reply:
         raise ValueError("The additional call requires the empty held reply.")
     return _fixture(paired=True, empty_held_reply=empty_held_reply,
                     post_failure_call=post_failure_call, withdraw_after_refusal=withdraw_after_refusal,
-                    stamp_lists=stamp_lists)
+                    stamp_lists=stamp_lists, with_owner=with_owner)
 
 
 def service_fixture():
@@ -106,7 +108,7 @@ def service_fixture():
 
 @contextmanager
 def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdraw_after_refusal=False,
-             stamp_lists=False, checklist=False):
+             stamp_lists=False, checklist=False, with_owner=False):
     contract = load_contract()
     tool = {**contract["tool"], "name": TOOL}
     document = contract["result"]
@@ -174,7 +176,7 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
             readers = self.headers.get_all(_READER_HEADER)
             if readers is None and not required:
                 return True
-            if readers not in (["anna"], ["boris"]):
+            if not readers or len(readers) != 1 or readers[0] not in states:
                 self.reject(400)
                 return False
             self.state = states[readers[0]]
@@ -319,6 +321,9 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
             }:
                 extended_anna = post_failure_call and evidence.reader == "anna"
                 call_limit = 3 if empty_held_reply and (evidence.reader == "boris" or extended_anna) else 2
+                owner_peer = with_owner and evidence.reader in ("boris", "marina")
+                if owner_peer:
+                    call_limit = 4
                 if state.restored:
                     call_limit = 1
                 unavailable_call = extended_anna and not state.restored and evidence.calls == 2
@@ -336,16 +341,12 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                             not isinstance(retry_tag, str) or not retry_tag or retry_tag in evidence.call_tags):
                         self.reject(400)
                         return
-                elif (evidence.calls >= call_limit or
-                      request_id in (state.first_call_id, state.second_call_id)):
+                elif evidence.calls >= call_limit or request_id in state.call_ids:
                     self.reject(400)
                     return
                 tag = meta.get(REQUEST_TAG)
                 evidence.call_tags.append(tag if isinstance(tag, str) else None)
-                if evidence.calls == 1:
-                    state.first_call_id = request_id
-                elif evidence.calls == 2:
-                    state.second_call_id = request_id
+                state.call_ids.add(request_id)
                 if (paired and not unavailable_call) or evidence.calls == 1:
                     evidence.reads += 1
                     evidence.receipt = "synthetic-read:" + secrets.token_urlsafe(24)
@@ -394,26 +395,34 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
         port = server.server_port
         url = f"http://127.0.0.1:{port}{path}"
         if paired:
-            states = {name: _ReaderState(_Evidence(url, port, reader=name))
-                      for name in ("anna", "boris")}
+            readers = ("anna", "boris", "marina") if with_owner else ("anna", "boris")
+            states = {name: _ReaderState(_Evidence(url, port, reader=name)) for name in readers}
             primary = states["anna"]
             original_anna = primary
             original_boris = states["boris"]
+            original_marina = states.get("marina")
+            peers = [original_boris, original_marina] if with_owner else [original_boris]
+            peer_count = 3 if with_owner else 2
 
             def restore_anna():
                 nonlocal primary
                 # Do not wait on a handler whose held response needs the driver.
                 if not withdraw_after_refusal or not unavailable_reply_sent.is_set():
                     raise RuntimeError("Restoration requires the explicit source refusal.")
-                with original_anna.lock, original_boris.lock:
+                with ExitStack() as stack:
+                    for reader in [original_anna, *peers]:
+                        stack.enter_context(reader.lock)
                     if closing.is_set() or states["anna"] is not original_anna:
                         raise RuntimeError("Restoration is available only once in the active fixture.")
                     anna = original_anna.evidence
-                    boris = original_boris.evidence
-                    if (not anna.valid or not boris.valid or
-                            (anna.calls, anna.reads) != (3, 2) or (boris.calls, boris.reads) != (2, 2) or
+                    if (not anna.valid or (anna.calls, anna.reads) != (3, 2) or
+                            any(not peer.evidence.valid or
+                                (peer.evidence.calls, peer.evidence.reads) != (peer_count, peer_count)
+                                for peer in peers) or
                             not anna.empty_listings or not original_anna.discovered or not anna.last_empty_title or
                             anna.last_empty_title != original_anna.listing_title):
+                        if with_owner:
+                            raise RuntimeError("Expected a fresh empty listing and three reads per peer before restoration.")
                         raise RuntimeError("Expected a fresh empty listing and two peer reads before restoration.")
                     primary = _ReaderState(_Evidence(url, port, reader="anna"), restored=True)
                     states["anna"] = primary
@@ -435,7 +444,8 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                         source.first_list_sent.clear()
 
             result = _Pair(primary.evidence, original_boris.evidence, held, release, empty_reply_sent,
-                           unavailable_reply_sent, restore_anna, prepare_restart)
+                           unavailable_reply_sent, restore_anna, prepare_restart,
+                           original_marina.evidence if with_owner else None)
         else:
             primary = _ReaderState(_Evidence(url, port))
             result = primary.evidence

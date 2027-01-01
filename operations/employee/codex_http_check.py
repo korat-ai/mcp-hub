@@ -203,14 +203,36 @@ def notification(message):
 
 
 class Client:
-    """Serial app-server requests. Ignore notifications, never service requests."""
+    """Serial app-server requests. Reject early reader closure and server requests."""
 
     def __init__(self, process):
         self.process = process
         self.identifier = 0
         self.pending = b""
+        self.reader = None
+        self.closed_before_start = set()
+
+    def _observe(self, message):
+        if message["method"] != "thread/closed":
+            return
+        closed = message.get("params")
+        require(isinstance(closed, dict) and isinstance(closed.get("threadId"), str)
+                and closed["threadId"], "Missing closed thread ID.")
+        thread = closed["threadId"]
+        if self.reader is None:
+            # thread/start can deliver notifications before it returns the ID.
+            self.closed_before_start.add(thread)
+        require(thread != self.reader, "The reader thread closed during the check.")
+
+    def _bind(self, thread):
+        require(isinstance(thread, str) and thread and thread not in self.closed_before_start
+                and self.reader in (None, thread), "Expected one open reader thread.")
+        self.reader = thread
+        self.closed_before_start.clear()
 
     def rpc(self, method, params, *, tool_reply=reply):
+        if "threadId" in params:
+            self._bind(params["threadId"])
         self.identifier += 1
         request = {"method": method, "params": params, "id": self.identifier}
         self.process.stdin.write(json.dumps(request).encode() + b"\n")
@@ -227,17 +249,30 @@ class Client:
             line, self.pending = self.pending.split(b"\n", 1)
             message = json.loads(line, object_pairs_hook=runbooks_http.unique_object)
             if notification(message):
+                self._observe(message)
                 continue
             decode = tool_reply if method == "mcpServer/tool/call" else reply
-            return decode(message, self.identifier)
+            result = decode(message, self.identifier)
+            if method == "thread/start":
+                self._bind(result["thread"]["id"])
+            return result
         raise CheckFailed("Timed out waiting for the client.")
 
     def finish(self):
         """Account for any trailing RPC replies, including buffered partial lines."""
         require(self.process.poll() is None, "The client exited before shutdown.")
-        self.process.stdin.close()
         tail = bytearray(self.pending)
         deadline = time.monotonic() + 5
+        # A reader can close after the last reply. Sample already readable
+        # output before asking the client to stop, without waiting for a notice.
+        while self.reader is not None and select.select([self.process.stdout], [], [], 0)[0]:
+            require(time.monotonic() < deadline, "Client output did not settle.")
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            require(chunk, "The client exited before shutdown.")
+            tail.extend(chunk)
+            require(len(tail) <= 4 * 1024 * 1024, "Oversized client output at shutdown.")
+        before_shutdown = len(tail)
+        self.process.stdin.close()
         while True:
             left = deadline - time.monotonic()
             require(left > 0 and select.select([self.process.stdout], [], [], left)[0],
@@ -248,9 +283,13 @@ class Client:
             tail.extend(chunk)
             require(len(tail) <= 4 * 1024 * 1024, "Oversized client output at shutdown.")
         require(not tail or tail.endswith(b"\n"), "Partial client reply at shutdown.")
-        for line in tail.splitlines():
-            require(notification(json.loads(line, object_pairs_hook=runbooks_http.unique_object)),
-                    "Unexpected additional client reply.")
+        for line in tail.splitlines(keepends=True):
+            message = json.loads(line, object_pairs_hook=runbooks_http.unique_object)
+            require(notification(message), "Unexpected additional client reply.")
+            # Count a split notice by its first byte, even if it ended later.
+            if self.reader is not None and before_shutdown > 0:
+                self._observe(message)
+            before_shutdown -= len(line)
 
 
 @contextmanager
@@ -262,7 +301,9 @@ def isolated_profile(source, *, reader=None, same_profile=False):
     require(type(source.port) is int and 0 < source.port < 65536 and
             re.fullmatch(rf"http://127\.0\.0\.1:{source.port}/mcp/[A-Za-z0-9_-]+", source.url),
             "Expected the temporary local fixture.")
-    require(reader in (None, "anna", "boris"), "Unknown fixture reader.")
+    require(reader in (None, "anna", "boris", "marina"), "Unknown fixture reader.")
+    if reader == "marina":
+        require(getattr(source, "reader", None) == reader, "Expected the owner fixture slot.")
     require(not same_profile or reader is None, "Choose a single reader or the paired profile.")
     entries = ((SERVER, "anna"), (SECOND_SERVER, "boris")) if same_profile else ((SERVER, reader),)
     servers = ""

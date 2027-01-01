@@ -401,6 +401,119 @@ class PairedRunbooksHttpTests(unittest.TestCase):
             self.assertEqual(self.read(b, 6, "extra"), (400, b""))
             self.assertEqual((b.calls, b.reads), (4, 4))
 
+    def test_owner_requires_withdrawal_mode(self):
+        for options in ({}, {"empty_held_reply": True},
+                        {"empty_held_reply": True, "post_failure_call": True}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                runbooks_http.paired_fixture(with_owner=True, **options)
+        with runbooks_http.paired_fixture() as pair:
+            self.assertIsNone(pair.marina)
+            self.assertEqual(self.rpc(pair.anna, "ping", headers={"X-Runbooks-Reader": "marina"}),
+                             (400, b""))
+
+    def test_owner_and_peer_survive_withdrawal_and_restoration(self):
+        with ThreadPoolExecutor(max_workers=1) as pool, runbooks_http.paired_fixture(
+                empty_held_reply=True, post_failure_call=True, withdraw_after_refusal=True,
+                with_owner=True, stamp_lists=True) as pair:
+            anna, boris, marina = pair.anna, pair.boris, pair.marina
+            self.assertEqual(marina.reader, "marina")
+            self.assertEqual((marina.url, marina.port), (anna.url, anna.port))
+            receipts = set()
+            titles = set()
+
+            def read(source, number):
+                receipt = self.receipt(self.read(source, number, f"{source.reader}-{number}"), source, number)
+                self.assertNotIn(receipt, receipts)
+                receipts.add(receipt)
+
+            for source in (anna, boris, marina):
+                titles.add(self.initialize(source)["title"])
+                self.discover(source)
+                read(source, 3)
+            self.assertEqual(len(titles), 3)
+            pending = pool.submit(self.read, anna, 4, "anna-4")
+            self.assertTrue(pair.held.wait(2))
+            receipts.add(anna.receipt)
+            for source in (boris, marina):
+                read(source, 4)
+                self.assertFalse(pending.done())
+            pair.release.set()
+            self.assertEqual(pending.result(timeout=2), (404, b""))
+            self.assertTrue(pair.empty_reply_sent.wait(1))
+            self.assertEqual(self.read(anna, 5, "anna-5"), (200, {
+                "jsonrpc": "2.0", "id": 5,
+                "result": {"isError": True, "content": [
+                    {"type": "text", "text": runbooks_http.UNAVAILABLE}]}}))
+            self.assertTrue(pair.unavailable_reply_sent.wait(1))
+            hidden = self.initialize(anna)["title"]
+            self.discover(anna, expected_tools=[])
+            self.assertEqual(anna.last_empty_title, hidden)
+            self.assertNotIn(hidden, titles)
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+            read(boris, 5)
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+            read(marina, 5)
+            restored = pair.restore_anna()
+            self.assertEqual((restored.calls, restored.reads), (0, 0))
+            title = self.initialize(restored)["title"]
+            self.assertNotIn(title, titles | {hidden})
+            self.discover(restored)
+            read(restored, 3)
+            for source in (boris, marina):
+                read(source, 6)
+                self.assertEqual(source.call_tags, [f"{source.reader}-{n}" for n in (3, 4, 5, 6)])
+                self.assertEqual((source.calls, source.reads, source.empty_listings), (4, 4, 0))
+                self.assertTrue(source.valid)
+            self.assertEqual((anna.calls, anna.reads, restored.calls, restored.reads), (3, 2, 1, 1))
+            self.assertTrue(anna.valid and restored.valid)
+            self.assertEqual(len(receipts), 11)
+
+    def test_restore_rejects_missing_invalid_or_extra_peer_read(self):
+        for reader in ("boris", "marina"):
+            for defect in ("missing", "invalid", "extra"):
+                with self.subTest(reader=reader, defect=defect), runbooks_http.paired_fixture(
+                        empty_held_reply=True, post_failure_call=True, withdraw_after_refusal=True,
+                        with_owner=True) as pair:
+                    self.withdrawal(pair, peer_reads=2)
+                    self.initialize(pair.marina)
+                    self.discover(pair.marina)
+                    for number in (3, 4):
+                        self.receipt(self.read(pair.marina, number, str(number)), pair.marina, number)
+                    self.initialize(pair.anna)
+                    self.discover(pair.anna, expected_tools=[])
+                    for source in (pair.boris, pair.marina):
+                        if source.reader != reader or defect != "missing":
+                            self.receipt(self.read(source, 5, "third"), source, 5)
+                    source = getattr(pair, reader)
+                    if defect == "invalid":
+                        self.assertEqual(self.read(source, 5, "repeat"), (400, b""))
+                    elif defect == "extra":
+                        self.receipt(self.read(source, 6, "extra"), source, 6)
+                    with self.assertRaises(RuntimeError):
+                        pair.restore_anna()
+                    self.assertEqual((pair.anna.calls, pair.anna.reads), (3, 2))
+
+    def test_owner_and_peer_reject_reused_third_rpc_id_independently(self):
+        for reader in ("marina", "boris"):
+            with self.subTest(reader=reader), runbooks_http.paired_fixture(
+                    empty_held_reply=True, post_failure_call=True, withdraw_after_refusal=True,
+                    with_owner=True) as pair:
+                source = getattr(pair, reader)
+                other = pair.boris if source is pair.marina else pair.marina
+                self.initialize(source)
+                self.discover(source)
+                for number in (3, 4, 5):
+                    self.receipt(self.read(source, number, str(number)), source, number)
+                self.assertEqual(self.read(source, 5, "repeat"), (400, b""))
+                self.assertEqual((source.calls, source.reads), (3, 3))
+                self.assertFalse(source.valid)
+                self.assertTrue(other.valid and pair.anna.valid)
+                self.assertEqual(self.read(source, 6, "fresh")[0], 200)
+                self.assertEqual(self.read(source, 7, "extra"), (400, b""))
+                self.assertEqual((source.calls, source.reads), (4, 4))
+
     def test_restore_anna_preserves_prior_evidence_and_peer(self):
         with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True,
                                           withdraw_after_refusal=True) as pair:
