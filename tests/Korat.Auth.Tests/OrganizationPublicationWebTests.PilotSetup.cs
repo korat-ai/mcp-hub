@@ -15,9 +15,12 @@ public sealed partial class OrganizationPublicationWebTests
             using var owner = await SignInAsync(app, "owner");
             using var reviewer = await SignInAsync(app, "reviewer");
             using var employee = await SignInAsync(app, "employee");
+            using var peer = await SignInAsync(app, "peer");
+            Assert.NotEqual(employee.Id, peer.Id);
             var space = await EnableAsync(owner);
             var review = await InviteAsync(owner, space, reviewer);
             var assignment = await InviteAsync(owner, space, employee);
+            var peerAssignment = await InviteAsync(owner, space, peer);
             var source = await AddSourceAsync(app, space.SpaceId);
             var publication = await SubmitAsync(owner, owner,
                 await AssignmentAsync(owner, review, assignment, serverId: source.Id.Value));
@@ -27,7 +30,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotNull(submitted.CandidateId);
             Assert.NotEqual(submitted.SourceRevision, submitted.CandidateId.Value);
             var selected = new PilotSetupInput(space.OrganizationId!.Value, space.SpaceId, source.Id.Value,
-                submitted.SourceRevision, publication, employee.Id, ConsentClientId, ConsentCallback);
+                submitted.SourceRevision, publication.ToString(), employee.Id.ToString(), ConsentClientId, ConsentCallback);
             Assert.False(await ReadPilotSetupAsync(db, selected));
 
             Assert.Equal(NoContent, await ActAsync(reviewer, publication, "approve"));
@@ -40,8 +43,8 @@ public sealed partial class OrganizationPublicationWebTests
                 selected with { Space = reviewer.PrivateSpaceId },
                 selected with { Server = source.Id.Value + "-other" },
                 selected with { Revision = submitted.CandidateId.Value },
-                selected with { Publication = Guid.NewGuid() },
-                selected with { Recipient = reviewer.Id },
+                selected with { Publication = Guid.NewGuid().ToString() },
+                selected with { Recipient = reviewer.Id.ToString() },
                 selected with { Client = ConsentClientId.ToUpperInvariant() },
                 selected with { Callback = ConsentCallback.Replace(".test/", ".test:443/", StringComparison.Ordinal) },
                 selected with { Callback = ConsentCallback.Replace("/callback", "/Callback", StringComparison.Ordinal) }
@@ -56,17 +59,75 @@ public sealed partial class OrganizationPublicationWebTests
             await RegisterConsentClientAsync(app, dynamicClient.Client, dcr: true);
             Assert.False(await ReadPilotSetupAsync(db, dynamicClient));
 
+            var peerDraft = await AssignmentAsync(owner, review, peerAssignment, serverId: source.Id.Value);
+            Assert.Equal(selected.Revision, peerDraft.SourceRevision);
+            var peerPublication = await SubmitAsync(owner, owner, peerDraft);
+            Assert.NotEqual(publication, peerPublication);
+            var peerSelected = selected with { Publication = peerPublication.ToString(), Recipient = peer.Id.ToString() };
+            var pair = selected.PairWith(peerSelected);
+            Assert.False(await ReadPilotSetupAsync(db, peerSelected));
+            Assert.False(await ReadPilotSetupAsync(db, pair));
+            Assert.False(await ReadPilotSetupAsync(db, peerSelected.PairWith(selected)));
+
+            Assert.Equal(NoContent, await ActAsync(reviewer, peerPublication, "approve"));
+            Assert.Equal(peerPublication, Assert.Single((await ReadServicesAsync(peer)).Catalog).Id);
+            Assert.True(await ReadPilotSetupAsync(db, peerSelected));
+            Assert.True(await ReadPilotSetupAsync(db, pair));
+            Assert.True(await ReadPilotSetupAsync(db, peerSelected.PairWith(selected)));
+
+            foreach (var mismatch in new[]
+            {
+                pair with { Publication = $"{peerSelected.Publication},{selected.Publication}" },
+                pair with { Publication = $"{selected.Publication},{selected.Publication}" },
+                pair with { Recipient = $"{selected.Recipient},{selected.Recipient}" },
+                selected.PairWith(selected),
+                pair with { Publication = selected.Publication },
+                pair with { Recipient = selected.Recipient }
+            })
+                Assert.False(await ReadPilotSetupAsync(db, mismatch));
+
+            // Three individually valid recipients exercise the pair limit independently of duplicate detection.
+            using var colleague = await SignInAsync(app, "colleague");
+            var thirdAssignment = await InviteAsync(owner, space, colleague);
+            var thirdPublication = await SubmitAsync(owner, owner,
+                await AssignmentAsync(owner, review, thirdAssignment, serverId: source.Id.Value));
+            Assert.Equal(NoContent, await ActAsync(reviewer, thirdPublication, "approve"));
+            var third = selected with { Publication = thirdPublication.ToString(), Recipient = colleague.Id.ToString() };
+            Assert.True(await ReadPilotSetupAsync(db, selected.PairWith(third)));
+            Assert.True(await ReadPilotSetupAsync(db, peerSelected.PairWith(third)));
+            Assert.False(await ReadPilotSetupAsync(db, pair.PairWith(third)));
+
             Assert.Equal(NoContent, await ActAsync(owner, publication, "withdraw"));
             Assert.Empty((await ReadServicesAsync(employee)).Catalog);
             Assert.False(await ReadPilotSetupAsync(db, selected));
+            Assert.Equal(peerPublication, Assert.Single((await ReadServicesAsync(peer)).Catalog).Id);
+            Assert.True(await ReadPilotSetupAsync(db, peerSelected));
+            Assert.False(await ReadPilotSetupAsync(db, pair));
 
             // A new approval for the same server must not revive the first listing.
             var replacement = await SubmitAsync(owner, owner,
                 await AssignmentAsync(owner, review, assignment, serverId: source.Id.Value));
             Assert.Equal(NoContent, await ActAsync(reviewer, replacement, "approve"));
-            var current = selected with { Publication = replacement };
+            var current = selected with { Publication = replacement.ToString() };
             Assert.True(await ReadPilotSetupAsync(db, current));
             Assert.False(await ReadPilotSetupAsync(db, selected));
+            Assert.True(await ReadPilotSetupAsync(db, current.PairWith(peerSelected)));
+            Assert.False(await ReadPilotSetupAsync(db, pair));
+
+            var otherSource = await AddSourceAsync(app, space.SpaceId, name: "Synthetic onboarding handbook");
+            var otherDraft = await AssignmentAsync(owner, review, peerAssignment, serverId: otherSource.Id.Value);
+            var otherPublication = await SubmitAsync(owner, owner, otherDraft);
+            Assert.Equal(NoContent, await ActAsync(reviewer, otherPublication, "approve"));
+            var otherSelected = peerSelected with
+            {
+                Server = otherSource.Id.Value,
+                Revision = otherDraft.SourceRevision,
+                Publication = otherPublication.ToString()
+            };
+            Assert.True(await ReadPilotSetupAsync(db, otherSelected));
+            Assert.True(await ReadPilotSetupAsync(db, current.PairWith(peerSelected)));
+            Assert.False(await ReadPilotSetupAsync(db, current.PairWith(otherSelected)));
+            Assert.False(await ReadPilotSetupAsync(db, otherSelected.PairWith(current)));
 
             // A source edit rotates the live version while the approval refers to the old one.
             var server = db.McpServers.Where(s => s.Id == source.Id.Value);
@@ -77,13 +138,30 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(current.Revision, latest.Value);
             Assert.False(await ReadPilotSetupAsync(db, current));
             Assert.False(await ReadPilotSetupAsync(db, current with { Revision = latest.Value }));
+
+            await WithdrawStaleAsync(owner, peerPublication);
+            var newPeerDraft = await AssignmentAsync(owner, review, peerAssignment, serverId: source.Id.Value);
+            Assert.Equal(latest.Value, newPeerDraft.SourceRevision);
+            var newPeerPublication = await SubmitAsync(owner, owner, newPeerDraft);
+            Assert.Equal(NoContent, await ActAsync(reviewer, newPeerPublication, "approve"));
+            var newPeer = peerSelected with { Revision = latest.Value, Publication = newPeerPublication.ToString() };
+            Assert.True(await ReadPilotSetupAsync(db, newPeer));
+            Assert.False(await ReadPilotSetupAsync(db, current.PairWith(newPeer)));
+            Assert.False(await ReadPilotSetupAsync(db, newPeer.PairWith(current)));
             Assert.False(await db.Set<MemberServiceRequest>().AnyAsync());
             Assert.False(await db.Set<MemberActivation>().AnyAsync());
             AssertNoClusterCalls(app);
         }, dcr: false);
 
     private sealed record PilotSetupInput(Guid Organization, string Space, string Server, Guid Revision,
-        Guid Publication, Guid Recipient, string Client, string Callback);
+        string Publication, string Recipient, string Client, string Callback)
+    {
+        public PilotSetupInput PairWith(PilotSetupInput peer) => this with
+        {
+            Publication = $"{Publication},{peer.Publication}",
+            Recipient = $"{Recipient},{peer.Recipient}"
+        };
+    }
 
     private static async Task<bool> ReadPilotSetupAsync(KoratDbContext db, PilotSetupInput input)
     {

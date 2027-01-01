@@ -22,10 +22,12 @@ browser profiles for the Space owner, reviewer and each employee.
    `OpenIddict:SigningKeyBase64`. Persist the Data Protection key ring with
    `Korat:DataProtectionKeyPath` or the clustered PostgreSQL key store. Share
    the same issuer, certificate and key ring across serving nodes.
-2. For an in-place upgrade, back up the database and drain web writers.
-   Run one migration job through the build's latest migration against the
-   selected database. The job also requires the signing certificate and
-   public origin. Follow the [reviewed service upgrade notes](reviewed-services.md#upgrade-before-testing-this-build)
+2. For an in-place upgrade, first back up the database and drain web writers.
+   **For both a fresh installation and an upgrade**, run one migration job
+   against the selected database using the same image with the `migrate`
+   argument. Wait for it to succeed before starting the web application.
+   A regular clustered start can skip migrations. The job also requires the
+   signing certificate and public origin. Follow the [reviewed service upgrade notes](reviewed-services.md#upgrade-before-testing-this-build)
    and [HTTP worker history checks](reviewed-services.md#http-worker-stop-records).
    The pilot adds no migration. Upgrade all web writers and receiving peers
    before starting the pilot.
@@ -81,32 +83,47 @@ reference** to the **Publication ID** in **Review workflow**. The request’s
 neither employee can confirm. Also check the app registration and exact
 return address. The unavailable message alone does not identify the cause.
 
-With existing read-only access to the prepared database, an operator can
-check the six proposed scope values against the approved publication and
-registered app. From the repository root, open a fresh private session
-with `PSQL_HISTORY=/dev/null psql -X -v ON_ERROR_STOP=1`. Confirm the target
-database. Run the following [check](../../operations/employee/pilot-setup.sql)
-once per recipient. Run one line at a time and enter the value without
-quotes at each prompt. Use the publication and recipient IDs from the
-owner's review. Supply only the public app ID and callback for the client.
-Keep the session and its inputs private.
+For the two-employee check, verify both approvals and the registered app
+in [one database snapshot](../../operations/employee/pilot-setup.sql).
+An approval can be withdrawn between two separate checks. Use two distinct
+employees and their individual publication IDs from the owner's review.
+Both must share the same binding, source version and app settings.
+
+With existing read-only access, open a fresh private session from the
+repository root using `PSQL_HISTORY=/dev/null psql -X -v ON_ERROR_STOP=1`.
+Confirm the target database. Run one line at a time, entering one value
+without quotes at each prompt. Keep the session and its inputs private.
 
 ```psql
 \prompt 'Organization ID: ' organization_id
 \prompt 'Space ID: ' space_id
 \prompt 'Server ID: ' server_id
 \prompt 'Source version: ' source_revision
-\prompt 'Publication ID: ' publication_id
-\prompt 'Recipient account ID: ' recipient_id
+\prompt 'First publication ID: ' first_publication
+\prompt 'First recipient account ID: ' first_recipient
+\prompt 'Second publication ID: ' second_publication
+\prompt 'Second recipient account ID: ' second_recipient
 \prompt 'Public client ID: ' client_id
 \prompt 'Registered return address: ' redirect_uri
+\set publication_id :first_publication ',' :second_publication
+\set recipient_id :first_recipient ',' :second_recipient
 \i operations/employee/pilot-setup.sql
 ```
 
 Expect one row with `setup_matches = t`. Stop on any other result or error.
-Recheck the selected recipient, current source version and registered app.
+Recheck both publication and recipient pairs, the source version and app.
+Repeat the check after any change to the setup.
 This one-time comparison cannot establish live eligibility, app ownership,
 local execution profile validity or a successful connection.
+
+For a single employee, replace the four employee prompts and both
+`\set` lines with these two prompts. Keep the same scope and app prompts
+and the final `\i` line. A single match does not confirm the pair.
+
+```psql
+\prompt 'Publication ID: ' publication_id
+\prompt 'Recipient account ID: ' recipient_id
+```
 
 ### Enable on the prepared installation
 
@@ -318,9 +335,13 @@ from a previous release is outside this acceptance check.
    [synthetic fixture](../../sdks/conformance/runbooks-v1.json).
    Compare the result with the fixture and keep this connection for the
    selective removal check below.
-3. During the removal exercise below, repeat the owner's read on the same
-   build without signing in again. On the two-server setup, also confirm
-   that the other authorized employee can still read.
+3. For the two-employee exercise, complete the steps below through the
+   first successful read for each employee in a separate client profile.
+   Use the same registered app and service for all three readers. Remove
+   only the first employee's assignment. Confirm that the next read fails
+   for that employee. Repeat the owner's and second employee's reads on
+   the same build without reconnecting either client. On a two-node Hub,
+   also check that both nodes observe the removal.
 
 If the app prompts for consent after an upgrade, start from the app and
 choose the intended account and Space again. Older clients with one
