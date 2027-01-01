@@ -52,6 +52,11 @@ MEMBER_PILOT_CASES = (
       for connected in (False, True)),
     "MemberPilotIsOffByDefaultEvenWithAllSupportingServices",
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding",
+    *(("MemberPilotScopeFollowsTheSelectedSourceAndApplication", f'changed: "{field}"')
+      for field in ("OrganizationId", "SpaceId", "ServerId", "SourceRevision", "RedirectUri", "ClientId")),
+    "ClientRestartComparesExactCallbackStringsAndRestoresTheSeededRequirements",
+    *(("ClientRestartPreservesApprovalOnlyForUnchangedRegistration", f"changeCallback: {changed}")
+      for changed in (False, True)),
 )
 QUEUED_REMOVAL_CASES = tuple(
     (method, f"self: {self_removal}, interrupted: {interrupted}")
