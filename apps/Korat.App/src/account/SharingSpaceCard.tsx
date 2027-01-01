@@ -24,7 +24,7 @@ export interface SharingAction {
   confirmation?: { name: string; spaceId: string } & (
     | { kind: 'decline'; invitation: SharingInvitationDto }
     | { kind: 'disable' }
-    | { kind: 'revoke' | 'withdraw'; recipient: SharingRecipient }
+    | { kind: 'revoke' | 'withdraw'; recipient: SharingRecipient; invitationId: string }
   );
 }
 
@@ -345,7 +345,10 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
                         success: accepted ? 'assignmentRevoked' : 'invitationRevoked',
                         removal: historyKey && invitation.organizationId === space.organizationId
                           ? { scopeKey: historyKey, assignmentId: invitation.id } : undefined,
-                        confirmation: { kind: accepted ? 'revoke' : 'withdraw', name: space.name, spaceId: space.spaceId, recipient },
+                        confirmation: {
+                          kind: accepted ? 'revoke' : 'withdraw', name: space.name, spaceId: space.spaceId,
+                          recipient, invitationId: invitation.id,
+                        },
                       }, event.currentTarget)}>
                       <span id={actionId}>{accepted ? t.revokeAssignment : t.withdrawInvitation}</span>
                     </Button>

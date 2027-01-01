@@ -10,6 +10,7 @@ import { formatMessage, useMessages } from '@/i18n';
 import { sharingMessages } from '@/i18n/sharing';
 import type { SharingMessageKey } from '@/i18n/sharing';
 import { api, ApiError } from '@/lib/api';
+import { cn } from '@/lib/utils';
 import type { OrganizationSharingDto, SharingOperationIdentity } from '@/types/api';
 import { invitationIsExpired, removalScopeForSpace, removalScopeKey, useOrganizationSharingPage } from './organizationSharing';
 import type { ConfirmedRemoval } from './organizationSharing';
@@ -151,6 +152,7 @@ function SharingOverview({ overview, refresh, visible, onSignInRequired }: {
   const { accountId, organizations, ownedSpaces, sent, received } = overview;
   const now = useNow(1_000);
   const incomingId = useId();
+  const retryTargetId = useId();
   const running = useRef(false);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const feedback = useRef<HTMLDivElement>(null);
@@ -262,6 +264,19 @@ function SharingOverview({ overview, refresh, visible, onSignInRequired }: {
   if (!visible) return null;
 
   const actionsDisabled = busy || Boolean(retryOperation);
+  // A colleague can rejoin the same Space before a lost reply is reconciled.
+  // Only offer a retry while the original invitation or assignment is still shown.
+  const retry = retryOperation?.action.confirmation;
+  const retryTarget = retry && 'recipient' in retry ? retry : undefined;
+  if (retryTarget && !busy && !sent.some(invite =>
+    invite.id === retryTarget.invitationId && invite.spaceId === retryTarget.spaceId
+    && invite.recipientId === retryTarget.recipient.accountId
+    && (invite.status === 'accepted') === (retryTarget.kind === 'revoke')
+  )) {
+    setRetryOperation(undefined);
+    setFailure('itemChanged');
+  }
+
   const recipient = confirmation && 'recipient' in confirmation ? confirmation.recipient : undefined;
   const confirmationDescription = confirmation && (
     <>
@@ -284,7 +299,10 @@ function SharingOverview({ overview, refresh, visible, onSignInRequired }: {
     <>
       <AccountIdCard accountId={accountId} />
       {(failure || success || busy) && (
-        <div ref={feedback} tabIndex={-1} className="sticky top-2 z-10 space-y-2 rounded-md border border-border bg-card px-4 py-3 text-sm">
+        <div ref={feedback} tabIndex={-1} className={cn(
+          'space-y-2 rounded-md border border-border bg-card px-4 py-3 text-sm wrap-anywhere',
+          !retryTarget && 'sticky top-2 z-10',
+        )}>
           {failure ? <p role="alert" className="text-destructive">{t[failure]}</p> : (
             <p role="status">{busy ? t.updating : success && t[success]}</p>
           )}
@@ -294,12 +312,22 @@ function SharingOverview({ overview, refresh, visible, onSignInRequired }: {
               setResultRequest(++resultRequests.current);
             }}>{t.showRemovalResult}</Button>
           )}
+          {retryTarget && (
+            <div id={retryTargetId} className="space-y-1 text-xs wrap-anywhere">
+              <p className="font-medium">{t[CONFIRMATION_LABELS[retryTarget.kind]]}</p>
+              <p>{t.recipientAccountId}: <code dir="ltr">{retryTarget.recipient.accountId}</code></p>
+              <p><SpaceIdLabel spaceId={retryTarget.spaceId} /></p>
+            </div>
+          )}
           {retryOperation && (
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" onClick={() => void execute(retryOperation)} disabled={busy}>
+              <Button size="sm" className="h-auto min-h-9 max-w-full whitespace-normal"
+                aria-describedby={retryTarget ? retryTargetId : undefined}
+                onClick={() => void execute(retryOperation)} disabled={busy}>
                 {t.retry}
               </Button>
-              <Button variant="outline" size="sm" onClick={() => void discardRetry()} disabled={busy}>
+              <Button variant="outline" size="sm" className="h-auto min-h-9 max-w-full whitespace-normal"
+                onClick={() => void discardRetry()} disabled={busy}>
                 {t.reloadDetails}
               </Button>
             </div>

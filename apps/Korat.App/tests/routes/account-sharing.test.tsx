@@ -1683,6 +1683,92 @@ describe('Access removal history', () => {
     expect(writes).toEqual([selected.id]);
   });
 
+  it.each(['Retry action', 'Reload details', 'Rejoin', 'Invitation accepted'] as const)(
+    'identifies the original removal after an ambiguous write (%s)',
+    async (recovery) => {
+      const user = userEvent.setup();
+      document.cookie = csrfCookie;
+      signedInAs(owner);
+      const selected = { ...invite(1), status: 'accepted' as const, expiresAt: null, recipientName: 'Anna' };
+      const other = { ...selected, id: invite(2).id, recipientId: 'bb000000-1111-4111-b111-111111111112' };
+      const pending = recovery === 'Invitation accepted';
+      const action = pending ? 'Withdraw invitation' : 'Revoke assignment';
+      const state: OrganizationSharingDto = { ...ownerOverview(), sent: [pending ? invite(1) : selected, other] };
+      const record = { ...summary, assignmentId: selected.id, recipientName: null };
+      const writes: string[] = [];
+      const commands: unknown[] = [];
+      const details: string[] = [];
+      server.use(
+        http.get(path, () => HttpResponse.json(state)),
+        http.post(`${path}/invitations/:invitationId/revoke`, async ({ params, request }) => {
+          const id = String(params.invitationId);
+          writes.push(id);
+          await recordCommand(request, commands);
+          // Lost acknowledgement for an applied removal, or no write before an invitation is accepted.
+          if (!pending) state.sent = state.sent.filter(invitation => invitation.id !== id);
+          return new HttpResponse(null, { status: writes.length === 1 ? 503 : 204 });
+        }),
+        http.get(removals, () => HttpResponse.json({ items: [record, { ...record, assignmentId }] })),
+        http.get(`${removals}/:assignmentId`, ({ params }) => {
+          details.push(String(params.assignmentId));
+          return HttpResponse.json({ summary: record, items: [completedEntry] });
+        }),
+      );
+
+      const selectedAction = (name: string) => name.startsWith('Revoke assignment') && name.includes(selected.recipientId);
+      const otherAction = (name: string) => name.startsWith('Revoke assignment') && name.includes(other.recipientId);
+      const { client } = renderRoute();
+      await user.click(await screen.findByRole('button', {
+        name: name => name.startsWith(action) && name.includes(selected.recipientId),
+      }));
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: action }));
+
+      const retry = await screen.findByRole('button', { name: 'Retry action' });
+      const target = document.getElementById(retry.getAttribute('aria-describedby') ?? '');
+      expect(target).toBeVisible();
+      expect(retry).toHaveAccessibleDescription(expect.stringContaining(action));
+      expect(retry).toHaveAccessibleDescription(expect.stringContaining(`Account ID: ${selected.recipientId}`));
+      expect(retry).toHaveAccessibleDescription(expect.stringContaining(`Space ID: ${spaceId}`));
+      expect(retry).not.toHaveAccessibleDescription(expect.stringContaining(other.recipientId));
+      expect(retry).not.toHaveAccessibleDescription(expect.stringContaining('Anna'));
+      expect(screen.getByRole('button', { name: otherAction })).toBeDisabled();
+      expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+      expect(writes).toEqual([selected.id]);
+      expect(commands).toEqual([{ accountId: owner, operationId: expect.stringMatching(uuid) }]);
+
+      if (recovery === 'Rejoin' || pending) {
+        // A fresh overview shows a different assignment or a newly accepted invitation.
+        state.sent = [other, pending ? selected : { ...selected, id: invite(3).id }];
+        await act(async () => { await client.invalidateQueries({ queryKey: ['organization-sharing'] }); });
+        expect(await screen.findByRole('alert')).toHaveTextContent('This item has changed');
+        expect(screen.getByRole('button', { name: selectedAction })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: 'Retry action' })).not.toBeInTheDocument();
+        expect(writes).toEqual([selected.id]);
+        return;
+      }
+
+      await user.click(screen.getByRole('button', { name: recovery }));
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: otherAction })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: selectedAction })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Retry action' })).not.toBeInTheDocument();
+      });
+      if (recovery === 'Retry action') {
+        await user.click(await screen.findByRole('button', { name: 'Show result' }));
+        expect(await screen.findByText('Metrics directory')).toBeVisible();
+        expect(screen.getAllByText('Your selection')).toHaveLength(1);
+        expect(details).toEqual([selected.id]);
+        expect(writes).toEqual([selected.id, selected.id]);
+        expect(commands).toEqual([commands[0], commands[0]]);
+      } else {
+        expect(screen.queryByRole('button', { name: 'Show result' })).not.toBeInTheDocument();
+        expect(details).toEqual([]);
+        expect(writes).toEqual([selected.id]);
+        expect(commands).toHaveLength(1);
+      }
+    },
+  );
+
   it('reads an off-page cancellation by exact ID, retries only the read, and deduplicates the next page', async () => {
     const user = userEvent.setup();
     document.cookie = csrfCookie;
