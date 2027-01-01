@@ -207,13 +207,16 @@ const statusOf = (error: unknown) => error instanceof ApiError ? error.status : 
 const isAuthError = (error: unknown) => statusOf(error) === 401 || statusOf(error) === 403;
 
 // Compare the visible names only. Preserve the original spelling in the UI and decision.
+function visibleLabel(value?: string | null) {
+  return visibleName(value?.replace(/\p{Default_Ignorable_Code_Point}/gu, ''));
+}
+
 function employeeNameKey(row: ServiceRequestDto) {
-  return visibleName(row.employeeName?.replace(/\p{Default_Ignorable_Code_Point}/gu, '')) || row.employeeId;
+  return visibleLabel(row.employeeName) || row.employeeId;
 }
 
 function employeeAppLabel(row: ServiceRequestDto) {
-  const name = visibleName(row.clientName.replace(/\p{Default_Ignorable_Code_Point}/gu, ''));
-  return JSON.stringify([normalizeAccountId(row.employeeId), name]);
+  return JSON.stringify([normalizeAccountId(row.employeeId), visibleLabel(row.clientName)]);
 }
 
 function canCheckPermission(row: ServiceRequestDto, accountId: string, now: number) {
@@ -334,18 +337,18 @@ function RequestsForAccount({
     const receipt = withdrawalReceiptFor(withdrawalReceipts, observed, direction)
       ?? (direction === 'received' ? withdrawalReceiptFor(ownerRevocationAttempts, observed, direction) : undefined);
     const staleOwnerReceipt = direction === 'received' && receipt && !confirmsOwnerRevocation(observed, receipt);
-    return { row: staleOwnerReceipt ? receipt : observed, receipt, staleOwnerReceipt };
+    const row = staleOwnerReceipt ? receipt : observed;
+    const subtitle = [row.organizationName, row.spaceName, row.clientName].join(' · ');
+    const label = JSON.stringify([visibleLabel(row.name), visibleLabel(subtitle)]);
+    return { row, receipt, staleOwnerReceipt, subtitle, label };
   });
   const ambiguousApps = direction === 'received'
     ? repeatedLabels(displayed.map(({ row }) => ({ label: employeeAppLabel(row), id: row.clientId })))
     : undefined;
-  const summaryKey = (row: ServiceRequestDto) =>
-    JSON.stringify([row.name, row.organizationName, row.spaceName, row.clientName]);
-  const nameCounts = new Map<string, number>();
+  const ambiguousRequests = repeatedLabels(displayed.map(({ row, label }) => ({ label, id: row.id })));
+  const ambiguousPublications = repeatedLabels(displayed.map(({ row, label }) => ({ label, id: row.publicationId })));
   const employeeIdsByName = new Map<string, Set<string>>();
   for (const { row } of displayed) {
-    const key = summaryKey(row);
-    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
     if (direction === 'received') {
       const name = employeeNameKey(row);
       const ids = employeeIdsByName.get(name) ?? new Set<string>();
@@ -628,7 +631,7 @@ function RequestsForAccount({
       )}
       {rows.length > 0 && (
         <ul ref={listRef} className="space-y-2">
-          {displayed.map(({ row, receipt, staleOwnerReceipt }) => {
+          {displayed.map(({ row, receipt, staleOwnerReceipt, subtitle, label }) => {
             const status = requestStatus(row, now);
             const check = !query.data?.registrationChanged && (!receipt || (direction === 'received'
               ? confirmsOwnerRevocation(row, receipt) : confirmsWithdrawal(row, receipt)))
@@ -669,15 +672,18 @@ function RequestsForAccount({
                   <summary id={summaryId} className="flex min-h-12 cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4 [&::-webkit-details-marker]:hidden">
                     <span className="min-w-0 flex-1 basis-32">
                       <span className="block text-sm font-semibold wrap-anywhere">{row.name}</span>
-                      <span className="block text-xs text-muted-foreground wrap-anywhere">{row.organizationName} · {row.spaceName} · {row.clientName}</span>
+                      <span className="block text-xs text-muted-foreground wrap-anywhere">{subtitle}</span>
                       {direction === 'received' && (
                         <span className="block text-xs text-muted-foreground wrap-anywhere">
                           {t.employee}: {showEmployeeName && <bdi className="wrap-anywhere">{row.employeeName}</bdi>}
                           {showEmployeeId && <>{showEmployeeName && ' '}<bdi dir="ltr" className="font-mono wrap-anywhere">{row.employeeId}</bdi></>}
                         </span>
                       )}
-                      {(staleOwnerReceipt || (nameCounts.get(summaryKey(row)) ?? 0) > 1) && (
-                        <span className="block text-xs text-muted-foreground">{t.requestReference} <Reference id={row.id} /></span>
+                      {ambiguousPublications.has(label) && (
+                        <span className="block text-xs text-muted-foreground wrap-anywhere">{t.publication} <Reference id={row.publicationId} /></span>
+                      )}
+                      {(staleOwnerReceipt || ambiguousRequests.has(label)) && (
+                        <span className="block text-xs text-muted-foreground wrap-anywhere">{t.requestReference} <Reference id={row.id} /></span>
                       )}
                     </span>
                     <span className="flex min-w-0 max-w-full items-center gap-2">
