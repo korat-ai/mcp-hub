@@ -782,6 +782,7 @@ esac""")
             "tests/Korat.Persistence.Tests/MemberActionHistorySizeTests.cs",
             "tests/Korat.Persistence.Tests/MemberToolInventoryTests.cs",
             "operations/employee/observation-inventory.sql",
+            "operations/employee/pilot-setup.sql",
             "operations/employee/request-transfers.sql",
             "tests/Korat.Persistence.Tests/MemberRequestTransferTests.cs",
             "tests/release/check_product_tests.py",

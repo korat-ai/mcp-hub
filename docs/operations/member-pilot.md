@@ -3,22 +3,17 @@
 Use a separate, agreed HTTPS installation with disposable PostgreSQL, synthetic
 accounts and one reviewed source named **Runbooks** that serves a synthetic
 read-only runbook.
-Keep the pilot disabled elsewhere. Use separate browser profiles for the Space
-owner, reviewer and employee, and one pre-registered public test app. Follow the
-[team sharing setup](organization-sharing.md#before-enabling-the-pilot) and
-[reviewed listing exercise](reviewed-services.md#trial-with-three-separate-accounts)
-to obtain a current publication for that employee.
+Keep the pilot disabled elsewhere. Use one public test app and separate
+browser profiles for the Space owner, reviewer and each employee.
 
 ## Prepare and enable
 
-1. Back up the database and drain web writers. Apply the existing migrations
-   through the build's latest migration in one migration job. Follow the
-   [reviewed service upgrade notes](reviewed-services.md#upgrade-before-testing-this-build)
-   and [HTTP worker history checks](reviewed-services.md#http-worker-stop-records).
-   The pilot adds no migration. Upgrade all web writers and receiving peers
-   before starting the pilot. Use a host environment other than `Development`
-   or `Testing`.
-2. Use persistent PostgreSQL via `ConnectionStrings:Korat` and a verified work
+### Prepare the installation with employee entry off
+
+1. For a fresh installation, select a separate empty PostgreSQL database.
+   Leave the previous database intact. Use a host environment other than
+   `Development` or `Testing` with `Organizations:MemberPilot:Enabled=false`.
+   Before migration, configure `ConnectionStrings:Korat` and a verified work
    SSO setup with `Sso:Issuer`, `Sso:ClientId`, `Sso:ClientSecret`,
    `Sso:AllowedClients` and `Organizations:LinkedAccountsIssuer`. Point
    `Korat:Cli:PublicOrigin` at the installation's HTTPS origin without a path,
@@ -27,9 +22,30 @@ to obtain a current publication for that employee.
    `OpenIddict:SigningKeyBase64`. Persist the Data Protection key ring with
    `Korat:DataProtectionKeyPath` or the clustered PostgreSQL key store. Share
    the same issuer, certificate and key ring across serving nodes.
-3. Set the following startup configuration on each serving node and restart.
-   Verify the regular PostgreSQL host starts the expiry and recovery workers
-   and can record completion. Use the same values across the installation.
+2. For an in-place upgrade, back up the database and drain web writers.
+   Run one migration job through the build's latest migration against the
+   selected database. The job also requires the signing certificate and
+   public origin. Follow the [reviewed service upgrade notes](reviewed-services.md#upgrade-before-testing-this-build)
+   and [HTTP worker history checks](reviewed-services.md#http-worker-stop-records).
+   The pilot adds no migration. Upgrade all web writers and receiving peers
+   before starting the pilot.
+3. Follow the [team sharing setup](organization-sharing.md#before-enabling-the-pilot).
+   Keep employee entry off. Configure the public app's
+   `Korat:Cloud:SpaceMcpOAuth:ClientId` and exact return addresses in
+   `Korat:Cloud:SpaceMcpOAuth:RedirectUris`. For Codex CLI, [calculate the
+   callback](#prepare-a-codex-cli-work-profile-offline) from the agreed HTTPS
+   origin with `/mcp` and the chosen port. Start the regular web application.
+   The migration job exits before app registration. An empty return address
+   list skips registration even on a regular start.
+4. Verify work sign-in. The owner and a separate reviewer can now
+   [prepare an approved publication](reviewed-services.md#trial-with-three-separate-accounts)
+   for each employee. Stop before requesting access. No placeholder IDs are
+   needed for employee entry while it is off.
+
+### Check the proposed settings before enabling entry
+
+Use the same values across the installation. Keep the final switch off
+until the following checks pass.
 
 | Setting | Value |
 | --- | --- |
@@ -64,6 +80,43 @@ reference** to the **Publication ID** in **Review workflow**. The request’s
 `Organizations:MemberPilot:SourceRevision` can let startup succeed while
 neither employee can confirm. Also check the app registration and exact
 return address. The unavailable message alone does not identify the cause.
+
+With existing read-only access to the prepared database, an operator can
+check the six proposed scope values against the approved publication and
+registered app. From the repository root, open a fresh private session
+with `PSQL_HISTORY=/dev/null psql -X -v ON_ERROR_STOP=1`. Confirm the target
+database. Run the following [check](../../operations/employee/pilot-setup.sql)
+once per recipient. Run one line at a time and enter the value without
+quotes at each prompt. Use the publication and recipient IDs from the
+owner's review. Supply only the public app ID and callback for the client.
+Keep the session and its inputs private.
+
+```psql
+\prompt 'Organization ID: ' organization_id
+\prompt 'Space ID: ' space_id
+\prompt 'Server ID: ' server_id
+\prompt 'Source version: ' source_revision
+\prompt 'Publication ID: ' publication_id
+\prompt 'Recipient account ID: ' recipient_id
+\prompt 'Public client ID: ' client_id
+\prompt 'Registered return address: ' redirect_uri
+\i operations/employee/pilot-setup.sql
+```
+
+Expect one row with `setup_matches = t`. Stop on any other result or error.
+Recheck the selected recipient, current source version and registered app.
+This one-time comparison cannot establish live eligibility, app ownership,
+local execution profile validity or a successful connection.
+
+### Enable on the prepared installation
+
+Use the approved restart procedure for the **same image and database**.
+If the release process only offers a fresh install, stop. Repeating it
+would lose the reviewed setup. Keep the app registration, issuer and keys
+unchanged. Apply the checked settings with `Organizations:MemberPilot:Enabled=true`
+across serving nodes. Verify the expiry and recovery workers start and can
+record completion. Check the owner's publications again before anyone signs
+in from the app.
 
 Use double underscores in environment variable names, for example
 `Organizations__MemberPilot__Enabled`. Startup checks the pilot settings,

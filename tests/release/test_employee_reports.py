@@ -95,6 +95,7 @@ MEMBER_PILOT_EXPECTED = {
     ),
     "MemberPilotIsOffByDefaultEvenWithAllSupportingServices": ("",),
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding": ("",),
+    "MemberPilotSetupMatchesOnlyTheSelectedApprovedPublicationAndRegisteredClient": ("",),
     "MemberPilotScopeFollowsTheSelectedSourceAndApplication": (
         '(changed: "OrganizationId")', '(changed: "SpaceId")', '(changed: "ServerId")',
         '(changed: "SourceRevision")', '(changed: "RedirectUri")', '(changed: "ClientId")',
