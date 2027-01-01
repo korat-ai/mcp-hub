@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 from auth_plan import make_plan
 from check_product_tests import AUTH_PROJECT, PILOT_WEB_CLASS, SUITES
-from test_employee_reports import ASSIGNMENT_ROWS, PROFILE, product_rows
+from test_employee_reports import ASSIGNMENT_ROWS, MEMBER_PILOT_ROWS, PROFILE, product_rows
 
 
 OTHER = f"{AUTH_PROJECT}.NatsUrlTests"
@@ -163,6 +163,9 @@ class AuthPlanTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.verify(part, results)
 
+    def test_member_pilot_requires_the_selected_source_and_registration_across_restarts(self):
+        self.assert_required_web_scenarios(MEMBER_PILOT_ROWS)
+
     def test_receiver_scenarios_cannot_be_omitted_or_replaced_by_a_duplicate(self):
         self.assert_required_web_scenarios((
             "ReceiverBrokerRestartWaitsForTheOriginalWriteAcrossRoutingTables",
@@ -226,6 +229,17 @@ class AuthPlanTests(unittest.TestCase):
         ):
             with self.subTest(report_size=len(changed)), self.assertRaises(ValueError):
                 self.verify(part, report(changed))
+
+    def test_discovery_requires_the_worker_to_match_the_runbook_and_receiver(self):
+        method = f"{PILOT_WEB_CLASS}.TransferDeliveryWorkerKeepsTheOriginalRunbookWithItsReceiver"
+        remaining = [r for r in self.rows if r["FullyQualifiedName"] != method]
+        worker = dict(Id="worker", FullyQualifiedName=method, DisplayName=method)
+        make_plan(remaining + [worker])
+        other = f"{PILOT_WEB_CLASS}.OtherPassingRead"
+        for changed in (remaining, remaining + [dict(worker, FullyQualifiedName=other, DisplayName=other)]):
+            with self.subTest(size=len(changed)):
+                with self.assertRaisesRegex(ValueError, "does not match the required scenarios"):
+                    make_plan(changed)
 
     def test_discovery_requires_both_outcomes_of_lost_delivery_confirmation(self):
         method = f"{PILOT_WEB_CLASS}.TransferDeliveryLosingConfirmationNeverReplaysTheCallback"

@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import patch
 
+import codex_http_check as check
 import runbooks_http
 import test_runbooks_http as single
 
@@ -67,6 +68,10 @@ class PairedRunbooksHttpTests(unittest.TestCase):
                 self.assertEqual(service.methods, ["initialize", "notifications/initialized",
                                                    "tools/list", "tools/call", "tools/call"])
                 self.assertTrue(service.valid)
+                self.assertNotIn("title", self.initialize(service))
+                self.discover(service)
+                self.assertIsNone(service.last_empty_title)
+                self.assertEqual((service.calls, service.reads), (2, 2))
         self.assertTrue(pair.anna.valid and pair.boris.valid)
 
     def test_empty_held_reply_with_three_boris_reads(self):
@@ -98,7 +103,339 @@ class PairedRunbooksHttpTests(unittest.TestCase):
             receipts.add(self.receipt(self.read(pair.boris, 5, "boris-3"), pair.boris, 5))
             self.assertEqual(len(receipts), 5)
             self.assertEqual(pair.boris.call_tags, ["boris-1", "boris-2", "boris-3"])
+            for service, reads in ((pair.anna, 2), (pair.boris, 3)):
+                self.assertNotIn("title", self.initialize(service))
+                self.discover(service)
+                self.assertIsNone(service.last_empty_title)
+                self.assertEqual((service.calls, service.reads), (reads, reads))
         self.assertTrue(pair.anna.valid and pair.boris.valid)
+
+    def test_opt_in_third_anna_request_returns_only_unavailable_with_no_new_receipt(self):
+        with ThreadPoolExecutor(max_workers=1) as pool, runbooks_http.paired_fixture(
+                empty_held_reply=True, post_failure_call=True) as pair:
+            receipts = set()
+            for service in (pair.anna, pair.boris):
+                self.initialize(service)
+                self.discover(service)
+                receipts.add(self.receipt(self.read(service, 3, service.reader + "-1"), service, 3))
+
+            pending = pool.submit(self.read, pair.anna, 4, "anna-2")
+            self.assertTrue(pair.held.wait(2))
+            held_receipt = pair.anna.receipt
+            receipts.add(held_receipt)
+            self.assertFalse(pending.done())
+            self.assertFalse(pair.unavailable_reply_sent.is_set())
+            receipts.add(self.receipt(self.read(pair.boris, 4, "boris-2"), pair.boris, 4))
+            self.assertFalse(pending.done())
+            pair.release.set()
+            self.assertEqual(pending.result(timeout=2), (404, b""))
+            self.assertTrue(pair.empty_reply_sent.wait(1))
+
+            self.assertEqual(self.read(pair.anna, 5, "anna-3"), (200, {
+                "jsonrpc": "2.0", "id": 5,
+                "result": {"isError": True, "content": [
+                    {"type": "text", "text": runbooks_http.UNAVAILABLE}]}}))
+            self.assertTrue(pair.unavailable_reply_sent.wait(1))
+            self.assertEqual(pair.anna.receipt, held_receipt)
+            self.assertEqual((pair.anna.calls, pair.anna.reads), (3, 2))
+            self.assertEqual(pair.anna.call_tags, ["anna-1", "anna-2", "anna-3"])
+            receipts.add(self.receipt(self.read(pair.boris, 5, "boris-3"), pair.boris, 5))
+            self.assertEqual(len(receipts), 5)
+            # A refused call alone does not opt the original check into withdrawal.
+            self.assertNotIn("title", self.initialize(pair.anna))
+            self.discover(pair.anna)
+            self.assertIsNone(pair.anna.last_empty_title)
+            self.assertTrue(pair.anna.valid and pair.boris.valid)
+            self.assertEqual(self.read(pair.anna, 6, "anna-extra"), (400, b""))
+            self.assertEqual((pair.anna.calls, pair.anna.reads), (3, 2))
+
+    def test_new_anna_request_cannot_reuse_earlier_id(self):
+        with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True) as pair:
+            pair.release.set()
+            self.initialize(pair.anna)
+            self.discover(pair.anna)
+            self.assertEqual(self.read(pair.anna, 3, "anna-1")[0], 200)
+            self.assertEqual(self.read(pair.anna, 4, "anna-2"), (404, b""))
+            self.assertTrue(pair.empty_reply_sent.wait(1))
+            for request_id in (3, 4):
+                self.assertEqual(self.read(pair.anna, request_id, "repeat"), (400, b""))
+            self.assertFalse(pair.unavailable_reply_sent.is_set())
+            self.assertEqual((pair.anna.calls, pair.anna.reads), (2, 2))
+            self.assertFalse(pair.anna.valid)
+
+    def test_only_anna_has_fresh_empty_discovery_after_unavailable(self):
+        with self.assertRaises(ValueError):
+            runbooks_http.paired_fixture(empty_held_reply=True, withdraw_after_refusal=True)
+        with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True,
+                                          withdraw_after_refusal=True) as pair:
+            pair.release.set()
+            for service in (pair.anna, pair.boris):
+                self.assertNotIn("title", self.initialize(service))
+                self.discover(service)
+                self.receipt(self.read(service, 3, service.reader + "-1"), service, 3)
+
+            self.assertEqual(self.read(pair.anna, 4, "anna-2"), (404, b""))
+            self.assertTrue(pair.empty_reply_sent.wait(1))
+            self.assertFalse(pair.unavailable_reply_sent.is_set())
+            for service in (pair.anna, pair.boris):
+                self.assertNotIn("title", self.initialize(service))
+                self.discover(service)
+                self.assertIsNone(service.last_empty_title)
+
+            self.assertEqual(self.read(pair.anna, 5, "anna-3"), (200, {
+                "jsonrpc": "2.0", "id": 5,
+                "result": {"isError": True, "content": [
+                    {"type": "text", "text": runbooks_http.UNAVAILABLE}]}}))
+            self.assertTrue(pair.unavailable_reply_sent.wait(1))
+            anna_receipt = pair.anna.receipt
+            boris_receipt = pair.boris.receipt
+            previous = None
+            for count in (1, 2):
+                title = self.initialize(pair.anna)["title"]
+                self.assertTrue(title)
+                self.assertNotEqual(title, previous)
+                self.assertEqual(pair.anna.last_empty_title, previous)
+                self.discover(pair.anna, expected_tools=[])
+                self.assertEqual(pair.anna.last_empty_title, title)
+                self.assertEqual(pair.anna.empty_listings, count)
+                previous = title
+                self.assertNotIn("title", self.initialize(pair.boris))
+                self.discover(pair.boris)
+                self.assertIsNone(pair.boris.last_empty_title)
+                self.assertEqual(pair.boris.empty_listings, 0)
+            self.assertEqual((pair.anna.calls, pair.anna.reads), (3, 2))
+            self.assertEqual((pair.boris.calls, pair.boris.reads), (1, 1))
+            self.assertEqual(pair.anna.receipt, anna_receipt)
+            self.assertEqual(pair.boris.receipt, boris_receipt)
+            self.receipt(self.read(pair.boris, 4, "boris-2"), pair.boris, 4)
+            self.assertEqual((pair.boris.calls, pair.boris.reads), (2, 2))
+            self.assertTrue(pair.anna.valid and pair.boris.valid)
+
+    def withdrawal(self, pair, *, peer_reads=2):
+        pair.release.set()
+        for service in (pair.anna, pair.boris):
+            self.initialize(service)
+            self.discover(service)
+            self.receipt(self.read(service, 3, service.reader + "-1"), service, 3)
+        self.assertEqual(self.read(pair.anna, 4, "anna-2"), (404, b""))
+        self.assertTrue(pair.empty_reply_sent.wait(1))
+        for request_id in range(4, peer_reads + 3):
+            self.receipt(self.read(pair.boris, request_id, "boris-more"), pair.boris, request_id)
+        self.assertEqual(self.read(pair.anna, 5, "anna-3"), (200, {
+            "jsonrpc": "2.0", "id": 5,
+            "result": {"isError": True, "content": [
+                {"type": "text", "text": runbooks_http.UNAVAILABLE}]}}))
+        self.assertTrue(pair.unavailable_reply_sent.wait(1))
+
+    def test_replacement_finishes_its_own_startup_before_requesting_status(self):
+        # Cover thread/start returning both before initialize and before tools/list.
+        # Complete actual HTTP discovery inside wait() without scheduling sleeps.
+        for late in (False, True):
+            with self.subTest(late=late), runbooks_http.paired_fixture(
+                    empty_held_reply=True, post_failure_call=True, withdraw_after_refusal=True) as pair:
+                self.withdrawal(pair)
+                self.assertTrue(pair.anna.first_list_sent.wait(1))
+                for empty in (True, False):
+                    source = pair.anna if empty else pair.restore_anna()
+                    tools = [] if empty else None
+                    wait = source.first_list_sent.wait
+                    startup = []
+
+                    def complete(timeout):
+                        if late:
+                            startup.append(self.initialize(source))
+                        self.discover(source, tools)
+                        return wait(timeout)
+
+                    def rpc(method, params):
+                        if method == "thread/start":
+                            self.assertFalse(source.first_list_sent.is_set())
+                            if not late:
+                                startup.append(self.initialize(source))
+                            return {"thread": {"id": "new"}}
+                        self.assertEqual(method, "mcpServerStatus/list")
+                        self.assertEqual(params["threadId"], "new")
+                        self.assertTrue(source.first_list_sent.is_set())
+                        info = self.initialize(source)
+                        self.assertNotEqual(info["title"], startup[0]["title"])
+                        listed = self.discover(source, tools)["result"]["tools"]
+                        return {"data": [{"name": check.SERVER, "authStatus": "unsupported",
+                                          "tools": {t["name"]: t for t in listed}, "serverInfo": info}]}
+
+                    with patch.object(source.first_list_sent, "wait", side_effect=complete) as finished:
+                        thread = check.start_replacement(rpc, source)
+                        if empty:
+                            check.check_empty_status(rpc, source, thread, expected_calls=3, expected_reads=2)
+                        else:
+                            check.open_reader(rpc, source, thread=thread, fresh_visible=True)
+                        finished.assert_called_once()
+                    self.assertTrue(wait(1) and source.valid)
+                    self.assertEqual(source.empty_listings, 2 if empty else 0)
+
+    def test_incomplete_discovery_cannot_reuse_a_previous_signal(self):
+        with runbooks_http.paired_fixture(stamp_lists=True) as pair:
+            source = pair.anna
+            self.initialize(source)
+            self.discover(source)
+            self.assertTrue(source.first_list_sent.wait(1))
+
+            def start(method, params):
+                self.assertEqual(method, "thread/start")
+                self.assertFalse(source.first_list_sent.is_set())
+                self.initialize(source)
+                return {"thread": {"id": "new"}}
+
+            for signalled in (False, True):
+                with self.subTest(signalled=signalled), patch.object(source.first_list_sent, "wait",
+                                                                    return_value=signalled):
+                    with self.assertRaisesRegex(check.CheckFailed, "startup"):
+                        check.start_replacement(start, source)
+                # Finish the outstanding request before testing the next start.
+                self.discover(source)
+                self.assertTrue(source.first_list_sent.wait(1))
+
+    def test_one_profile_distinguishes_both_initial_and_refreshed_lists(self):
+        with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True,
+                                          withdraw_after_refusal=True, stamp_lists=True) as pair:
+            initial = self.initialize(pair.boris)["title"]
+            self.assertTrue(initial)
+            self.assertIsNone(pair.boris.last_visible_title)
+            self.assertFalse(pair.boris.first_list_sent.is_set())
+            self.discover(pair.boris)
+            self.assertTrue(pair.boris.first_list_sent.wait(1))
+            self.assertEqual(pair.boris.last_visible_title, initial)
+            self.assertFalse(pair.anna.first_list_sent.is_set())
+            self.withdrawal(pair)
+            previous = pair.boris.last_visible_title
+            self.assertTrue(pair.anna.last_visible_title)
+            self.assertNotIn(previous, (initial, None, pair.anna.last_visible_title))
+            for _ in range(2):
+                hidden = self.initialize(pair.anna)["title"]
+                self.discover(pair.anna, expected_tools=[])
+                self.assertEqual(pair.anna.last_empty_title, hidden)
+                visible = self.initialize(pair.boris)["title"]
+                self.assertTrue(visible)
+                self.assertNotIn(visible, (hidden, previous))
+                self.assertEqual(pair.boris.last_visible_title, previous)
+                self.discover(pair.boris)
+                self.assertEqual(pair.boris.last_visible_title, visible)
+                previous = visible
+            self.assertEqual((pair.anna.calls, pair.anna.reads), (3, 2))
+            self.assertEqual((pair.boris.calls, pair.boris.reads), (2, 2))
+            self.receipt(self.read(pair.boris, 5, "boris-3"), pair.boris, 5)
+            self.assertTrue(pair.anna.valid and pair.boris.valid)
+
+    def test_restore_anna_preserves_prior_evidence_and_peer(self):
+        with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True,
+                                          withdraw_after_refusal=True) as pair:
+            self.withdrawal(pair)
+            hidden_titles = []
+            for _ in range(2):
+                hidden_titles.append(self.initialize(pair.anna)["title"])
+                self.discover(pair.anna, expected_tools=[])
+                self.assertEqual(pair.anna.last_empty_title, hidden_titles[-1])
+            self.assertEqual(len(set(hidden_titles)), 2)
+            self.assertEqual(pair.anna.empty_listings, 2)
+            anna_snapshot = (list(pair.anna.methods), list(pair.anna.call_tags), pair.anna.receipt)
+            boris_snapshot = (list(pair.boris.methods), list(pair.boris.call_tags), pair.boris.receipt)
+            restored = pair.restore_anna()
+            self.assertIsNot(restored, pair.anna)
+            self.assertEqual((restored.reader, restored.url, restored.port),
+                             (pair.anna.reader, pair.anna.url, pair.anna.port))
+            self.assertEqual((restored.methods, restored.call_tags, restored.reads), ([], [], 0))
+            self.assertIsNone(restored.receipt)
+            self.assertEqual(restored.empty_listings, 0)
+            self.assertIsNone(restored.last_empty_title)
+            self.assertIsNone(restored.last_visible_title)
+            title = self.initialize(restored)["title"]
+            self.assertNotIn(title, hidden_titles)
+            self.assertIsNone(restored.last_visible_title)
+            self.discover(restored)
+            self.assertEqual(restored.last_visible_title, title)
+            new_title = self.initialize(restored)["title"]
+            self.assertNotIn(new_title, hidden_titles + [title])
+            self.assertEqual(restored.last_visible_title, title)
+            self.discover(restored)
+            self.assertEqual(restored.last_visible_title, new_title)
+            receipt = self.receipt(self.read(restored, 3, "anna-restored"), restored, 3)
+            self.assertNotIn(receipt, (anna_snapshot[2], boris_snapshot[2]))
+            self.assertEqual(restored.call_tags, ["anna-restored"])
+            self.assertEqual((restored.calls, restored.reads), (1, 1))
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+            self.assertEqual(self.read(restored, 4, "anna-excess"), (400, b""))
+            self.assertEqual((restored.calls, restored.reads, restored.receipt), (1, 1, receipt))
+            self.assertEqual(anna_snapshot, (pair.anna.methods, pair.anna.call_tags, pair.anna.receipt))
+            self.assertEqual(boris_snapshot, (pair.boris.methods, pair.boris.call_tags, pair.boris.receipt))
+            self.assertTrue(pair.anna.valid and pair.boris.valid)
+            self.assertFalse(restored.valid)
+            self.receipt(self.read(pair.boris, 5, "boris-continuity"), pair.boris, 5)
+            self.assertEqual((pair.boris.calls, pair.boris.reads), (3, 3))
+
+    def test_restore_requires_refusal_completed_empty_discovery_and_two_peer_reads(self):
+        with runbooks_http.paired_fixture() as pair:
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+        with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True,
+                                          withdraw_after_refusal=True) as pair:
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+            self.withdrawal(pair, peer_reads=1)
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+            self.initialize(pair.anna)
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+            self.discover(pair.anna, expected_tools=[])
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+            self.receipt(self.read(pair.boris, 4, "boris-2"), pair.boris, 4)
+            self.initialize(pair.anna)
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+            self.discover(pair.anna, expected_tools=[])
+            self.assertEqual(pair.restore_anna().calls, 0)
+        with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True,
+                                          withdraw_after_refusal=True) as pair:
+            self.withdrawal(pair, peer_reads=3)
+            self.initialize(pair.anna)
+            self.discover(pair.anna, expected_tools=[])
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+
+    def test_empty_listing_on_original_connection_cannot_stand_in_for_reconnect(self):
+        with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True,
+                                          withdraw_after_refusal=True) as pair:
+            self.withdrawal(pair)
+            self.discover(pair.anna, expected_tools=[])
+            self.assertIsNone(pair.anna.last_empty_title)
+            with self.assertRaises(RuntimeError):
+                pair.restore_anna()
+            self.initialize(pair.anna)
+            self.discover(pair.anna, expected_tools=[])
+            self.assertEqual(pair.restore_anna().reads, 0)
+
+    def test_restored_anna_requires_fresh_initialize_and_discover(self):
+        with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True,
+                                          withdraw_after_refusal=True) as pair:
+            self.withdrawal(pair)
+            self.initialize(pair.anna)
+            self.discover(pair.anna, expected_tools=[])
+            restored = pair.restore_anna()
+            self.assertEqual(self.read(restored, 3, "premature"), (400, b""))
+            self.assertEqual(self.rpc(restored, "tools/list", request_id=2), (400, b""))
+            self.initialize(restored)
+            self.assertEqual(self.read(restored, 3, "premature"), (400, b""))
+            self.assertIsNone(restored.receipt)
+            self.assertEqual((restored.calls, restored.reads), (0, 0))
+            self.discover(restored)
+            self.receipt(self.read(restored, 3, "fresh"), restored, 3)
+            self.assertEqual(restored.call_tags, ["fresh"])
+            self.assertTrue(pair.anna.valid and pair.boris.valid)
+
+    def test_new_anna_request_requires_empty_held_reply_mode(self):
+        with self.assertRaises(ValueError):
+            runbooks_http.paired_fixture(post_failure_call=True)
 
     def test_third_read_is_reserved_for_the_peer_with_a_new_request_id(self):
         with runbooks_http.paired_fixture(empty_held_reply=True) as pair:

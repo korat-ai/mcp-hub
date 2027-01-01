@@ -1,7 +1,7 @@
 # Direct Runbooks checks with installed Codex CLI
 
 From the repository root on macOS, use Python 3.11+, `sandbox-exec` and
-Codex CLI 0.144.5 on PATH outside `/Users`. The two scripts take no arguments.
+Codex CLI 0.144.5 on PATH outside `/Users`. The default checks need no arguments.
 Each Codex app-server runs in a temporary profile limited to the fixture's
 loopback port. It does not need a login, model turn or user configuration.
 
@@ -35,7 +35,7 @@ Require exit code 0 for both scripts. For the paired check, require
 `peerReadWhileHeld` and `heldReplyMatched` true, and
 `distinctReceipts` equal to 4. A timeout, mismatched request tag, replayed
 receipt or a new initialization after reads begin fails the check. Only the
-paired check emits a summary without document contents. The reader names
+default paired check emits a summary without document contents. The reader names
 are synthetic labels. These checks establish no Hub sign-in, Space permissions,
 revocation, cross-node delivery or desktop UI behavior.
 
@@ -48,6 +48,100 @@ source reads yield four delivered documents. The check matches the tool,
 request ID and exact transport diagnostic from the pinned CLI against the
 fixture's confirmation. A timeout, a 503 or a normal tool error fails it.
 A 404 alone cannot establish why a document was unavailable.
+
+To check a new request in Anna's original thread after the 404, run the
+following separately. The request has its own tag. The held call is complete.
+
+```sh
+python3 -IB operations/employee/codex_paired_read.py --post-failure-call
+```
+
+Require exit code 0 and `postFailureCall.sourceRefusalConfirmed` set to true.
+The fixture receives Anna's third call and returns only `Synthetic runbook unavailable`.
+Her source read count stays at two. Boris then reads a fresh document in his
+original thread. Six distinct calls produce five source reads and four documents.
+Here the HTTP counts refer to tagged `tools/call` deliveries. If the client
+reports a tool error and the fixture sees no matching call, the diagnostic
+`clientErrorWithoutHttp` leaves the check unconfirmed and the script exits 1.
+
+To check what a replacement client sees while Boris keeps his original
+thread, run this separate scenario.
+
+```sh
+python3 -IB operations/employee/codex_paired_read.py --reconnect-after-refusal
+```
+
+Both replacement-profile checks remove Anna's tool after the source has returned
+`Synthetic runbook unavailable` on her third call. The earlier 404 alone
+leaves the tool listed. The driver closes Anna's first process, checks that
+its temporary profile is gone and opens another one with the same reader
+label and local URL. The new profile must report an empty tool list with
+the fresh server title issued by the fixture. Every tool list must be empty.
+For each replacement the driver waits for the pinned CLI's startup list before
+requesting status, even if the thread starts before the first HTTP request arrives.
+The report counts startup and the explicit status check together. The empty
+profile must make no tool calls. In this mode Boris then reads a third
+document with a new matching receipt.
+
+Require exit code 0, `freshProfileRelistedEmpty`, `peerOriginalThread` and
+`peerReadAfterReconnect` all true. In `postFailureCall`, check
+`sourceRefusalConfirmed`, two `freshDiscoveries`, two source reads
+for Anna and three for Boris. Both readers made three tagged calls each.
+The fixture controls availability. This exercises CLI discovery and reads
+without signing anyone in or checking actual revocation through Hub.
+
+To check a **separate, explicit change in the fixture** after the empty
+listing, use this mode on its own.
+
+```sh
+python3 -IB operations/employee/codex_paired_read.py --restore-after-refusal
+```
+
+Anna's second profile must still see only empty lists. After that process
+exits and its temporary profile is gone, the driver makes the read-only tool
+available again in the local fixture. Anna's third profile uses the same
+reader label and URL. It must discover the tool with a new server title,
+then read `Synthetic release rollback runbook` with a new matching receipt.
+Boris must read again on his original thread after Anna's third profile exits.
+
+Require exit code 0 and `freshProfileRelistedEmpty`, `fixtureRestoredByDriver`,
+`restoredProfileRead` and `peerReadAfterRestore` all true. In `postFailureCall`,
+`annaHttpCalls` and `annaSourceReads` still cover the first two profiles.
+`restoredAnnaHttpCalls` and `restoredAnnaSourceReads` must both be one.
+Seven tagged calls produce six distinct source reads and five delivered
+documents. The fixture simulates availability. This check cannot establish
+that an owner granted new access or that a previous grant was revoked.
+
+## Two connections in one profile
+
+Check whether one installed CLI can keep using the second connection
+when the first stops listing the tool. Run from the repository root.
+
+```sh
+python3 -IB operations/employee/codex_same_profile.py
+```
+
+The temporary profile has two local names for one loopback URL. Both list
+`runbooks__get_runbook`. The driver reads the synthetic guide through each
+name in the same thread. The driver waits for both startup lists, then
+matches each name in the first status response to the fresh title from
+its own source. The fixture returns an empty HTTP 404 for a held
+reply on the first connection, then refuses a separate call without another
+source read. The second connection must still return a fresh guide before
+an explicit refresh, with no intervening discovery on that connection.
+
+The status refresh initializes both connections again. Each list must
+match its own new server title. Only the first is empty. The second must
+return one more fresh guide in the original thread. Require exit code 0,
+`firstRefused`, `onlyFirstRelistedEmpty`, `secondReadBeforeRefresh` and
+`secondReadAfterRefresh` all true. Six calls produce five source reads and
+four received documents. After shutdown, the driver checks the complete
+method sequence of both connections for extra calls or reconnects.
+
+The two fixture labels select synthetic responses. They cannot establish
+how the client handles two signed-in accounts, two grants, or a withdrawal
+in Hub. The calls are serial. This check does not measure automatic updates
+or delivery while another call is blocked.
 
 The driver controls and HTTP fixture tests also run on Linux without a CLI.
 
