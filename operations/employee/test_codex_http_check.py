@@ -1,6 +1,7 @@
 """Client acceptance checks without an installed client or a network connection."""
 
 import copy
+from contextlib import contextmanager, nullcontext
 import io
 import json
 import unittest
@@ -17,6 +18,9 @@ class CodexHttpCheckTests(unittest.TestCase):
         self.tool = dict(contract["tool"], name="runbooks__get_runbook")
         self.listing = {"data": [{"name": check.SERVER, "authStatus": "unsupported",
                                   "tools": {self.tool["name"]: self.tool}}]}
+        self.empty = {"data": [{"name": check.SERVER, "authStatus": "unsupported", "tools": {},
+                                "serverInfo": {"name": "synthetic-runbooks", "version": "1",
+                                               "title": "current"}}]}
         self.success = {
             "content": [{"type": "text", "text": json.dumps(contract["result"])}],
             "structuredContent": contract["result"],
@@ -43,6 +47,18 @@ class CodexHttpCheckTests(unittest.TestCase):
         self.listing["data"][0]["tools"]["extra"] = self.tool
         with self.assertRaises(check.CheckFailed):
             check.verify_listing(self.listing)
+
+    def test_disappearance_requires_a_complete_listing_from_the_original_source(self):
+        check.verify_listing(self.empty, empty_title="current")
+        server = self.empty["data"][0]
+        for listing in (self.listing, {"data": []}, {**self.empty, "nextCursor": "next"},
+                        {"data": [{**server, "tools": []}]},
+                        {"data": [{**server, "serverInfo": None}]},
+                        {"data": [{**server, "serverInfo": {"name": "other", "version": "1"}}]},
+                        {"data": [{**server, "authStatus": "notLoggedIn"}]},
+                        {**self.empty, "extra": self.success["structuredContent"]}):
+            with self.assertRaises(check.CheckFailed):
+                check.verify_listing(listing, empty_title="current")
 
     def test_both_representations_and_matching_source_receipt_are_required(self):
         for flag in ({}, {"isError": False}, {"isError": None}):
@@ -93,12 +109,19 @@ class CodexHttpCheckTests(unittest.TestCase):
 
     def test_only_the_two_expected_calls_in_the_original_thread_count(self):
         def run(fault):
-            source = SimpleNamespace(valid=True, calls=0, reads=0, receipt=None, methods=[], call_tags=[])
+            source = SimpleNamespace(valid=True, calls=0, reads=0, receipt=None, methods=[], call_tags=[],
+                                     last_empty_title=None)
             calls = []
+            statuses = []
             def rpc(method, params):
                 if method == "thread/start":
                     return {"thread": {"id": "one"}}
                 if method == "mcpServerStatus/list":
+                    statuses.append(params["threadId"])
+                    if calls:
+                        if fault != "cached":
+                            source.last_empty_title = "current"
+                        return self.listing if fault == "still-listed" else self.empty
                     source.methods.extend(["initialize", "tools/list"])
                     if fault == "early":
                         source.calls = 1
@@ -133,8 +156,52 @@ class CodexHttpCheckTests(unittest.TestCase):
             self.assertEqual(check.exercise(rpc, source), ("Synthetic release rollback runbook",
                                                            "SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1"))
             self.assertEqual(len(calls), 2)
+            self.assertEqual(statuses, ["one", "one"])
         run(None)
-        for fault in ("early", "no-call", "retry", "extra-read", "invalid", "stale", "previous-request", "no-tag"):
+        for fault in ("early", "no-call", "retry", "extra-read", "invalid", "stale", "previous-request",
+                      "no-tag", "cached", "still-listed"):
+            with self.subTest(fault=fault), self.assertRaises(check.CheckFailed):
+                run(fault)
+
+    def test_new_profile_cannot_reuse_the_original_discovery_or_read_again(self):
+        def run(fault):
+            source = SimpleNamespace(valid=True, calls=2, reads=1, methods=["initialize"],
+                                     last_empty_title="current" if fault == "no-list" else "previous")
+            profiles = []
+
+            def rpc(method, params):
+                if method == "thread/start":
+                    if fault != "no-init":
+                        source.methods.append("initialize")
+                    return {"thread": {"id": "fresh"}}
+                self.assertEqual(method, "mcpServerStatus/list")
+                self.assertEqual(params["threadId"], "fresh")
+                if fault != "no-list":
+                    # With a simultaneous lookup, the source sees a new list
+                    # even if the CLI returns a cached status from another one.
+                    source.last_empty_title = "another" if fault == "overlap" else "current"
+                if fault == "extra-read":
+                    source.reads += 1
+                return self.listing if fault == "stale" else self.empty
+
+            @contextmanager
+            def client(current):
+                self.assertIs(current, source)
+                self.assertFalse(any(p.exists() for p in profiles))
+                profile = SimpleNamespace(exists=lambda: True)
+                profiles.append(profile)
+                yield SimpleNamespace(rpc=rpc), profile
+                profile.exists = lambda: False
+
+            with patch.object(runbooks_http, "fixture", return_value=nullcontext(source)), \
+                 patch.object(check, "isolated_client", client), \
+                 patch.object(check, "exercise", return_value=("title", "marker")):
+                result = check.run()
+            self.assertEqual(len(profiles), 2)
+            self.assertTrue(result["freshProfileRelistedEmpty"])
+
+        run(None)
+        for fault in ("no-init", "no-list", "extra-read", "stale", "overlap"):
             with self.subTest(fault=fault), self.assertRaises(check.CheckFailed):
                 run(fault)
 

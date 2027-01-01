@@ -10,6 +10,11 @@ import codex_http_check as check
 import runbooks_http
 
 
+def initialize_params(version="2025-11-25"):
+    return {"protocolVersion": version, "capabilities": {},
+            "clientInfo": {"name": "fixture-test", "version": "1"}}
+
+
 class RunbooksHttpTests(unittest.TestCase):
     def request(self, service, method, payload=None, *, path=None, headers=None, body=None):
         if path is None:
@@ -41,24 +46,23 @@ class RunbooksHttpTests(unittest.TestCase):
         return self.request(service, "POST", message, headers=headers)
 
     def initialize(self, service, version="2025-11-25"):
-        status, reply = self.rpc(service, "initialize", {
-            "protocolVersion": version,
-            "capabilities": {},
-            "clientInfo": {"name": "fixture-test", "version": "1"},
-        })
+        status, reply = self.rpc(service, "initialize", initialize_params(version))
         self.assertEqual(status, 200)
         self.assertEqual(reply["id"], 1)
         self.assertEqual(reply["result"]["protocolVersion"], version)
         self.assertEqual(reply["result"]["capabilities"], {"tools": {}})
         self.assertEqual(self.rpc(service, "notifications/initialized", request_id=None), (202, b""))
+        return reply["result"]["serverInfo"]
 
-    def discover(self, service):
+    def discover(self, service, expected_tools=None):
         status, reply = self.rpc(service, "tools/list", request_id=2,
                                  headers={"MCP-Protocol-Version": "2025-11-25"})
         self.assertEqual(status, 200)
         self.assertEqual(reply["id"], 2)
         expected_tool = runbooks_http.load_contract()["tool"]
-        self.assertEqual(reply["result"], {"tools": [{**expected_tool, "name": "runbooks__get_runbook"}]})
+        if expected_tools is None:
+            expected_tools = [{**expected_tool, "name": "runbooks__get_runbook"}]
+        self.assertEqual(reply["result"], {"tools": expected_tools})
         return reply
 
     def call(self, service, request_id=3, *, name="runbooks__get_runbook", arguments=None):
@@ -121,6 +125,41 @@ class RunbooksHttpTests(unittest.TestCase):
             self.discover(service)
             self.assertEqual(self.call(service)[0], 200)
             self.assertTrue(service.receipt != receipt)
+
+    def test_unavailable_removes_tool_and_survives_reinitialization(self):
+        with runbooks_http.fixture() as service:
+            self.initialize(service)
+            self.discover(service)
+            self.assertEqual(self.call(service)[0], 200)
+            self.discover(service)
+            status, reply = self.call(service, request_id=4)
+            self.assertEqual(status, 200)
+            self.assertEqual(reply["result"], {
+                "content": [{"type": "text", "text": "Synthetic runbook unavailable"}],
+                "isError": True,
+            })
+            self.discover(service, expected_tools=[])
+            previous = None
+            for _ in range(2):
+                title = self.initialize(service)["title"]
+                self.assertTrue(title)
+                self.assertNotEqual(title, previous)
+                self.assertEqual(service.last_empty_title, previous)
+                self.discover(service, expected_tools=[])
+                self.assertEqual(service.last_empty_title, title)
+                previous = title
+            self.assertEqual((service.calls, service.reads), (2, 1))
+
+    def test_pending_empty_discovery_cannot_be_reassigned_to_another_initialization(self):
+        with runbooks_http.fixture() as service:
+            self.initialize(service)
+            self.discover(service)
+            self.assertEqual(self.call(service)[0], 200)
+            self.assertTrue(self.call(service, request_id=4)[1]["result"]["isError"])
+            self.initialize(service)
+            self.assertEqual(self.rpc(service, "initialize", initialize_params()), (400, b""))
+            self.assertFalse(service.valid)
+            self.assertIsNone(service.last_empty_title)
 
     def test_extra_call_and_duplicate_call_id_cannot_count_as_new_read(self):
         with runbooks_http.fixture() as service:
