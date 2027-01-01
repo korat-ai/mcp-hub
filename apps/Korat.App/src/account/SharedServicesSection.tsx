@@ -19,7 +19,7 @@ import { useMe } from './hooks';
 import { AccountReadPaused } from '@/account/AccountReadPaused';
 import { normalizeAccountId } from './organizationSharing';
 import { AssignServiceRoles, RecoveryDetails, ServiceTargetDetails, SharedServiceWorkCard } from './SharedServiceWorkflow';
-import { decisionSpaceOwner, recoverWork, recoveryIndex, recoverySpace, resolveRecovery, resolveTarget } from './sharedServiceTargets';
+import { approvedServerId, decisionSpaceOwner, recoverWork, recoveryIndex, recoverySpace, resolveRecovery, resolveTarget } from './sharedServiceTargets';
 import type { RecoverySelection, ServiceCommand, ServiceConfirmation } from './sharedServiceTargets';
 
 const RETURN_URL = encodeURIComponent('/app/account/services');
@@ -473,6 +473,7 @@ function ServicesForAccount({ accountId, accountFetchStatus, refreshAccount }: {
                   <li key={item.id} className="min-w-0">
                     <SharedServiceWorkCard item={item} accountId={accountId} disabled={!ready || Boolean(retry)}
                       showReviewOwner={ready} onConfirm={requestConfirmation}
+                      approvedServerId={ready && !retry && recovery ? approvedServerId(data, accountId, item, recovery) : undefined}
                       recovery={recovery && recoverWork(data, accountId, item, recovery)} />
                   </li>
                 ))}

@@ -48,15 +48,22 @@ Match the approved publication to its source before enabling the pilot.
 The owner can do this before anyone requests access.
 
 1. In **Account → Team sharing**, find the intended Space by its Space ID.
-   Under **Services → Review workflow**, check the **Space binding ID** and
-   recipient on the approved publication. For the two-employee check, expect
-   a different **Publication ID** for each employee, the same Space binding
-   and the same **Source version**.
-2. In the owner’s management response to `GET /api/organization-sharing/services`,
-   match `managed[].bindingId` to that Space binding. Use `serverId` and
-   `sourceRevision` from the same entry in its `sources` list. Verify the
-   source version against each approved publication in the check. Stop if
-   the match is missing or ambiguous. Service names alone can repeat.
+   As the Space owner, open **Services** and choose **Refresh services**.
+   In **Review workflow**, check the **Space binding ID**, **Publication ID**
+   and recipient on the approved card.
+2. On that card, check **Server ID** and **Source version** against the
+   intended source. Use those values for `ServerId` and `SourceRevision`.
+   For a local service, also check **Profile version**.
+3. For the two-employee check, repeat for the other recipient. Expect two
+   different publication IDs for the same Space binding, server and version.
+   Stop if required values are missing or disagree. Service names can repeat.
+
+On older installations without **Server ID** on the card, use the owner's
+response to `GET /api/organization-sharing/services`. Match `managed[].bindingId`
+to the Space binding. In that entry's `sources`, find the unique
+`sourceRevision` matching the approved card and check its mode and local
+profile version. Use the `serverId` from that same entry. Stop if the match
+is missing or ambiguous.
 
 If the app cannot confirm an approved request, match its **Publication
 reference** to the **Publication ID** in **Review workflow**. The request’s

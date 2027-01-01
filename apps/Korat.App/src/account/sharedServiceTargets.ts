@@ -160,13 +160,29 @@ export function recoveryIndex(data: SharedServicesDto, accountId: string) {
     if (bindingCounts.get(space.bindingId) !== 1 || !Array.isArray(space.sources) || !Array.isArray(space.members)) return [];
     const members = eligibleServiceMembers(space, accountId);
     const sourceCounts = keyCounts(space.sources, source => source.serverId);
+    const revisionCounts = keyCounts(space.sources, source => source.sourceRevision);
     return [[space.bindingId, {
       space,
       sourceById: new Map(space.sources.filter(source => sourceCounts.get(source.serverId) === 1).map(source => [source.serverId, source])),
+      sourceByRevision: new Map(space.sources.filter(source =>
+        revisionCounts.get(source.sourceRevision) === 1 && sourceCounts.get(source.serverId) === 1
+      ).map(source => [source.sourceRevision, source])),
       memberByAssignment: new Map(members.map(member => [member.assignmentId, member])),
     }]] as const;
   }));
   return { bindings, workCounts };
+}
+
+// Only the current owner's managed overview can identify an approved source.
+export function approvedServerId(data: SharedServicesDto, accountId: string, item: SharedServiceWork, index: ReturnType<typeof recoveryIndex>) {
+  if (typeof data.accountId !== 'string' || normalizeAccountId(data.accountId) !== accountId ||
+    item.status !== 'approved' || !pin(item.id) || !pin(item.bindingId) || !pin(item.sourceRevision) ||
+    !['anonymousHttp', 'localProfile'].includes(item.mode) || index.workCounts.get(item.id) !== 1) return;
+  const source = index.bindings.get(item.bindingId)?.sourceByRevision.get(item.sourceRevision);
+  if (!source || !pin(source.serverId) || source.mode !== item.mode ||
+    (source.profileRevision ?? null) !== (item.profileRevision ?? null) ||
+    (item.mode === 'localProfile' && !pin(item.profileRevision))) return;
+  return source.serverId;
 }
 
 export function recoverySpace(data: SharedServicesDto, accountId: string, selection: RecoverySelection,
