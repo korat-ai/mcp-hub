@@ -515,6 +515,7 @@ PRODUCT_CASES = {
         ("TransferDeliveryRefusalBeforePublishNeverClaimsToBeAReceiver", "cancel: False"),
         ("TransferDeliveryRefusalBeforePublishNeverClaimsToBeAReceiver", "cancel: True"),
         "TransferDeliveryUsesNoRemoteAttemptForDirectWritesAndRequiresOriginalIdentityAcrossNodes",
+        "TransferDeliveryWorkerKeepsTheOriginalRunbookWithItsReceiver",
         "TransferDeliveryTracksAnErrorWhenTheHttpWorkerCannotAcceptARequest",
         ("TransferDeliveryWithholdsTheQueuedHttpErrorAcrossReapproval", "self: False"),
         ("TransferDeliveryWithholdsTheQueuedHttpErrorAcrossReapproval", "self: True"),
