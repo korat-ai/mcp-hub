@@ -17,6 +17,7 @@ from xml.sax.saxutils import quoteattr
 
 import yaml
 
+from test_employee_reports import ASSIGNMENT_ROWS
 from check_product_tests import (
     AUTH_PROJECT, INTEGRATION_PROJECT, PERSISTENCE_PROJECT, PILOT_WEB_CASES, PILOT_WEB_CLASS,
     MEMBER_IMPACT_CASES, MEMBER_PILOT_CASES, OWNER_RECOVERY_CASES, OWNER_REVOCATION_CASES,
@@ -1087,6 +1088,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         required = {web, snapshot, storage, grants, worker, events, witness, comparison, display, fields, overview, proxy,
                     catalog, http, routing, recipient, policy, rules, definitions_class, migration, concurrent, email, prompts}
         critical = [
+            *((web, label) for label in ASSIGNMENT_ROWS),
             (proxy, 'EvictAsync_KeepsAChangeAndTheReplyOfTheRunningRequest'),
             (migration, 'ALinkSentBeforeAnUpdateOrARollbackStillWorks'),
             (concurrent, 'ConcurrentRequestsForOneMailboxKeepFirstPageAndReleaseLockBeforeDelivery'),

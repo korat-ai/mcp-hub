@@ -65,6 +65,17 @@ WITHDRAWAL_CASES = tuple(
     ("WithdrawalCheckUsesOnlyTheOriginalRequestAndStoredDecisionOnBothHosts", f"legacyExecution: {legacy}")
     for legacy in (False, True)
 )
+# Removing a Space assignment affects more than withdrawing a single approval.
+ASSIGNMENT_REMOVAL_CASES = (
+    *(("RegisteredEntryOwnerClosureDropsADelayedReadAndPreservesIndependentSessions", f"fixedUrl: {fixed}")
+      for fixed in (False, True)),
+    *(("RegisteredEntryOwnerClosureDropsOnlyTheDelayedEmployeeSourceRead", f"fixedUrl: {fixed}")
+      for fixed in (False, True)),
+    "AssignmentRetirementPreservesColleaguePersonalSpaceAndOtherOrganization",
+    *(("LiveDirectoryExpiryRemovalOrSuspensionAndRejoinNeverRestoreAnOldGeneration", f"suspended: {suspended}")
+      for suspended in (False, True)),
+    "RestoringOldSourceAndReinvitingTheSameRecipientCannotRestorePriorApproval",
+)
 OWNER_REVOCATION_CASES = (
     "OwnerRevocationKeepsOtherRunbookSessionsForTheSameEmployee",
     "OwnerRevocationRetiresTheConfirmationCommittedWhileItWaited",
@@ -98,6 +109,7 @@ PRODUCT_CASES = {
         ("Output_reports_a_closed_reader_while_input_is_still_open", "closeReader: True"),
     ),
     f"{AUTH_PROJECT}.OrganizationSharingWebTests": (
+        "OwnerAndRecipientKeepPrivateAccountsAndRevokePrecisely",
         "MemberPauseIsScopedAndResumeRequiresFreshAssignments",
         "MemberPauseRollsBackWithItsReceiptWhenAuditFails",
         "MemberAccessRequiresCurrentAdminAndBrowserProof",
@@ -120,6 +132,7 @@ PRODUCT_CASES = {
     ),
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
+        *ASSIGNMENT_REMOVAL_CASES,
         *MEMBER_IMPACT_CASES,
         *OWNER_RECOVERY_CASES,
         *MEMBER_PILOT_CASES,
