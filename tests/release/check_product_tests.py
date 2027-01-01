@@ -61,6 +61,25 @@ QUEUED_REMOVAL_CASES = tuple(
     )
     for self_removal in (False, True) for interrupted in (False, True)
 )
+# The owner must keep seeing a pending removal until the last receipt is stored.
+REMOVAL_CONFIRMATION_CASES = (
+    *(("PilotWorkerOnlyCompletesRemovalAfterReceiverConfirmationIsStored", f"failures: {failures}")
+      for failures in (1, 2)),
+    *(("ResponseConfirmationRetryConfirmsOnlyTheOriginalAttemptAfterOneTransientFailure", f"afterUpdate: {after}")
+      for after in (False, True)),
+    *(("ResponseConfirmationRetryAfterWriteDoesNotRepeatTheBody", f"afterUpdate: {after}")
+      for after in (False, True)),
+    "ResponseConfirmationRetryLeavesTheAttemptPendingAfterTwoTransientFailures",
+    *(("ResponseConfirmationRetryLeavesTheAttemptPendingOnPermanentFailureOrCancellation",
+       f"cancel: {cancel}, transient: {transient}")
+      for cancel, transient in ((False, False), (True, False), (True, True))),
+    "ResponseConfirmationRetryDoesNotRepeatACompletedUpdateThatMatchedNoRows",
+    "ResponseConfirmationReturnsFalseWithoutUpdatingWhenClockMovesBack",
+    "ConcurrentResponseConfirmationsObserveOnlyOneSuccessfulUpdate",
+    *(("InvalidationCompletionCombinedWaitsForTheLastConfirmationOnOneOpening",
+       f'last: "{last}", interruptions: {interruptions}')
+      for last, interruptions in (("response", 0), ("transfer", 0), ("http", 0), ("response", 1), ("response", 2))),
+)
 WITHDRAWAL_CASES = tuple(
     ("WithdrawalCheckUsesOnlyTheOriginalRequestAndStoredDecisionOnBothHosts", f"legacyExecution: {legacy}")
     for legacy in (False, True)
@@ -124,6 +143,7 @@ PRODUCT_CASES = {
         *OWNER_RECOVERY_CASES,
         *MEMBER_PILOT_CASES,
         *QUEUED_REMOVAL_CASES,
+        *REMOVAL_CONFIRMATION_CASES,
         *WITHDRAWAL_CASES,
         *OWNER_REVOCATION_CASES,
         *(("ServiceHttpNotificationsClosesOnlyTheSessionDeniedAtDispatch", f'stage: "{value}"')

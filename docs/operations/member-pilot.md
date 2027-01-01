@@ -435,7 +435,7 @@ and [receiver test setup](../architecture/member-receiver-stop.md#reproduce-on-s
 
 ```sh
 dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.MemberPilot|FullyQualifiedName~OrganizationPublicationWebTests.ClientRestart|FullyQualifiedName~OrganizationPublicationWebTests.PilotWeb|FullyQualifiedName~OrganizationPublicationWebTests.PilotWorker'
-dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.ResponseConfirmationRetry|FullyQualifiedName~OrganizationPublicationWebTests.InvalidationCompletionCombined'
+dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPublicationWebTests.ResponseConfirmation|FullyQualifiedName~OrganizationPublicationWebTests.ConcurrentResponseConfirmations|FullyQualifiedName~OrganizationPublicationWebTests.InvalidationCompletionCombined'
 (cd apps/Korat.App && npm test -- tests/routes/service-requests.test.tsx)
 ```
 
