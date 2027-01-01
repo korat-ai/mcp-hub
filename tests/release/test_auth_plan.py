@@ -227,6 +227,17 @@ class AuthPlanTests(unittest.TestCase):
             with self.subTest(report_size=len(changed)), self.assertRaises(ValueError):
                 self.verify(part, report(changed))
 
+    def test_discovery_requires_the_worker_to_match_the_runbook_and_receiver(self):
+        method = f"{PILOT_WEB_CLASS}.TransferDeliveryWorkerKeepsTheOriginalRunbookWithItsReceiver"
+        remaining = [r for r in self.rows if r["FullyQualifiedName"] != method]
+        worker = dict(Id="worker", FullyQualifiedName=method, DisplayName=method)
+        make_plan(remaining + [worker])
+        other = f"{PILOT_WEB_CLASS}.OtherPassingRead"
+        for changed in (remaining, remaining + [dict(worker, FullyQualifiedName=other, DisplayName=other)]):
+            with self.subTest(size=len(changed)):
+                with self.assertRaisesRegex(ValueError, "does not match the required scenarios"):
+                    make_plan(changed)
+
     def test_discovery_requires_both_outcomes_of_lost_delivery_confirmation(self):
         method = f"{PILOT_WEB_CLASS}.TransferDeliveryLosingConfirmationNeverReplaysTheCallback"
         other = [r for r in self.rows if r["FullyQualifiedName"] != method]

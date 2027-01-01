@@ -1726,6 +1726,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (web, "TransferDeliveryRefusalBeforePublishNeverClaimsToBeAReceiver(cancel: False)"),
             (web, "TransferDeliveryRefusalBeforePublishNeverClaimsToBeAReceiver(cancel: True)"),
             (web, "TransferDeliveryUsesNoRemoteAttemptForDirectWritesAndRequiresOriginalIdentityAcrossNodes"),
+            (web, "TransferDeliveryWorkerKeepsTheOriginalRunbookWithItsReceiver"),
             (web, "TransferDeliveryTracksAnErrorWhenTheHttpWorkerCannotAcceptARequest"),
             (web, "TransferDeliveryWithholdsTheQueuedHttpErrorAcrossReapproval(self: False)"),
             (web, "TransferDeliveryWithholdsTheQueuedHttpErrorAcrossReapproval(self: True)"),
