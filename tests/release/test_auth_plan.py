@@ -210,6 +210,23 @@ class AuthPlanTests(unittest.TestCase):
             with self.subTest(report_size=len(changed)), self.assertRaises(ValueError):
                 self.verify(part, report(changed))
 
+    def test_discovery_requires_both_outcomes_of_lost_delivery_confirmation(self):
+        method = f"{PILOT_WEB_CLASS}.TransferDeliveryLosingConfirmationNeverReplaysTheCallback"
+        other = [r for r in self.rows if r["FullyQualifiedName"] != method]
+        pair = [
+            dict(Id=f"confirmation-{side}", FullyQualifiedName=method, DisplayName=f"{method}(before: {side})")
+            for side in (False, True)
+        ]
+        make_plan(other + pair)
+        for victim, survivor in (pair, pair[::-1]):
+            for duplicate in (False, True):
+                changed = other + [survivor]
+                if duplicate:
+                    changed.append(dict(survivor, Id=victim["Id"]))
+                with self.subTest(missing=victim["DisplayName"], duplicate=duplicate):
+                    with self.assertRaisesRegex(ValueError, "does not match the required scenarios"):
+                        make_plan(changed)
+
     def test_filter_ambiguities_are_not_silently_omitted_or_double_selected(self):
         for fqn in (f"Prefix.{PILOT_WEB_CLASS}.Nested", THEORY.lower(), THEORY[:-1] + "Y"):
             with self.assertRaises(ValueError):
