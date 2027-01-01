@@ -435,13 +435,22 @@ public sealed class ConnectorTests
         const string batch = $$"""[{{Initialized}},{"jsonrpc":"2.0","id":7,"method":"ping"}]""";
         var slow = before == "its time was up when the hub was back";
         var patience = TimeSpan.FromSeconds(slow ? 2 : 1);
-        await using var run = new Run(patience, appReadsAtOnce: !slow);
+        var hub = new TaskCompletionSource();
+        var clock = slow ? new ManualClock(Deadline) : null;
+        var pauses = clock is null ? null : new ReconnectBackoff(() =>
+        {
+            // OnConnected runs after the second initialize answer, before the waiting lines are sent.
+            if (hub.Task.IsCompleted) clock.Elapse(patience);
+            return clock.GetUtcNow();
+        });
+        var input = slow ? new Pipe(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1)) : null;
+        await using var run = new Run(patience, appReadsAtOnce: !slow, input: input, clock: clock, pauses: pauses,
+            pauseWhenAsked: slow ? TimeSpan.Zero : null);
         var first = await run.NextServerAsync();
-        await run.SayAsync(Initialize);
+        await run.SayAsync(Initialize).WaitAsync(Deadline);
         await first.HearAsync();
         first.Say(InitializeAnswer);
         await run.HearAsync();
-        var hub = new TaskCompletionSource();
         run.Hold(hub.Task);
         if (before is "it was under way" or "it was answered")
         {
@@ -457,26 +466,33 @@ public sealed class ConnectorTests
         await run.LoggedAsync("offline");
         if (slow)
         {
-            // The app does not read this error, and meanwhile the time of the next request ends.
-            await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""");
+            await run.SayAsync("""{"jsonrpc":"2.0","id":1,"method":"ping"}""").WaitAsync(Deadline);
+            // With the clock stopped, only this request can end the reconnect pause.
+            await run.AttemptedAsync(2);
+            clock!.Elapse(patience);
         }
-        if (before.StartsWith("its time was up")) await run.SayAsync(batch);
-        if (slow) await Task.Delay(patience + TimeSpan.FromMilliseconds(300));
+        if (before.StartsWith("its time was up")) await run.SayAsync(batch).WaitAsync(Deadline);
+        if (slow)
+        {
+            // The input pipe accepts this empty line only on the read after the batch was timestamped.
+            await run.SayAsync("").WaitAsync(Deadline);
+            await run.UnreadAsync(); // leave the first error in the output pipe throughout reopening
+        }
         else if (before != "it was answered") Assert.Contains("\"id\":7,\"error\"", await run.HearAsync());
 
         hub.SetResult();
         var second = await run.NextServerAsync();
         Assert.Equal(Initialize, await second.HearAsync());
         second.Say(InitializeAnswer);
+        Assert.Equal(Initialized, await second.HearAsync());
         if (slow)
         {
             Assert.Contains("\"id\":1,\"error\"", await run.HearAsync());
             Assert.Contains("\"id\":7,\"error\"", await run.HearAsync());
         }
-        Assert.Equal(Initialized, await second.HearAsync());
 
         const string next = """{"jsonrpc":"2.0","id":8,"method":"ping"}""";
-        await run.SayAsync(next);
+        await run.SayAsync(next).WaitAsync(Deadline);
         Assert.Equal(next, await second.HearAsync());
         second.Say("""{"jsonrpc":"2.0","id":8,"result":{}}""");
         Assert.Contains("\"id\":8,\"result\"", await run.HearAsync());
@@ -704,7 +720,7 @@ public sealed class ConnectorTests
     {
         private static readonly TimeSpan DefaultPatience = TimeSpan.FromSeconds(20);
         private readonly AdvancedClock _time = new();
-        private readonly Pipe _toConnector = new();
+        private readonly Pipe _toConnector;
         private readonly Pipe _toApp;
         private readonly StreamReader _heard;
         private readonly HeldWriter _log = new();
@@ -722,11 +738,13 @@ public sealed class ConnectorTests
         /// <param name="hold">Holds up the attempts, as <see cref="Hold"/> does.</param>
         /// <param name="appReadsAtOnce">Otherwise a line is written only when the app has read the one before.</param>
         public Run(TimeSpan? patience = null, ConnectorException? refusal = null, int earlierFailures = 0,
-            TimeSpan? pauseWhenAsked = null, Task? hold = null, bool appReadsAtOnce = true)
+            TimeSpan? pauseWhenAsked = null, Task? hold = null, bool appReadsAtOnce = true,
+            Pipe? input = null, TimeProvider? clock = null, ReconnectBackoff? pauses = null)
         {
+            _toConnector = input ?? new();
             _toApp = appReadsAtOnce ? new() : new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
             _hold = hold ?? Task.CompletedTask;
-            var pauses = new ReconnectBackoff();
+            pauses ??= new ReconnectBackoff();
             for (var i = 0; i < earlierFailures; i++) pauses.OnDisconnect();
             _refusal = refusal;
             _heard = new StreamReader(_toApp.Reader.AsStream());
@@ -743,7 +761,7 @@ public sealed class ConnectorTests
                 }, _toConnector.Reader.AsStream(), _toApp.Writer.AsStream(), TextWriter.Synchronized(_log))
             {
                 Patience = patience ?? DefaultPatience,
-                Clock = _time,
+                Clock = clock ?? _time,
                 Pauses = pauses,
                 PauseWhenAsked = pauseWhenAsked ?? TimeSpan.FromSeconds(3),
             }.RunAsync(_stop.Token));
