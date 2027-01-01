@@ -72,6 +72,12 @@ The existing sign-in methods remain available while this check loads.
 2. The owner enables sharing on a Space they own. Create a named organization
    or select one the owner administers locally. Only the current owner with
    local administrator rights can issue an invitation for this binding.
+   On the active Space card, check **Space ID**, **Organization ID** and
+   **Space binding ID**, even if you administer only one organization.
+   When reviewing a publication in **Services → Review workflow**, match
+   the binding ID to this card and **Recipient** to the accepted account.
+   If a value is missing or differs, refresh and verify the assignment
+   before continuing.
 3. Invite the recipient by account ID. Pending invitations expire in seven
    days. The recipient can accept or decline each one individually. An
    invitation is bound to a specific account link. The first acceptance can
