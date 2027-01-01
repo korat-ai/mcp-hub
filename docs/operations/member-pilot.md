@@ -141,6 +141,27 @@ client settings. Use canonical lowercase HTTPS DNS names or IPv4 addresses
 with the exact `/mcp` path. Omit the default HTTPS port. Use a loopback port
 from 1024 to 65535. Supply only a public ID, never a client secret.
 
+To compare a catalog copy before the request or after approval, use the **same
+original values from IT** both times. The optional `compare` command takes
+the same options as `profile`. Feed it only the standalone public snippet
+using standard input. Never supply a personal configuration, credentials
+or an entire working profile. For example, if `catalog-copy.toml` contains
+only the copied snippet:
+
+```sh
+python3 -IB operations/employee/codex_profile.py compare \
+  --codex-version 0.144.5 --endpoint https://team.example.test/mcp --port 45127 \
+  --client-id public-example \
+  --registered-callback http://127.0.0.1:45127/callback/UsePy6Zzu6rj < catalog-copy.toml
+```
+
+Exit code 0 means the snippet matches the expected text, allowing LF or
+CRLF and an optional final line break. The check prints no settings. On a
+difference, stop and check with IT. A matching URL alone cannot establish
+that the application, callback port and scopes match. Keep using the original
+work configuration after approval. This comparison cannot check the installed
+configuration, live registration, approval or access.
+
 Give the employee a dedicated work configuration with this single entry.
 Keep `mcp_oauth_callback_port` at the top level as it affects the entire
 configuration. Leave personal settings untouched. Keep the default callback

@@ -7,6 +7,7 @@ Supply options as separate --name value pairs. The public client ID must
 start with an ASCII alphanumeric character and contain at most 100 ASCII
 alphanumeric, dot, underscore or hyphen characters. The supplied callback
 is compared as text only; this utility cannot verify a live registration.
+Use compare with the profile options and a standalone public copy on stdin.
 """
 
 import base64
@@ -60,7 +61,7 @@ def callback_url(endpoint: str, port: int) -> str:
 
 def render(argv: list[str]) -> str:
     if not argv or argv[0] not in {"callback", "profile"}:
-        raise InputError("Expected the callback or profile command.")
+        raise InputError("Expected the callback, profile or compare command.")
 
     command = argv[0]
     required = {"--codex-version", "--endpoint", "--port"}
@@ -96,9 +97,29 @@ def render(argv: list[str]) -> str:
     )
 
 
+def compare_copy(profile: str) -> str:
+    if sys.stdin is None or sys.stdin.isatty():
+        raise InputError("Pipe only the standalone public profile to standard input.")
+
+    expected = profile.encode("ascii")
+    # Allow a final line break and CRLF from a text editor. Read one byte
+    # beyond the longest valid copy so an extra setting cannot go unnoticed.
+    limit = len(expected) + expected.count(b"\n") + 2
+    try:
+        copy = sys.stdin.buffer.read(limit + 1)
+    except OSError:
+        raise InputError("Could not read the public profile.") from None
+    if copy.replace(b"\r\n", b"\n") not in (expected, expected + b"\n"):
+        raise InputError("The copy does not match the supplied settings.")
+    return "Profile matches the supplied settings."
+
+
 def main(argv: list[str]) -> int:
     try:
-        output = render(argv)
+        if argv[:1] == ["compare"]:
+            output = compare_copy(render(["profile", *argv[1:]]))
+        else:
+            output = render(argv)
     except InputError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
