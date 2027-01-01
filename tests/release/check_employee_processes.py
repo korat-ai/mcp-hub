@@ -162,10 +162,11 @@ def valid_checkpoint(line: bytes) -> bool:
         rb"|recovery-(?:exit|resume)\.(?:held-|owner-)?(?:pending|skipped)) "
         rb"|recovery-resume\.held-(?:pending|skipped)\.restored "
         rb"|receiver-(?:exit|resume)\.(?:before|after|neighbors|neighbors-withdraw|neighbors-rejoin|open-index) "
+        rb"|receiver-(?:exit|resume)\.claimed(?:-withdraw)? "
         rb"|receiver-retry\.open-index ", checkpoint + separator,
     ) or not re.fullmatch(
         rb"(?:assertion|timeout|cancelled|exception|incomplete) "
-        rb"(?:unknown|(?:Writer|Start|Recovery|Receiver)ExitChild\.cs:[0-9]{1,6})", detail,
+        rb"(?:unknown|(?:Writer|Start|Recovery|Receiver|Transfer)ExitChild\.cs:[0-9]{1,6})", detail,
     ):
         return False
     return True
@@ -376,6 +377,10 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
                 verify_start_exit(pair)
                 verify_recovery_exit(pair)
                 verify_receiver_exit(pair)
+                verify_exit_receipts(pair, "transfer-exit", {
+                    "claimed": b"owner-revoked-first-unfinished-next-unclaimed-peer-and-fresh-replied",
+                    "claimed-withdraw": b"withdrawn-first-unfinished-next-unclaimed-peer-and-fresh-replied",
+                })
             verify_reservation_order(pair)
             discovery = verify_discovery(pair, rounds=64 if measure_discovery else 3)
     print("Verified both organizations during overlapping reservations", file=sys.stderr)
@@ -395,6 +400,9 @@ def rehearse(postgres_bin: Path, *, measure_discovery: bool = False) -> None:
               file=sys.stderr)
         print("Verified fresh replies to the colleague and new approval after owner revocation, employee withdrawal "
               "and assignment closure followed by rejoin, while the original receiver stayed pending",
+              file=sys.stderr)
+        print("Verified owner revocation and withdrawal during claimed transfer left the first unfinished and next unclaimed, "
+              "with replies to the peer control and fresh request",
               file=sys.stderr)
     print(json.dumps(discovery, sort_keys=True, separators=(",", ":")))
 

@@ -35,7 +35,7 @@ public sealed partial class OrganizationPublicationWebTests
             };
             var frame = new StackTrace(error, true).GetFrames().FirstOrDefault(f =>
                 Path.GetFileName(f.GetFileName()) is "WriterExitChild.cs" or "StartExitChild.cs" or "RecoveryExitChild.cs"
-                    or "ReceiverExitChild.cs");
+                    or "ReceiverExitChild.cs" or "TransferExitChild.cs");
             var location = frame is null ? "unknown" : $"{Path.GetFileName(frame.GetFileName())}:{frame.GetFileLineNumber()}";
             Signal($"failure.{ChildRole(args)}", $"{string.Join('.', args)} {kind} {location}");
             return 1;

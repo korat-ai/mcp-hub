@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Space;
 using Korat.Domain;
 using Korat.Persistence;
@@ -42,29 +43,6 @@ public sealed partial class OrganizationPublicationWebTests
             var ownerReply = await OpenOwnerDeliveryAsync(old, ownerPrincipal, routes, routes, ownerFrames, ct);
             await ownerReply(0x61);
 
-            // Keep the same writer, route and bound session in the supervisor across both child processes.
-            async Task<Func<byte, Task>> OpenNeighborAsync(ApprovedOpening opening, Broker.RecordingWriter output)
-            {
-                var handle = MintIntentHandle();
-                var address = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle);
-                var receiver = await ReserveReceiverAsync(opening, handle, ct);
-                Assert.True(await receiver.StartAsync(ct));
-                var route = routes.BeginMemberStreamRegistration(address, output, ct, receiver);
-                await route.Registered.WaitAsync(ct);
-                var session = SessionId.New();
-                Assert.True(await opening.BackendAsync(handle, session, ct));
-                await ReceiveAsync(Receiver(opening, session), ReceiverRequest(opening, handle, session));
-                Assert.True(route.TryBindBackend(session.Value));
-                return async marker =>
-                {
-                    Assert.True(route.IsActive);
-                    Assert.True(await receiver.IsIndexedAsync(ct));
-                    var reply = TransferFrame(session, marker);
-                    Assert.True(await routes.SendToConnectionAsync(address, reply, ct));
-                    Assert.Equal(reply, await output.ReadAsync(ct));
-                };
-            }
-
             await using var db = Database(reader);
             // A second app shares the employee and publication, but keeps its original
             // approval, receiver, writer and bound backend throughout a targeted revocation.
@@ -83,7 +61,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.NotEqual(old.Consumer, app.Consumer);
                 Assert.NotEqual(old.Pin.GrantId, app.Pin.GrantId);
                 Assert.NotEqual(old.Pin.ActivationId, app.Pin.ActivationId);
-                var send = await OpenNeighborAsync(app, otherOutput);
+                var send = await OpenNeighborAsync(routes, app, otherOutput, ct);
                 otherReply = async marker =>
                 {
                     Assert.True(await sibling.Principal.CanDeliverAsync(ct));
@@ -97,7 +75,7 @@ public sealed partial class OrganizationPublicationWebTests
             Signal($"{stage}.plan", JsonSerializer.Serialize(plan));
             var peerOutput = new Broker.RecordingWriter();
             var freshOutput = new Broker.RecordingWriter();
-            var peerReply = await OpenNeighborAsync(accounts.Peer.Opening, peerOutput);
+            var peerReply = await OpenNeighborAsync(routes, accounts.Peer.Opening, peerOutput, ct);
             Func<byte, Task>? freshReply = null;
             RegisteredRunbookApproval? fresh = null;
             async Task BeforeExitAsync(Task exit)
@@ -106,7 +84,7 @@ public sealed partial class OrganizationPublicationWebTests
                 await accounts.Revoke();
                 if (otherReply is not null) await otherReply(0x42);
                 fresh = await accounts.Reapprove();
-                freshReply = await OpenNeighborAsync(fresh.Opening, freshOutput);
+                freshReply = await OpenNeighborAsync(routes, fresh.Opening, freshOutput, ct);
                 await peerReply(0x21);
                 await ownerReply(0x62);
                 await freshReply(0x31);
@@ -163,4 +141,28 @@ public sealed partial class OrganizationPublicationWebTests
             if (otherReply is not null)
                 Signal("receiver-exit.sibling", "same-app-session-original-pending");
         });
+
+    // Keep the same writer, route and bound session in the supervisor across both child processes.
+    private static async Task<Func<byte, Task>> OpenNeighborAsync(SessionRoutingTable routes, ApprovedOpening opening,
+        Broker.RecordingWriter output, CancellationToken ct)
+    {
+        var handle = MintIntentHandle();
+        var address = SpaceMcpConsumerIdentity.SyntheticConnectionId(handle);
+        var receiver = await ReserveReceiverAsync(opening, handle, ct);
+        Assert.True(await receiver.StartAsync(ct));
+        var route = routes.BeginMemberStreamRegistration(address, output, ct, receiver);
+        await route.Registered.WaitAsync(ct);
+        var session = SessionId.New();
+        Assert.True(await opening.BackendAsync(handle, session, ct));
+        await ReceiveAsync(Receiver(opening, session), ReceiverRequest(opening, handle, session));
+        Assert.True(route.TryBindBackend(session.Value));
+        return async marker =>
+        {
+            Assert.True(route.IsActive);
+            Assert.True(await receiver.IsIndexedAsync(ct));
+            var reply = TransferFrame(session, marker);
+            Assert.True(await routes.SendToConnectionAsync(address, reply, ct));
+            Assert.Equal(reply, await output.ReadAsync(ct));
+        };
+    }
 }
