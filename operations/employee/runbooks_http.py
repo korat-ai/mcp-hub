@@ -85,6 +85,31 @@ class _Profiles:
         self.withdrawn[reader].set()
 
 
+class _ServiceSelection:
+    def __init__(self, states, closing):
+        self.slots = {name: state.evidence for name, state in states.items()}
+        self._states = states
+        self._closing = closing
+        self._withdrawn = False
+        self._approved = False
+
+    def hidden(self, reader):
+        return (reader == "original" and self._withdrawn
+                or reader == "fresh" and not self._approved)
+
+    def withdraw(self):
+        with self._states["original"].lock:
+            if self._closing.is_set() or self._withdrawn:
+                raise ValueError("Expected one withdrawal in the active fixture.")
+            self._withdrawn = True
+
+    def approve_new(self):
+        with self._states["original"].lock, self._states["fresh"].lock:
+            if self._closing.is_set() or not self._withdrawn or self._approved:
+                raise ValueError("Expected one approval after withdrawal in the active fixture.")
+            self._approved = True
+
+
 @dataclass
 class _Overlap:
     profiles: _Profiles
@@ -144,9 +169,15 @@ def overlap_fixture():
     return _fixture(paired=True, stamp_lists=True, two_profiles=True, overlap=True)
 
 
+def service_selection_fixture():
+    """One synthetic source URL with independent service selection slots."""
+    return _fixture(paired=True, stamp_lists=True, service_selection=True)
+
+
 @contextmanager
 def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdraw_after_refusal=False,
-             stamp_lists=False, checklist=False, with_owner=False, two_profiles=False, overlap=False):
+             stamp_lists=False, checklist=False, with_owner=False, two_profiles=False, overlap=False,
+             service_selection=False):
     contract = load_contract()
     tool = {**contract["tool"], "name": TOOL}
     document = contract["result"]
@@ -154,6 +185,11 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
         "title": "Release checklist",
         "marker": "SYNTHETIC-CHECKLIST-v1",
         "document": "# Release checklist\n\nFixture: SYNTHETIC-CHECKLIST-v1\n\nThis document is read-only.",
+    }
+    south = {
+        "title": document["title"],
+        "marker": "SYNTHETIC-SOUTH-v1",
+        "document": f'# {document["title"]}\n\nFixture: SYNTHETIC-SOUTH-v1\n\nThis document is read-only.',
     }
     unavailable = {
         "isError": True,
@@ -323,6 +359,8 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                     profiles.hide_both.is_set()
                     or profiles.withdrawn[evidence.reader].is_set()
                     or (evidence.reader == "second" and not profiles.show_second.is_set()))
+            elif service_selection:
+                tool_withdrawn = selection.hidden(evidence.reader)
             if method == "initialize":
                 # This fixture has one active reader. A second initialization
                 # before the pending list would make its title ambiguous.
@@ -384,7 +422,7 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                 # A fresh process may reuse JSON-RPC IDs. The original source
                 # stays live, with one additional tagged request per slot.
                 restarted = checklist and evidence.calls == 3 and evidence.reader in restart_offsets
-                if two_profiles:
+                if two_profiles or service_selection:
                     unavailable_call = tool_withdrawn
                     retry_tag = meta.get(REQUEST_TAG)
                     profile_limit = 8 if evidence.reader == "marina" else 6
@@ -422,14 +460,19 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                     evidence.reads += 1
                     evidence.receipt = "synthetic-read:" + secrets.token_urlsafe(24)
                     # A new _meta alone cannot distinguish replayed content.
-                    selected = sibling if checklist and evidence.reader == "boris" else document
+                    selected = document
+                    if (checklist and evidence.reader == "boris"
+                            or service_selection and evidence.reader == "sibling"):
+                        selected = sibling
+                    elif service_selection and evidence.reader == "south":
+                        selected = south
                     payload = {**selected, "sourceReceipt": evidence.receipt} if paired else document
                     result = {
                         "content": [{"type": "text", "text": json.dumps(payload)}],
                         "structuredContent": payload,
                         "_meta": {"sourceReceipt": evidence.receipt},
                     }
-                elif two_profiles:
+                elif two_profiles or service_selection:
                     # Each refusal has its own marker, independent of any document read.
                     evidence.refusal = secrets.token_hex(16)
                     result = {**unavailable, "_meta": {REFUSAL_TAG: evidence.refusal}}
@@ -482,7 +525,13 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
     with FixtureServer(("127.0.0.1", 0), Handler) as server:
         port = server.server_port
         url = f"http://127.0.0.1:{port}{path}"
-        if two_profiles:
+        if service_selection:
+            readers = ("original", "sibling", "south", "fresh")
+            states = {name: _ReaderState(_Evidence(url, port, reader=name)) for name in readers}
+            primary = states["original"]
+            selection = _ServiceSelection(states, closing)
+            result = selection
+        elif two_profiles:
             readers = ("first", "second", "marina")
             if overlap:
                 readers += ("boris",)

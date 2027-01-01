@@ -19,24 +19,29 @@ import runbooks_http
 
 def verify_checklist(response, receipt):
     """Match the second service by its whole document, independently of the first."""
-    title, marker = "Release checklist", "SYNTHETIC-CHECKLIST-v1"
+    return verify_control(response, receipt, "Release checklist", "SYNTHETIC-CHECKLIST-v1",
+                          label="checklist")
+
+
+def verify_control(response, receipt, title, marker, *, label="control document"):
+    """Match a control document by its complete result and current receipt."""
     expected = {"title": title, "marker": marker, "sourceReceipt": receipt,
                 "document": f"# {title}\n\nFixture: {marker}\n\nThis document is read-only."}
     require(isinstance(response, dict) and set(response) <= {"content", "structuredContent", "_meta", "isError"}
             and response.get("_meta") == {"sourceReceipt": receipt}
             and isinstance(response.get("content"), list) and len(response["content"]) == 1
             and isinstance(response["content"][0], dict) and set(response["content"][0]) == {"type", "text"},
-            "Unexpected supplementary data in the checklist.")
+            f"Unexpected supplementary data in the {label}.")
     try:
         content = response["content"]
         require(isinstance(receipt, str) and receipt and isinstance(content, list) and len(content) == 1
                 and content[0]["type"] == "text" and isinstance(content[0]["text"], str)
                 and (response.get("isError") is False or response.get("isError") is None)
-                and response["structuredContent"] == expected, "Expected a fresh checklist.")
+                and response["structuredContent"] == expected, f"Expected a fresh {label}.")
         actual = json.loads(content[0]["text"], object_pairs_hook=runbooks_http.unique_object)
     except (ValueError, LookupError, TypeError, AttributeError):
-        raise check.CheckFailed("Malformed checklist.") from None
-    require(actual == expected, "Checklist text did not match the source.")
+        raise check.CheckFailed(f"Malformed {label}.") from None
+    require(actual == expected, f"{label.capitalize()} text did not match the source.")
     return title, marker
 
 
