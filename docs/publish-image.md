@@ -68,6 +68,25 @@ python3 -B tests/release/check_product_tests.py "$(mktemp -d)/product-results" \
   --partition-auth --project Korat.Auth.Tests --auth-postgres-bin "$PG_BIN"
 ```
 
+## Database files in the image
+
+Before transferring the archive, the build checks `Korat.Persistence.dll`
+and `Korat.Cloud.dll` from the same stopped container. The
+[schema reader](../tests/release/PackagedSchema/Program.cs) compares all EF
+migration IDs for `KoratDbContext` with the reviewed migration filenames
+and checks the standard EF-generated context and ID declarations in the
+matching designer files. Review this check if the generator format changes.
+Two versions can have the same last migration and different steps in the middle.
+The reader also compares the names and bytes of the embedded Orleans SQL
+scripts with the files in `apps/Korat.Cloud/Clustering/Sql`.
+
+To repeat the check, place both assemblies from the same build in a directory.
+From the root of the matching checkout, run
+`dotnet run --project tests/release/PackagedSchema -- "$assembly_dir" .`.
+The reader inspects metadata without starting the application or connecting
+to PostgreSQL. Migration IDs cannot establish what each migration does.
+Check the target database and rehearse installation and recovery separately.
+
 ## Recovery and coverage
 
 If `main` advances during a build, review the new head and start a fresh dispatch. GitHub and GHCR update independently. A commit can land after the last head check. The published digest always refers to the explicitly reviewed source of that run. Promotion systems that require the current head must also check it when accepting a release.

@@ -32,6 +32,7 @@ on:
       - 'apps/Korat.Cloud/Maintenance/Member*.cs'
       - 'apps/Korat.Cloud/Program.cs'
       - 'apps/Korat.Cloud/Korat.Cloud.csproj'
+      - 'apps/Korat.Cloud/Clustering/Sql/**'
       - 'apps/Korat.Cloud/appsettings*.json'
       - 'apps/Korat.Cloud/Web/SpaceWebEntry.cs'
       - 'apps/Korat.Cloud/Web/Endpoints.cs'
@@ -128,6 +129,9 @@ jobs:
           done
           python3 tests/release/check_product_tests.py "$RUNNER_TEMP/Korat.Persistence.Tests" \
             --project Korat.Persistence.Tests --persistence-postgres-bin /usr/lib/postgresql/16/bin
+
+      - name: Test packaged schema reader
+        run: python3 -B tests/release/PackagedSchema/test_assemblies.py
 
       - name: Check employee history across processes
         run: python3 -B tests/release/check_employee_processes.py --postgres-bin /usr/lib/postgresql/16/bin
