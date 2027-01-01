@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 from auth_plan import make_plan
 from check_product_tests import AUTH_PROJECT, PILOT_WEB_CLASS, SUITES
-from test_employee_reports import PROFILE, product_rows
+from test_employee_reports import ASSIGNMENT_ROWS, PROFILE, product_rows
 
 
 OTHER = f"{AUTH_PROJECT}.NatsUrlTests"
@@ -108,6 +108,23 @@ class AuthPlanTests(unittest.TestCase):
         self.assertEqual(3, sum(r["DisplayName"] == DUPLICATE_LABEL for r in self.selected(self.web_part)))
         sizes = [len(p) for p in self.plan.parts[:4]]
         self.assertLessEqual(max(sizes) - min(sizes), 1)
+
+    def test_missing_or_substituted_assignment_scenarios_fail_before_splitting(self):
+        sharing = f"{AUTH_PROJECT}.OrganizationSharingWebTests"
+        expected = [f"{PILOT_WEB_CLASS}.{label}" for label in ASSIGNMENT_ROWS]
+        expected.append(f"{sharing}.OwnerAndRecipientKeepPrivateAccountsAndRevokePrecisely")
+        rows = [r for r in self.rows if r["DisplayName"] in expected]
+        self.assertCountEqual([r["DisplayName"] for r in rows], expected)
+        for victim in rows:
+            remaining = [r for r in self.rows if r != victim]
+            method = victim["FullyQualifiedName"]
+            # Duplicate the other input of a theory or a passing fact in the same class.
+            sibling = method if method != victim["DisplayName"] else method.rpartition(".")[0] + ".OrdinaryPassingTest"
+            replacement = next(r for r in remaining if r["FullyQualifiedName"] == sibling)
+            for changed in (remaining, remaining + [dict(replacement, Id=victim["Id"])]):
+                with self.subTest(missing=victim["DisplayName"], size=len(changed)):
+                    with self.assertRaisesRegex(ValueError, "does not match the required scenarios"):
+                        make_plan(changed)
 
     def test_missing_class_and_invalid_mandatory_rows_fail_before_splitting(self):
         required = next(r for r in self.rows if r["FullyQualifiedName"].startswith(PROFILE + "."))
