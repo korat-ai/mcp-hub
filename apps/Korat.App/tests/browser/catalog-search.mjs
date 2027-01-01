@@ -573,11 +573,13 @@ async function exerciseOwnerRevocation(browser, locale, width) {
     const original = { ...replacement, offlineAccess: true, confirmation: 'confirmed', canRevokeApproval: true };
     const peer = { ...original, id: denial.id, version: denial.version, employeeId: 'aa000000-1111-4111-a111-222222222222',
       publicationId: 'aa010000-1111-4111-a111-333333333333' };
+    const prior = { ...denial, id: '44000000-1111-4111-a111-333333333333', version: '55000000-1111-4111-a111-444444444444',
+      status: 'withdrawn', offlineAccess: true, withdrawalCheck: 'completed' };
     const inbox = received => ({ accountId: actor, sent: [], received, registrationChanged: false });
     const responses = { ...requestFixture,
       '/api/auth/me': { ...fixture['/api/auth/me'], userId: actor, displayName: 'Marina' },
       '/api/organization-sharing': { ...fixture['/api/organization-sharing'], accountId: actor },
-      [path]: inbox([peer, original]),
+      [path]: inbox([peer, original, prior]),
     };
     await mockRequests(context, responses, requestOrigin, requests, failures);
     await context.route(requestOrigin + path + '/' + original.id + '/revoke', async route => {
@@ -585,7 +587,7 @@ async function exerciseOwnerRevocation(browser, locale, width) {
       posts.push([req.method(), req.postDataJSON(), requests.filter(p => p === path).length]);
       const closed = { ...replacement, offlineAccess: true, status: 'withdrawn', confirmation: null,
         version: '55000000-1111-4111-a111-333333333333', withdrawalCheck: 'pending' };
-      responses[path] = inbox([peer, closed]);
+      responses[path] = inbox([prior, peer, closed]);
       await route.fulfill({ status: 204 });
     });
     const page = await context.newPage();
@@ -615,13 +617,17 @@ async function exerciseOwnerRevocation(browser, locale, width) {
         'Both cancel and revoke need a full touch target');
     }
     if (process.argv[3]) await page.screenshot({ path: join(process.argv[3], `owner-approval-${locale}-${width}.png`) });
-    responses[path] = inbox([original, peer]);
+    responses[path] = inbox([original, prior, peer]);
     await activate(page, revoke(dialog), mobile);
     await selected.locator('summary').getByText(labels.withdrawn, { exact: true }).waitFor();
-    assert.deepEqual(posts, [['POST', { accountId: actor, version: original.version }, 2]]);
-    assert.equal(requests.filter(p => p === path).length, 3, 'Initial read, recheck and reconciliation');
     assert.ok(await other.locator('summary').getByText(labels.approved, { exact: true }).isVisible());
-    if (await selected.getAttribute('open') === null) await activate(page, selected.locator('summary'), mobile);
+    const viewRequest = pane.getByRole('button', { name: labels.view, exact: true });
+    await activate(page, viewRequest, mobile);
+    assert.ok(await selected.locator('summary').evaluate(el => el === document.activeElement && el.parentElement.open),
+      'The shortcut focuses the original request, not the other withdrawal for the same service');
+    assert.equal(await pane.locator('details[open]').count(), 1);
+    assert.deepEqual(posts, [['POST', { accountId: actor, version: original.version }, 2]]);
+    assert.equal(requests.filter(p => p === path).length, 3, 'The shortcut must not submit or reload the request');
     assert.equal(await revoke(selected).count(), 0);
     await checkReadableText(fact(selected, labels.checkLabel), labels.pendingCheck, 'Original approval');
     if (process.argv[3]) await selected.screenshot({ path: join(process.argv[3], `owner-pending-${locale}-${width}.png`) });

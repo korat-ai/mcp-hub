@@ -26,7 +26,9 @@ import type { MeDto, ServiceRequestDto, ServiceRequestsDto } from '@/types/api';
 const titles = { approve: 'approveTitle', deny: 'denyTitle', withdraw: 'withdrawTitle', revoke: 'revokeTitle' } as const;
 const hints = { approve: 'approveHint', deny: 'denyHint', withdraw: 'withdrawHint', revoke: 'revokeHint' } as const;
 const done = { approve: 'requestApproved', deny: 'requestDenied', withdraw: 'requestWithdrawn', revoke: 'approvalRevoked' } as const;
-type Feedback = { kind: 'notice' | 'blocked' | 'success'; message: keyof typeof serviceRequestMessages.en };
+type Feedback =
+  | { kind: 'notice' | 'blocked'; message: keyof typeof serviceRequestMessages.en }
+  | { kind: 'success'; message: typeof done[keyof typeof done]; revokedRequestId?: string };
 
 // A fast read can replace a request without ever rendering the checking state.
 // Keep its native disclosure only for the same facts, regardless of field order.
@@ -443,7 +445,7 @@ function RequestsForAccount({
         if (action === 'revoke') forgetOwnerRevocationAttempt(queryClient, accountId, request);
       }
       if (!current()) return;
-      setFeedback({ kind: 'success', message: done[action] });
+      setFeedback({ kind: 'success', message: done[action], revokedRequestId: action === 'revoke' ? request.id : undefined });
       if (direction === 'sent' && action === 'withdraw') onWithdrawalSucceeded?.(request);
       await refetch();
       if (current()) outcome = 'idle';
@@ -536,6 +538,12 @@ function RequestsForAccount({
     summary?.scrollIntoView?.({ block: 'center' });
   }
 
+  // Only the current result can point back to a request. An older receipt
+  // or a new approval of the same service cannot stand in for the fresh row.
+  const revokedId = direction === 'received' && feedback?.kind === 'success' ? feedback.revokedRequestId : undefined;
+  const revokedReceipt = revokedId && withdrawalReceipts.find(receipt => receipt.id === revokedId);
+  const revokedRequest = revokedReceipt && rows.find(row => confirmsOwnerRevocation(row, revokedReceipt));
+
   const hidden = availabilityStatus === 404;
   const showSignIn = !offline && !refreshing && authRequired;
   const returnUrl = encodeURIComponent(direction === 'sent' ? '/app/catalog' : '/app/grants');
@@ -578,7 +586,17 @@ function RequestsForAccount({
         <p role="status" className="text-sm text-muted-foreground">{t[busy === 'write' ? 'saving' : 'checking']}</p>
       )}
       {!offline && !busy && !pendingOwnerRefresh && feedback?.kind === 'notice' && <p role="alert" className="text-sm">{t[feedback.message]}</p>}
-      {!offline && !busy && !pendingOwnerRefresh && feedback?.kind === 'success' && <p role="status" className="text-sm">{t[feedback.message]}</p>}
+      {!offline && !busy && !pendingOwnerRefresh && feedback?.kind === 'success' && (
+        <div className="flex flex-wrap items-center gap-x-3">
+          <p role="status" id={`${headingId}-result`} className="text-sm">{t[feedback.message]}</p>
+          {revokedRequest && (
+            <Button type="button" variant="link" className="h-auto min-h-11 max-w-full whitespace-normal px-0"
+              aria-describedby={`${headingId}-result`} onClick={() => openRequest(revokedRequest)}>
+              {catalog.viewListingRequest}
+            </Button>
+          )}
+        </div>
+      )}
       {showSignIn && (
         <Button asChild variant="outline" className="min-h-10 h-auto whitespace-normal">
           <a href={`/signin/korat?returnUrl=${returnUrl}`}>{t.signIn}</a>
