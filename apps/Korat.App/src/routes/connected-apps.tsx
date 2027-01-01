@@ -60,8 +60,11 @@ function visibleText(text: string | null) {
 }
 
 function searchText(text: string | null) {
+  // Drop copied direction controls before normalizing accents, only for search.
+  // Joiners can change a word or emoji, so keep them.
+  const label = visibleText((text ?? '').replace(/\p{Bidi_Control}/gu, ''));
   // Handle both forms of Greek sigma and both capitalizations of German sharp S.
-  return visibleText(text).toLowerCase().toUpperCase().normalize();
+  return label.toLowerCase().toUpperCase().normalize();
 }
 
 // Only add a short reference when the visible app, Space and time are identical.
