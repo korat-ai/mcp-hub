@@ -310,3 +310,27 @@ The driver simulates all three decisions. This local example checks the
 installed CLI against a read-only fixture. It cannot verify account
 identity, OAuth consent or support for two simultaneous registrations
 on a deployed Hub.
+
+### Read in the next profile while the old reply is still pending
+
+Run `python3 -IB operations/employee/codex_two_profiles.py --replace-while-held`.
+The fixture holds the old profile's second read, retires that slot and
+makes a new one available at the same URL. Only then does the driver
+start the replacement client. The new client, Boris and Marina must each
+receive a fresh copy **before** the old reply is released. They must
+also read after the old client observes an empty HTTP 404, a separate
+explicit refusal and an empty tool list. The refusal reply contains only
+its request identifier and result. Boris and Marina stay in their
+original threads. After each call the driver checks the original profile
+directories and their temporary markers.
+
+The report lists attempts in completion order. The held request starts
+after the three `before` rows and finishes after the three `held` rows.
+Expect 11 calls, 10 distinct source reads and 9 delivered documents.
+`first` and `second` are synthetic slots for Anna's old and new profiles.
+The driver samples the old client's pending output just before releasing
+the fixture. It cannot order bytes arriving after that last sample.
+If a read or the output sample fails before release, cancellation first
+closes the fixture and then unblocks the held handler with HTTP 503.
+This tests the installed CLI directly with a read-only source. It does
+not test sign-in, reapproval in Hub, or the order of a two-node queue.

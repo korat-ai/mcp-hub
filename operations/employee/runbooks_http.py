@@ -85,6 +85,17 @@ class _Profiles:
         self.withdrawn[reader].set()
 
 
+@dataclass
+class _Overlap:
+    profiles: _Profiles
+    peer: _Evidence
+    held: Event
+    release: Event
+    empty_reply_sent: Event
+    activate_next: Callable[[], None]
+    cancel: Callable[[], None]
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -128,9 +139,14 @@ def two_profile_fixture():
     return _fixture(paired=True, stamp_lists=True, two_profiles=True)
 
 
+def overlap_fixture():
+    """Revoke the first slot while its read is held and enable a second slot."""
+    return _fixture(paired=True, stamp_lists=True, two_profiles=True, overlap=True)
+
+
 @contextmanager
 def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdraw_after_refusal=False,
-             stamp_lists=False, checklist=False, with_owner=False, two_profiles=False):
+             stamp_lists=False, checklist=False, with_owner=False, two_profiles=False, overlap=False):
     contract = load_contract()
     tool = {**contract["tool"], "name": TOOL}
     document = contract["result"]
@@ -159,6 +175,9 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
     unavailable_reply_sent = Event()
     closing = Event()
     restart_offsets = {}
+    overlap_active = Event()
+    next_active = Event()
+    transition_lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 3
@@ -294,7 +313,12 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                 or (withdraw_after_refusal and evidence.reader == "anna" and not state.restored
                     and unavailable_reply_sent.is_set())
             )
-            if two_profiles:
+            if overlap:
+                if evidence.reader == "second" and not next_active.is_set():
+                    self.reject(400)
+                    return
+                tool_withdrawn = evidence.reader == "first" and next_active.is_set()
+            elif two_profiles:
                 tool_withdrawn = evidence.reader != "marina" and (
                     profiles.hide_both.is_set()
                     or profiles.withdrawn[evidence.reader].is_set()
@@ -363,8 +387,21 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                 if two_profiles:
                     unavailable_call = tool_withdrawn
                     retry_tag = meta.get(REQUEST_TAG)
+                    profile_limit = 8 if evidence.reader == "marina" else 6
+                    if overlap:
+                        profile_limit = 2 if evidence.reader == "second" else 3
+                        if evidence.reader == "first" and evidence.calls == 2 and not empty_reply_sent.is_set():
+                            self.reject(400)
+                            return
+                        if evidence.reader == "second" and evidence.calls == 0 and (
+                                not overlap_active.is_set() or release.is_set()):
+                            self.reject(400)
+                            return
+                        if evidence.reader == "second" and evidence.calls == 1 and not empty_reply_sent.is_set():
+                            self.reject(400)
+                            return
                     if (not isinstance(retry_tag, str) or not retry_tag or retry_tag in evidence.call_tags
-                            or evidence.calls >= (8 if evidence.reader == "marina" else 6)):
+                            or evidence.calls >= profile_limit):
                         self.reject(400)
                         return
                 elif restarted:
@@ -403,17 +440,30 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                 return
 
             evidence.methods.append(method)
-            held_read = (paired and method == "tools/call" and evidence.reader == "anna" and
-                         not state.restored and evidence.calls == 2)
+            held_read = (paired and method == "tools/call" and evidence.calls == 2 and
+                         (evidence.reader == "first" if overlap else
+                          evidence.reader == "anna" and not state.restored))
             if held_read:
-                held.set()
-                if not release.wait(_HOLD_TIMEOUT):
+                if overlap:
+                    with transition_lock:
+                        overlap_active.set()
+                        held.set()
+                else:
+                    held.set()
+                released = release.wait(_HOLD_TIMEOUT)
+                if overlap:
+                    with transition_lock:
+                        overlap_active.clear()
+                if not released:
                     self.reject(503)
                     return
             if closing.is_set():
                 self.reject(503)
                 return
-            if empty_held_reply and held_read:
+            if held_read and (empty_held_reply or overlap):
+                if overlap and not next_active.is_set():
+                    self.reject(503)
+                    return
                 self.respond(404)
                 empty_reply_sent.set()
                 return
@@ -434,10 +484,31 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
         url = f"http://127.0.0.1:{port}{path}"
         if two_profiles:
             readers = ("first", "second", "marina")
+            if overlap:
+                readers += ("boris",)
             states = {name: _ReaderState(_Evidence(url, port, reader=name)) for name in readers}
             primary = states["first"]
-            profiles = _Profiles(*(states[name].evidence for name in readers))
+            profiles = _Profiles(*(states[name].evidence for name in ("first", "second", "marina")))
             result = profiles
+            if overlap:
+                def activate_next():
+                    # The first reader holds its dispatch lock until release.
+                    # A separate lock protects the decision and hold lifecycle.
+                    with transition_lock:
+                        if (not overlap_active.is_set() or release.is_set() or closing.is_set() or
+                                next_active.is_set() or not profiles.first.valid):
+                            raise RuntimeError("The next slot requires one active held read.")
+                        profiles.withdrawn["first"].set()
+                        profiles.show_second.set()
+                        next_active.set()
+
+                def cancel():
+                    # Signal cancellation before unblocking the held handler.
+                    closing.set()
+                    release.set()
+
+                result = _Overlap(profiles, states["boris"].evidence, held, release,
+                                  empty_reply_sent, activate_next, cancel)
         elif paired:
             readers = ("anna", "boris", "marina") if with_owner else ("anna", "boris")
             states = {name: _ReaderState(_Evidence(url, port, reader=name)) for name in readers}
