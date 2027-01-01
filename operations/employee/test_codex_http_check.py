@@ -185,6 +185,63 @@ class CodexHttpCheckTests(unittest.TestCase):
         messages = [json.loads(line) for line in stream.getvalue().splitlines()]
         self.assertEqual([(m["id"], m["method"]) for m in messages], [(1, "first"), (2, "second")])
 
+    def held_replies(self, *, overlap=True, buffered=b"", ready=b"", released=b"", first_id=1, second_id=2):
+        commands = io.BytesIO()
+        output = SimpleNamespace(fileno=lambda: 12)
+        client = check.Client(SimpleNamespace(stdin=commands, stdout=output))
+        params = {"threadId": "original"}
+        method = "mcpServer/tool/call"
+        peer = json.dumps({"id": second_id, "result": {"other": 1}}).encode() + b"\n"
+        first = json.dumps({"id": first_id, "result": {"first": 1}}).encode() + b"\n"
+        chunks = []
+
+        @contextmanager
+        def while_pending():
+            self.assertEqual(json.loads(commands.getvalue())["id"], 1)
+            if overlap:
+                chunks.extend([peer[:4], peer[4:] + buffered])
+                self.assertEqual(client.rpc(method, params), {"other": 1})
+            else:
+                client.pending = buffered
+            if ready:
+                chunks.append(ready)
+            yield
+            chunks.append(released or first)
+
+        def select_output(*args):
+            self.assertTrue(chunks or args[-1] == 0)
+            return ([output] if chunks else [], [], [])
+
+        with patch.object(check.select, "select", side_effect=select_output), \
+             patch.object(check.os, "read", side_effect=lambda *_: chunks.pop(0)):
+            self.assertEqual(client.rpc(method, params, while_pending=while_pending), {"first": 1})
+        ids = [json.loads(line)["id"] for line in commands.getvalue().splitlines()]
+        self.assertEqual(ids, [1, 2] if overlap else [1])
+        self.assertEqual(client.pending, b"")
+        self.assertFalse(chunks)
+
+    def test_held_call_keeps_its_id_when_the_next_reply_arrives_first(self):
+        self.held_replies()
+        for overlap in (False, True):
+            with self.subTest(overlap=overlap):
+                self.held_replies(overlap=overlap, buffered=b'{"method":"event"}\r\n{"meth', ready=b'od":',
+                                  released=b'"next"}\n{"id":1,"result":{"first":1}}\n')
+
+    def test_held_and_later_reply_must_match_their_own_call_in_order(self):
+        for first, second in ((2, 1), (2, 2), (3, 2), (1, True)):
+            with self.subTest(first=first, second=second), self.assertRaises(check.CheckFailed):
+                self.held_replies(first_id=first, second_id=second)
+
+    def test_any_part_of_first_reply_before_release_fails_even_after_a_notification(self):
+        first = b'{"id":1,"result":{"first":1}}\n'
+        for overlap in (False, True):
+            for prefix, available in ((first, b""), (b"", first), (first[:1], b""),
+                                      (b"", first[:1]), (first[:2], first[2:-1])):
+                with self.subTest(overlap=overlap, in_buffer=len(prefix), readable=len(available)):
+                    with self.assertRaisesRegex(check.CheckFailed, "before release"):
+                        self.held_replies(overlap=overlap, buffered=b'{"method":"event"}\r\n' + prefix,
+                                          ready=available, released=first[len(prefix)+len(available):])
+
     def test_only_the_two_expected_calls_in_the_original_thread_count(self):
         def run(fault):
             source = SimpleNamespace(valid=True, calls=0, reads=0, receipt=None, methods=[], call_tags=[],

@@ -90,10 +90,11 @@ def verify_read(response, receipt, *, stamped=False):
     return document["title"], document["marker"]
 
 
-def verify_unavailable(response):
+def verify_unavailable(response, *, refusal=None):
+    meta = None if refusal is None else {runbooks_http.REFUSAL_TAG: refusal}
     require(isinstance(response, dict) and set(response) <= {"isError", "content", "_meta", "structuredContent"}
             and response.get("isError") is True and response.get("structuredContent") is None
-            and response.get("_meta") is None and response.get("content") == [
+            and response.get("_meta") == meta and response.get("content") == [
                 {"type": "text", "text": runbooks_http.UNAVAILABLE}
             ], "Expected only the explicit unavailable result.")
 
@@ -158,14 +159,15 @@ def bind_reader(rpc, source, thread, server_name, sent=None):
         sent = []
     require(not sent, "Expected an empty request log.")
 
-    def call(*, allow_client_error_without_http=False):
+    def call(*, allow_client_error_without_http=False, while_pending=None):
         require(source.valid and source.call_tags == sent, "Unexpected call before sending.")
         sent.append(f"{len(sent) + 1}-{secrets.token_hex(16)}")
+        options = {} if while_pending is None else {"while_pending": while_pending}
         response = rpc("mcpServer/tool/call", {
             "threadId": thread, "server": server_name, "tool": runbooks_http.TOOL,
             "arguments": {"runbook_id": "release-rollback"},
             "_meta": {runbooks_http.REQUEST_TAG: sent[-1]},
-        })
+        }, **options)
         # Only the separately requested diagnostic call may fail before HTTP.
         # All earlier app-server requests still require an exact source delivery.
         expected = sent
@@ -203,7 +205,7 @@ def notification(message):
 
 
 class Client:
-    """Serial app-server requests. Reject early reader closure and server requests."""
+    """One reader, including a nested call whose reply must arrive first."""
 
     def __init__(self, process):
         self.process = process
@@ -230,12 +232,19 @@ class Client:
         self.reader = thread
         self.closed_before_start.clear()
 
-    def rpc(self, method, params, *, tool_reply=reply):
+    def rpc(self, method, params, *, tool_reply=reply, while_pending=None):
         if "threadId" in params:
             self._bind(params["threadId"])
         self.identifier += 1
         request = {"method": method, "params": params, "id": self.identifier}
         self.process.stdin.write(json.dumps(request).encode() + b"\n")
+        before_release = 0
+        if while_pending is not None:
+            # One stdout reader. The nested call must complete first. A reply
+            # that already started cannot count as the later released answer.
+            with while_pending():
+                self.pending = bytes(self._available_output(time.monotonic() + 5))
+                before_release = len(self.pending)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if b"\n" not in self.pending:
@@ -250,27 +259,32 @@ class Client:
             message = json.loads(line, object_pairs_hook=runbooks_http.unique_object)
             if notification(message):
                 self._observe(message)
+                before_release -= len(line) + 1
                 continue
+            require(before_release <= 0, "The held RPC began responding before release.")
             decode = tool_reply if method == "mcpServer/tool/call" else reply
-            result = decode(message, self.identifier)
+            result = decode(message, request["id"])
             if method == "thread/start":
                 self._bind(result["thread"]["id"])
             return result
         raise CheckFailed("Timed out waiting for the client.")
 
-    def finish(self):
-        """Account for any trailing RPC replies, including buffered partial lines."""
-        require(self.process.poll() is None, "The client exited before shutdown.")
+    def _available_output(self, deadline):
+        """Include buffered and immediately readable bytes, even a partial line."""
         tail = bytearray(self.pending)
-        deadline = time.monotonic() + 5
-        # A reader can close after the last reply. Sample already readable
-        # output before asking the client to stop, without waiting for a notice.
         while self.reader is not None and select.select([self.process.stdout], [], [], 0)[0]:
             require(time.monotonic() < deadline, "Client output did not settle.")
             chunk = os.read(self.process.stdout.fileno(), 65536)
             require(chunk, "The client exited before shutdown.")
             tail.extend(chunk)
-            require(len(tail) <= 4 * 1024 * 1024, "Oversized client output at shutdown.")
+            require(len(tail) <= 4 * 1024 * 1024, "Oversized client output.")
+        return tail
+
+    def finish(self):
+        """Account for any trailing RPC replies, including buffered partial lines."""
+        require(self.process.poll() is None, "The client exited before shutdown.")
+        deadline = time.monotonic() + 5
+        tail = self._available_output(deadline)
         before_shutdown = len(tail)
         self.process.stdin.close()
         while True:
@@ -301,9 +315,9 @@ def isolated_profile(source, *, reader=None, same_profile=False):
     require(type(source.port) is int and 0 < source.port < 65536 and
             re.fullmatch(rf"http://127\.0\.0\.1:{source.port}/mcp/[A-Za-z0-9_-]+", source.url),
             "Expected the temporary local fixture.")
-    require(reader in (None, "anna", "boris", "marina"), "Unknown fixture reader.")
-    if reader == "marina":
-        require(getattr(source, "reader", None) == reader, "Expected the owner fixture slot.")
+    require(reader in (None, "anna", "boris", "marina", "first", "second"), "Unknown fixture reader.")
+    if reader in ("marina", "first", "second"):
+        require(getattr(source, "reader", None) == reader, "Expected the selected fixture slot.")
     require(not same_profile or reader is None, "Choose a single reader or the paired profile.")
     entries = ((SERVER, "anna"), (SECOND_SERVER, "boris")) if same_profile else ((SERVER, reader),)
     servers = ""

@@ -12,6 +12,7 @@ from threading import Event, Lock, Thread
 
 TOOL = "runbooks__get_runbook"
 REQUEST_TAG = "example.test/readCheck"
+REFUSAL_TAG = "example.test/refusalReceipt"
 UNAVAILABLE = "Synthetic runbook unavailable"
 _PROTOCOLS = ("2025-03-26", "2025-06-18", "2025-11-25")
 _CONTRACT = Path(__file__).resolve().parents[2] / "sdks" / "conformance" / "runbooks-v1.json"
@@ -35,6 +36,7 @@ class _Evidence:
     reads: int = 0
     valid: bool = True
     receipt: str | None = field(default=None, repr=False)
+    refusal: str | None = field(default=None, repr=False)
     reader: str | None = None
     first_list_sent: Event = field(default_factory=Event, repr=False, compare=False)
 
@@ -66,6 +68,15 @@ class _Pair:
     restore_anna: Callable[[], _Evidence]
     prepare_restart: Callable[[], None]
     marina: _Evidence | None = None
+
+
+@dataclass
+class _Profiles:
+    first: _Evidence
+    second: _Evidence
+    owner: _Evidence
+    show_second: Event = field(default_factory=Event)
+    hide_both: Event = field(default_factory=Event)
 
 
 def unique_object(pairs):
@@ -106,9 +117,14 @@ def service_fixture():
                     withdraw_after_refusal=True, stamp_lists=True, checklist=True)
 
 
+def two_profile_fixture():
+    """Two local client slots and one unaffected reader on a single URL."""
+    return _fixture(paired=True, stamp_lists=True, two_profiles=True)
+
+
 @contextmanager
 def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdraw_after_refusal=False,
-             stamp_lists=False, checklist=False, with_owner=False):
+             stamp_lists=False, checklist=False, with_owner=False, two_profiles=False):
     contract = load_contract()
     tool = {**contract["tool"], "name": TOOL}
     document = contract["result"]
@@ -272,6 +288,10 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                 or (withdraw_after_refusal and evidence.reader == "anna" and not state.restored
                     and unavailable_reply_sent.is_set())
             )
+            if two_profiles:
+                tool_withdrawn = evidence.reader != "marina" and (
+                    profiles.hide_both.is_set()
+                    or (evidence.reader == "second" and not profiles.show_second.is_set()))
             if method == "initialize":
                 # This fixture has one active reader. A second initialization
                 # before the pending list would make its title ambiguous.
@@ -333,7 +353,14 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                 # A fresh process may reuse JSON-RPC IDs. The original source
                 # stays live, with one additional tagged request per slot.
                 restarted = checklist and evidence.calls == 3 and evidence.reader in restart_offsets
-                if restarted:
+                if two_profiles:
+                    unavailable_call = tool_withdrawn
+                    retry_tag = meta.get(REQUEST_TAG)
+                    if (not isinstance(retry_tag, str) or not retry_tag or retry_tag in evidence.call_tags
+                            or evidence.calls >= (8 if evidence.reader == "marina" else 6)):
+                        self.reject(400)
+                        return
+                elif restarted:
                     unavailable_call = evidence.reader == "anna"
                     retry_tag = meta.get(REQUEST_TAG)
                     methods = [m for m in evidence.methods[restart_offsets[evidence.reader]:] if m != "ping"]
@@ -347,7 +374,7 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                 tag = meta.get(REQUEST_TAG)
                 evidence.call_tags.append(tag if isinstance(tag, str) else None)
                 state.call_ids.add(request_id)
-                if (paired and not unavailable_call) or evidence.calls == 1:
+                if (paired and not unavailable_call) or (not paired and evidence.calls == 1):
                     evidence.reads += 1
                     evidence.receipt = "synthetic-read:" + secrets.token_urlsafe(24)
                     # A new _meta alone cannot distinguish replayed content.
@@ -358,6 +385,10 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                         "structuredContent": payload,
                         "_meta": {"sourceReceipt": evidence.receipt},
                     }
+                elif two_profiles:
+                    # Each refusal has its own marker, independent of any document read.
+                    evidence.refusal = secrets.token_hex(16)
+                    result = {**unavailable, "_meta": {REFUSAL_TAG: evidence.refusal}}
                 else:
                     result = unavailable
             else:
@@ -394,7 +425,13 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
     with FixtureServer(("127.0.0.1", 0), Handler) as server:
         port = server.server_port
         url = f"http://127.0.0.1:{port}{path}"
-        if paired:
+        if two_profiles:
+            readers = ("first", "second", "marina")
+            states = {name: _ReaderState(_Evidence(url, port, reader=name)) for name in readers}
+            primary = states["first"]
+            profiles = _Profiles(*(states[name].evidence for name in readers))
+            result = profiles
+        elif paired:
             readers = ("anna", "boris", "marina") if with_owner else ("anna", "boris")
             states = {name: _ReaderState(_Evidence(url, port, reader=name)) for name in readers}
             primary = states["anna"]
