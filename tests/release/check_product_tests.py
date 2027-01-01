@@ -57,6 +57,11 @@ MEMBER_PILOT_CASES = (
     "ClientRestartComparesExactCallbackStringsAndRestoresTheSeededRequirements",
     *(("ClientRestartPreservesApprovalOnlyForUnchangedRegistration", f"changeCallback: {changed}")
       for changed in (False, True)),
+    ("WorkSignInIsHiddenWithoutOrganizationSetup", 'key: "Organizations:Enabled", value: "false"'),
+    ("WorkSignInIsHiddenWithoutOrganizationSetup", 'key: "Organizations:LinkedAccountsIssuer", value: "https://other.example.test"'),
+    ("WorkSignInIsHiddenWithoutOrganizationSetup", 'key: "Sso:ClientId", value: null'),
+    "WorkSignInReturnsToTheSameAppRequestWithoutIssuingAccess",
+    "WorkSignInAfterOwnerRevocationKeepsOnlyTheColleagueApproval",
 )
 QUEUED_REMOVAL_CASES = tuple(
     (method, f"self: {self_removal}, interrupted: {interrupted}")

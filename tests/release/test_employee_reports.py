@@ -103,6 +103,13 @@ MEMBER_PILOT_EXPECTED = {
     "ClientRestartPreservesApprovalOnlyForUnchangedRegistration": (
         "(changeCallback: False)", "(changeCallback: True)",
     ),
+    "WorkSignInIsHiddenWithoutOrganizationSetup": (
+        '(key: "Organizations:Enabled", value: "false")',
+        '(key: "Organizations:LinkedAccountsIssuer", value: "https://other.example.test")',
+        '(key: "Sso:ClientId", value: null)',
+    ),
+    "WorkSignInReturnsToTheSameAppRequestWithoutIssuingAccess": ("",),
+    "WorkSignInAfterOwnerRevocationKeepsOnlyTheColleagueApproval": ("",),
 }
 MEMBER_PILOT_ROWS = tuple(method + suffix for method, suffixes in MEMBER_PILOT_EXPECTED.items() for suffix in suffixes)
 OWNER_RECOVERY_EXPECTED = {
