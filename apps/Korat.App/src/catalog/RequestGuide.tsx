@@ -92,7 +92,7 @@ function CodexWorkGuide({ resume = false, settings, onCopy, describedBy, expires
 }) {
   const t = useMessages(catalogMessages);
   return (
-    <details className="min-w-0 rounded-lg border border-border px-3">
+    <details className="min-w-0 rounded-lg border border-border px-3 @max-3xs:px-1.5">
       <summary tabIndex={0} className="cursor-pointer py-3 font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
         {t.codexWorkGuideTitle}
       </summary>
@@ -119,6 +119,9 @@ function CodexWorkGuide({ resume = false, settings, onCopy, describedBy, expires
   );
 }
 
+const copyPanelClass = 'min-w-0 space-y-2 rounded-lg border border-border bg-muted/35 p-3 @max-3xs:px-1.5';
+const copyButtonClass = 'h-auto min-h-11 max-w-full whitespace-normal @max-3xs:px-1.5';
+
 function GuideSettings({ settings, resume, describedBy, expiresAt, onCopy }: {
   settings: string;
   resume: boolean;
@@ -141,11 +144,11 @@ function GuideSettings({ settings, resume, describedBy, expiresAt, onCopy }: {
   }
 
   return (
-    <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/35 p-3">
+    <div className={copyPanelClass}>
       <pre dir="ltr" className="select-all whitespace-pre-wrap wrap-anywhere text-[0.8125rem] leading-5"><code>{settings}</code></pre>
-      <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal"
+      <Button type="button" variant="outline" className={copyButtonClass}
         aria-describedby={describedBy} onClick={() => void copySettings()}>
-        <Copy aria-hidden="true" /> {resume ? t.codexProfileCopyComparison : t.codexProfileCopy}
+        <Copy aria-hidden="true" className="@max-3xs:hidden" /> {resume ? t.codexProfileCopyComparison : t.codexProfileCopy}
       </Button>
       <p role="status" className="text-xs">
         {copyStatus === 'copied' ? t.copied : copyStatus === 'failed' ? t.codexProfileCopyFallback : ''}
@@ -174,9 +177,9 @@ function GuideDisclosure({ title, onOpen, describedBy, expiresAt, children, butt
   }
 
   return (
-    <div className="min-w-0 space-y-3">
+    <div className="min-w-0 space-y-3 wrap-anywhere">
       <Button ref={buttonRef} type="button" variant="outline" className={cn(
-        'h-auto min-h-11 max-w-full justify-between whitespace-normal text-left', !describedBy && 'w-full')}
+        'h-auto min-h-11 max-w-full justify-between whitespace-normal text-left @max-3xs:gap-1 @max-3xs:px-1', !describedBy && 'w-full')}
         aria-expanded={open} aria-controls={contentId} aria-describedby={describedBy} onClick={toggle}>
         {title}
         <ChevronDown aria-hidden="true" className={cn('size-4 shrink-0', open && 'rotate-180')} />
@@ -210,12 +213,12 @@ function GuideAddress({ endpoint, describedBy, expiresAt, onCopy }: {
   }
 
   return (
-    <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/35 p-3">
+    <div className={copyPanelClass}>
       <p className="text-xs font-medium text-muted-foreground">{t.requestGuideAddress}</p>
       <code className="block select-all text-[0.8125rem] leading-5 wrap-anywhere"><bdi>{endpoint}</bdi></code>
-      <Button type="button" variant="outline" className="h-auto min-h-11 whitespace-normal"
+      <Button type="button" variant="outline" className={copyButtonClass}
         aria-describedby={describedBy} onClick={() => void copyAddress()}>
-        <Copy aria-hidden="true" /> {t.requestGuideCopyAddress}
+        <Copy aria-hidden="true" className="@max-3xs:hidden" /> {t.requestGuideCopyAddress}
       </Button>
       <p role="status" className="text-xs">
         {copyStatus === 'copied' ? t.copied : copyStatus === 'failed' ? t.requestGuideCopyFallback : ''}

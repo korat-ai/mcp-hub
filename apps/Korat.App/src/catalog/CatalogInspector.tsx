@@ -76,10 +76,10 @@ function InspectorFrame({ mobileOpen, onBack, children }: Omit<InspectorNavigati
   const t = useMessages(catalogMessages);
   return (
     <section aria-label={t.details} className={cn('min-w-0 min-[1024px]:block', mobileOpen ? 'block' : 'hidden')}>
-      <Button type="button" variant="ghost" className="-ml-2 mb-3 min-h-11 min-[1024px]:hidden" onClick={onBack}>
+      <Button type="button" variant="ghost" className="-ml-2 mb-3 h-auto min-h-11 max-w-full whitespace-normal wrap-anywhere min-[1024px]:hidden" onClick={onBack}>
         <ArrowLeft aria-hidden="true" /> {t.backToResults}
       </Button>
-      <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+      <div className="@container overflow-hidden rounded-xl border border-border bg-card shadow-sm">
         {children}
       </div>
     </section>
@@ -169,9 +169,9 @@ export function CatalogSharedInspector({ mobileOpen, headingRef, onBack, data, r
           <span className="text-xs font-medium text-foreground">{isLocal ? t.localRuntime : t.remoteHttp}</span>
         </div>
       )}
-      <div className="min-w-0 space-y-4 p-4 sm:p-5">
+      <div className="min-w-0 space-y-4 p-4 @max-3xs:px-2 sm:p-5">
         <div className="space-y-2">
-          {data && <Badge variant="outline" className="bg-muted/40">{t.listingStatus}</Badge>}
+          {data && <Badge variant="outline" className="max-w-full bg-muted/40 @max-3xs:h-auto @max-3xs:whitespace-normal">{t.listingStatus}</Badge>}
           <h3 ref={headingRef} tabIndex={-1} className="text-xl font-semibold tracking-tight outline-none wrap-anywhere">
             {data?.name ?? t.details}
           </h3>
