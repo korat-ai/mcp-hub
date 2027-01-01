@@ -342,9 +342,7 @@ function RequestsForAccount({
     const label = JSON.stringify([visibleLabel(row.name), visibleLabel(subtitle)]);
     return { row, receipt, staleOwnerReceipt, subtitle, label };
   });
-  const ambiguousApps = direction === 'received'
-    ? repeatedLabels(displayed.map(({ row }) => ({ label: employeeAppLabel(row), id: row.clientId })))
-    : undefined;
+  const ambiguousApps = repeatedLabels(displayed.map(({ row }) => ({ label: employeeAppLabel(row), id: row.clientId })));
   const ambiguousRequests = repeatedLabels(displayed.map(({ row, label }) => ({ label, id: row.id })));
   const ambiguousPublications = repeatedLabels(displayed.map(({ row, label }) => ({ label, id: row.publicationId })));
   const employeeIdsByName = new Map<string, Set<string>>();
@@ -636,7 +634,11 @@ function RequestsForAccount({
             const check = !query.data?.registrationChanged && (!receipt || (direction === 'received'
               ? confirmsOwnerRevocation(row, receipt) : confirmsWithdrawal(row, receipt)))
               ? withdrawalCheckMessage(row) : undefined;
-            const hint = receipt ? undefined : requestHint(row, direction, now);
+            // A registration change invalidates the next step, but not a recorded confirmation.
+            const requestStep = receipt ? undefined : requestHint(row, direction, now);
+            const hint = requestStep === 'employeeReturnToApp' && query.data?.registrationChanged ? undefined : requestStep;
+            const showRegistration = (direction === 'received' || hint === 'employeeReturnToApp')
+              && ambiguousApps.has(employeeAppLabel(row));
             const attempt = !receipt && !query.data?.registrationChanged
               ? connectionAttemptHint(row, direction, accountId, now) : undefined;
             const ownerUnavailableHint = direction === 'received' && hint === 'confirmationUnavailable';
@@ -690,7 +692,7 @@ function RequestsForAccount({
                       <Badge className="h-auto min-w-0 whitespace-normal wrap-anywhere" variant={status === 'pending' ? 'secondary' : 'outline'}>{staleOwnerReceipt ? t.revocationAwaitingRead : t[status]}</Badge>
                       <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground group-open:rotate-180" />
                     </span>
-                    {ambiguousApps?.has(employeeAppLabel(row)) && (
+                    {showRegistration && (
                       <span className="min-w-0 basis-full text-xs text-muted-foreground wrap-anywhere">
                         {t.client}
                         <bdi dir="ltr" className="block font-mono text-foreground wrap-anywhere">{row.clientId}</bdi>

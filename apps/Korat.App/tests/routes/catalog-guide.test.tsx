@@ -704,6 +704,43 @@ describe('Starting a request for a shared service', () => {
 
 
 describe('Returning to the registered app after approval', () => {
+  it.each([undefined, endpoint])('rechecks the open listing after a registration change (address %s)', async address => {
+    const pendingConfirmation = request('approved');
+    const confirmed = request('approved', {
+      id: '44b00000-1111-4111-a111-111111111111', clientId: 'other-console', confirmation: 'confirmed',
+    });
+    let changed = false;
+    server.use(
+      http.get(requestsPath, () => inbox([pendingConfirmation, confirmed], changed)),
+      http.get(listingPath, () => HttpResponse.json({ ...listing, requestEndpoint: address })),
+    );
+    const { user } = renderCatalog();
+    const initial = await selectListing(user);
+    expect(await initial.findByText(requests.employeeReturnToApp)).toBeVisible();
+
+    const sent = () => within(screen.getByRole('region', { name: requests.sent }));
+    const openListing = () => within(screen.getByRole('region', { name: t.listingRequests }));
+    changed = true;
+    await user.click(sent().getByRole('button', { name: requests.refresh }));
+    expect(await screen.findByText(t.listingRequestsRegistrationChanged)).toBeVisible();
+    expect(sent().getByText(requests.registrationChanged)).toBeVisible();
+    for (const view of [sent(), openListing()]) {
+      expect(view.getByText(requests.confirmationRecorded)).toBeVisible();
+      expect(view.queryByText(requests.employeeReturnToApp)).toBeNull();
+    }
+    expect(openListing().queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(openListing().getByText(t.resumeAddressUnverified)).toBeVisible();
+
+    changed = false;
+    await user.click(sent().getByRole('button', { name: requests.refresh }));
+    await waitFor(() => expect(openListing().getByText(requests.employeeReturnToApp)).toBeVisible());
+    expect(sent().getByText(requests.employeeReturnToApp)).toBeVisible();
+    expect(openListing().queryByText(t.resumeAddressUnverified)).toBeNull();
+    const resume = openListing().queryByRole('button', { name: t.resumeGuideTitle });
+    if (address) expect(resume).toBeVisible();
+    else expect(resume).toBeNull();
+  });
+
   it.each([
     ['en', 'Use ‘View request’ to compare the full request reference and deadline (UTC) with the app’s confirmation form before connecting. Check the permissions and, if shown, the callback number.'],
     ['ru', 'Нажмите «К заявке», чтобы перед подключением сравнить полный идентификатор запроса и срок действия (UTC) с данными в форме подтверждения приложения. Сверьте разрешения и, если указан, номер адреса возврата.'],
