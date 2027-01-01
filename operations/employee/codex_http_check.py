@@ -49,23 +49,28 @@ def verify_listing(listing):
 
 
 def verify_read(response, receipt, *, stamped=False):
+    # This fixture returns one document. A second reader's data alongside
+    # a correct result must not count as an isolated read.
+    require(isinstance(response, dict) and set(response) <= {"content", "structuredContent", "_meta", "isError"},
+            "Unexpected read result.")
     expected = runbooks_http.load_contract()["result"]
     if stamped:
         expected["sourceReceipt"] = receipt
     content = response.get("content")
     require((response.get("isError") is False or response.get("isError") is None)
             and response.get("structuredContent") == expected and isinstance(content, list)
-            and len(content) == 1 and content[0].get("type") == "text", "Incomplete read.")
+            and len(content) == 1 and isinstance(content[0], dict)
+            and set(content[0]) == {"type", "text"} and content[0]["type"] == "text"
+            and isinstance(content[0]["text"], str), "Incomplete read.")
     try:
         document = json.loads(content[0]["text"], object_pairs_hook=runbooks_http.unique_object)
-    except (KeyError, ValueError, TypeError):
+    except ValueError:
         raise CheckFailed("Missing document in text.") from None
     require(document == expected and document["title"] == "Synthetic release rollback runbook"
             and document["marker"] == "SYNTHETIC-RUNBOOK-RELEASE-ROLLBACK-v1",
             "Text differs from the fixture.")
-    meta = response.get("_meta")
-    require(isinstance(receipt, str) and receipt and isinstance(meta, dict)
-            and meta.get("sourceReceipt") == receipt, "Missing or mismatched read receipt.")
+    require(isinstance(receipt, str) and receipt and response.get("_meta") == {"sourceReceipt": receipt},
+            "Missing or mismatched read receipt.")
     return document["title"], document["marker"]
 
 
