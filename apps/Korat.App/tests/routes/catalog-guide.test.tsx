@@ -2503,6 +2503,97 @@ describe('Returning to service instructions from an own approved request', () =>
       },
     );
 
+    it.each(['confirmed', 'withdrawn'] as const)('rechecks the exact new request after reviewing the same app’s withdrawal (%s)', async status => {
+      const original = request('approved', { submittedAt: new Date(Date.now() - 120_000).toISOString() });
+      const withdrawn: ServiceRequestDto = {
+        ...original, status: 'withdrawn', confirmation: null, withdrawalCheck: 'completed',
+        version: '55b00000-1111-4111-a111-111111111111',
+      };
+      const replacement = request('approved', {
+        id: '44b00000-1111-4111-a111-111111111111', version: '55c00000-1111-4111-a111-111111111111',
+        confirmation: 'confirmed',
+      });
+      const namesake = request('approved', {
+        id: '44c00000-1111-4111-a111-111111111111', version: '55d00000-1111-4111-a111-111111111111',
+        confirmation: 'confirmed', clientId: 'another-registration',
+      });
+      let rows = [original, namesake];
+      let lastRead: ServiceRequestDto[] = [];
+      server.use(http.get(requestsPath, () => {
+        lastRead = rows;
+        return inbox(rows);
+      }));
+      const writes = vi.fn();
+      server.events.on('request:start', ({ request }) => { if (request.method !== 'GET') writes(request.method); });
+      const { user } = await openApprovedInstructions(original, false);
+      const refresh = () => user.click(within(screen.getByRole('region', { name: requests.sent }))
+        .getByRole('button', { name: requests.refresh }));
+
+      const reviewWithdrawal = async (row: ServiceRequestDto) => {
+        const review = await screen.findByRole('button', { name: t.reviewServiceRequests });
+        const inspector = within(screen.getByRole('region', { name: t.listingRequests }));
+        expect(inspector.getByText(t.requestStatusChanged)).toBeVisible();
+        expect(inspector.queryByRole('listitem')).toBeNull();
+        expect(inspector.queryByText(t.confirmedAppRead)).toBeNull();
+        expect(inspector.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+        await user.click(review);
+        expect(within((await inspector.findByTitle(row.id)).closest('li')!).getByText(requests.withdrawn)).toBeVisible();
+        expect(inspector.queryByText(t.confirmedAppRead)).toBeNull();
+        expect(inspector.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
+      };
+      const checkHistory = async (row: ServiceRequestDto) => {
+        const prior = await openSentRequest(user, row);
+        expect(prior.getByText(requests.withdrawalCompleted)).toBeVisible();
+        expect(prior.queryByRole('button', { name: viewService.en })).toBeNull();
+        expect(prior.queryByRole('button', { name: requests.continueInstructions })).toBeNull();
+        expect(prior.queryByRole('button', { name: requests.withdraw })).toBeNull();
+      };
+
+      rows = [namesake, withdrawn];
+      await refresh();
+      await reviewWithdrawal(withdrawn);
+      rows = [withdrawn, replacement, namesake];
+      await refresh();
+      const history = within(screen.getByRole('region', { name: t.listingRequests }));
+      await history.findByTitle(replacement.id);
+      expect(history.queryByText(t.confirmedAppRead)).toBeNull();
+      const latest = await openSentRequest(user, replacement);
+
+      // Change the inbox only once the new service lookup starts.
+      const checked: ServiceRequestDto = status === 'confirmed' ? replacement : {
+        ...replacement, status: 'withdrawn', confirmation: null, withdrawalCheck: 'completed',
+        version: '55e00000-1111-4111-a111-111111111111',
+      };
+      const refreshed = [namesake, withdrawn, checked];
+      server.use(http.get(listingPath, () => {
+        rows = refreshed;
+        return HttpResponse.json(listing);
+      }, { once: true }));
+      await user.click(latest.getByRole('button', { name: viewService.en }));
+      if (status === 'confirmed') {
+        await screen.findByText(t.confirmedAppRead);
+        const inspector = within(screen.getByRole('region', { name: t.listingRequests }));
+        const exact = within(inspector.getByTitle(replacement.id).closest('li')!);
+        await waitFor(() => expect(exact.getByRole('button', { name: t.viewListingRequest })).toHaveFocus());
+        expect(exact.getByText(t.confirmedAppRead)).toBeVisible();
+        expect(inspector.queryByTitle(withdrawn.id)).toBeNull();
+        expect(inspector.queryByTitle(namesake.id)).toBeNull();
+        await user.keyboard('{Enter}');
+        const current = document.querySelector<HTMLDetailsElement>(`details[data-request-id="${replacement.id}"]`)!;
+        expect(current.open).toBe(true);
+        expect(current.querySelector('summary')).toHaveFocus();
+      } else {
+        await reviewWithdrawal(checked);
+        await checkHistory(checked);
+      }
+      // In both cases the service lookup must be followed by a fresh inbox read.
+      expect(lastRead).toBe(refreshed);
+      await checkHistory(withdrawn);
+      const other = await openSentRequest(user, namesake);
+      expect(other.getByRole('button', { name: viewService.en })).toBeEnabled();
+      expect(writes).not.toHaveBeenCalled();
+    });
+
     it('does not reopen an expired request between a clock tick and a return click', async () => {
       const start = Date.now();
       const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
