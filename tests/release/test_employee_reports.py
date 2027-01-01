@@ -95,7 +95,16 @@ MEMBER_PILOT_EXPECTED = {
     ),
     "MemberPilotIsOffByDefaultEvenWithAllSupportingServices": ("",),
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding": ("",),
+    "MemberPilotScopeFollowsTheSelectedSourceAndApplication": (
+        '(changed: "OrganizationId")', '(changed: "SpaceId")', '(changed: "ServerId")',
+        '(changed: "SourceRevision")', '(changed: "RedirectUri")', '(changed: "ClientId")',
+    ),
+    "ClientRestartComparesExactCallbackStringsAndRestoresTheSeededRequirements": ("",),
+    "ClientRestartPreservesApprovalOnlyForUnchangedRegistration": (
+        "(changeCallback: False)", "(changeCallback: True)",
+    ),
 }
+MEMBER_PILOT_ROWS = tuple(method + suffix for method, suffixes in MEMBER_PILOT_EXPECTED.items() for suffix in suffixes)
 OWNER_RECOVERY_EXPECTED = {
     "RecoverExactlyOnePublicationAfterMemberPause": (
         '(role: "publisher", local: False)', '(role: "publisher", local: True)',
@@ -165,7 +174,7 @@ EMPLOYEE_ROWS = (
     *REQUEST_CASES,
     WITHDRAWAL + "(legacyExecution: False)",
     WITHDRAWAL + "(legacyExecution: True)",
-    *(method + suffix for method, suffixes in MEMBER_PILOT_EXPECTED.items() for suffix in suffixes),
+    *MEMBER_PILOT_ROWS,
     *(method + suffix for method, suffixes in OWNER_RECOVERY_EXPECTED.items() for suffix in suffixes),
     *ASSIGNMENT_ROWS,
     *(method + suffix for method, suffixes in OWNER_REVOCATION_EXPECTED.items() for suffix in suffixes),

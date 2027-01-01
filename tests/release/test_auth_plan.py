@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 from auth_plan import make_plan
 from check_product_tests import AUTH_PROJECT, PILOT_WEB_CLASS, SUITES
-from test_employee_reports import ASSIGNMENT_ROWS, PROFILE, product_rows
+from test_employee_reports import ASSIGNMENT_ROWS, MEMBER_PILOT_ROWS, PROFILE, product_rows
 
 
 OTHER = f"{AUTH_PROJECT}.NatsUrlTests"
@@ -162,6 +162,9 @@ class AuthPlanTests(unittest.TestCase):
                     results = report([row for row in changed if row["Id"] in self.plan.parts[part]])
                     with self.assertRaises(ValueError):
                         self.verify(part, results)
+
+    def test_member_pilot_requires_the_selected_source_and_registration_across_restarts(self):
+        self.assert_required_web_scenarios(MEMBER_PILOT_ROWS)
 
     def test_receiver_scenarios_cannot_be_omitted_or_replaced_by_a_duplicate(self):
         self.assert_required_web_scenarios((
