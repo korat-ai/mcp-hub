@@ -1858,6 +1858,89 @@ describe('Freshness across open guides', () => {
     expect(expanded).toHaveTextContent('offline_access');
     expect(expanded).toHaveTextContent('Callback number2');
   });
+
+  it('distinguishes scope sets within one app and resumes only the remaining approval after refresh', async () => {
+    const ordinary = request('approved', { confirmation: 'confirmed', callbackNumber: 1 });
+    const offline = request('approved', {
+      id: '44a00000-2222-4111-a111-111111111111', version: '55a00000-2222-4111-a111-111111111111', confirmation: 'otherConfirmed',
+      callbackNumber: 1, offlineAccess: true,
+    });
+    const network = vi.fn();
+    server.events.on('request:start', ({ request }) => network(request.method));
+    server.use(http.get(requestsPath, () => inbox([ordinary, offline])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await hints.findByText(requests.otherRequestConfirmed);
+    const ordinaryRow = within(hints.getByTitle(ordinary.id).closest('li')!);
+    const offlineRow = within(hints.getByTitle(offline.id).closest('li')!);
+    for (const row of [ordinaryRow, offlineRow]) {
+      expect(row.getByText(requests.scopes)).toBeVisible();
+      expect(row.getByText('korat:mcp')).toBeVisible();
+    }
+    expect(ordinaryRow.queryByText('offline_access')).toBeNull();
+    expect(offlineRow.getByText('offline_access')).toBeVisible();
+    expect(ordinaryRow.getByText(requests.confirmationRecorded)).toBeVisible();
+    expect(offlineRow.getByText(requests.otherRequestConfirmed)).toBeVisible();
+    expect(offlineRow.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
+    expect(hints.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    await user.click(ordinaryRow.getByRole('button', { name: t.confirmedGuideTitle }));
+    expect(ordinaryRow.getByText(t.confirmedAppRead)).toBeVisible();
+
+    server.use(http.get(requestsPath, () => inbox([
+      { ...offline, confirmation: 'returnToApp' },
+      { ...ordinary, status: 'withdrawn', confirmation: null, version: revision },
+    ])));
+    const queue = within(screen.getByRole('region', { name: requests.sent }));
+    await user.click(queue.getByRole('button', { name: requests.refresh }));
+    const resume = await screen.findByRole('button', { name: t.resumeGuideTitle });
+    const refreshed = within(screen.getByRole('region', { name: t.listingRequests }));
+    const remainingRow = within(refreshed.getByTitle(offline.id).closest('li')!);
+    const withdrawnRow = within(refreshed.getByTitle(ordinary.id).closest('li')!);
+    expect(remainingRow.getByRole('button', { name: t.resumeGuideTitle })).toBe(resume);
+    expect(resume).toHaveAttribute('aria-expanded', 'false');
+    expect(resume).toHaveAccessibleDescription(/Requested scopes.*korat:mcp.*offline_access/);
+    expect(refreshed.queryByText(t.confirmedAppRead)).toBeNull();
+    expect(refreshed.queryByRole('button', { name: t.confirmedGuideTitle })).toBeNull();
+    expect(withdrawnRow.getByText(requests.withdrawn)).toBeVisible();
+    expect(withdrawnRow.queryByRole('button', { name: t.resumeGuideTitle })).toBeNull();
+    expect(withdrawnRow.getByText('korat:mcp')).toBeVisible();
+    expect(remainingRow.getByText('offline_access')).toBeVisible();
+    await user.click(resume);
+    expect(remainingRow.getByText(t.resumeGuideReview)).toBeVisible();
+    await user.click(remainingRow.getByText(t.codexWorkGuideTitle, { selector: 'summary' }));
+    expect(remainingRow.getByText(t.codexWorkResumeSetup)).toBeVisible();
+    expect(remainingRow.queryByText(/mcp_oauth_callback_port/)).toBeNull();
+    expect(remainingRow.queryByRole('button', { name: t.codexProfileCopyComparison })).toBeNull();
+
+    await user.click(remainingRow.getByRole('button', { name: t.viewListingRequest }));
+    const expanded = document.querySelector<HTMLElement>('details[open][data-request-id]')!;
+    expect(expanded).toHaveAttribute('data-request-id', offline.id);
+    expect(expanded).toHaveTextContent('korat:mcp');
+    expect(expanded).toHaveTextContent('offline_access');
+    expect(within(expanded).getByText(requests.callbackNumber).nextElementSibling).toHaveTextContent(/^1$/);
+    expect(network.mock.calls.length).toBeGreaterThan(0);
+    expect(network.mock.calls.every(([method]) => method === 'GET')).toBe(true);
+  });
+
+  it.each([
+    { label: 'different registrations', fields: { clientId: 'other-console' } },
+    { label: 'repeated identical permissions', fields: { offlineAccess: false } },
+    { label: 'another resource', fields: { resource: 'https://other.example.test/mcp' } },
+    { label: 'a changed registration', fields: {}, registrationChanged: true },
+  ])('omits scope rows for $label', async ({ fields, registrationChanged }) => {
+    const ordinary = request('approved');
+    const second = request('approved', {
+      id: '44a00000-2222-4111-a111-111111111111', offlineAccess: true, ...fields,
+    });
+    server.use(http.get(requestsPath, () => inbox([ordinary, second], registrationChanged)));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    expect(await hints.findByTitle(ordinary.id)).toBeVisible();
+    expect(hints.getByTitle(second.id)).toBeVisible();
+    expect(hints.queryByText(requests.scopes)).toBeNull();
+    expect(hints.queryByText('korat:mcp')).toBeNull();
+    expect(hints.queryByText('offline_access')).toBeNull();
+  });
 });
 
 describe('Sent request disclosures across automatic Catalog revalidation (#272)', () => {
