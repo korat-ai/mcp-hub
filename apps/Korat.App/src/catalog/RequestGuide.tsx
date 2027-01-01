@@ -91,6 +91,8 @@ function CodexWorkGuide({ resume = false, settings, onCopy, describedBy, expires
   expiresAt?: number;
 }) {
   const t = useMessages(catalogMessages);
+  const entry = settings ? 'work_catalog' : '"<name>"';
+  const command = 'env CODEX_HOME="$HOME/Work Codex" codex mcp';
   return (
     <details className="min-w-0 rounded-lg border border-border px-3 @max-3xs:px-1.5">
       <summary tabIndex={0} className="cursor-pointer py-3 font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
@@ -103,17 +105,19 @@ function CodexWorkGuide({ resume = false, settings, onCopy, describedBy, expires
             <GuideSettings key={settings} settings={settings} resume={resume} onCopy={onCopy}
               describedBy={describedBy} expiresAt={expiresAt} />
             <p>{t.codexProfileCheck}</p>
-            <p>{resume ? t.codexProfileResumeLogin : t.codexProfileStartLogin}</p>
-            <code className="block wrap-anywhere text-[0.8125rem]"><bdi>codex mcp login work_catalog</bdi></code>
+            {resume && <p>{t.codexProfileResumeEntry}</p>}
           </>
         ) : (
           <>
             <p>{resume ? t.codexWorkResumeSetup : t.codexWorkRequestSetup}</p>
-            <p>{t.codexWorkCheckAddress}</p>
-            <p>{t.codexWorkLogin}</p>
-            <code className="block wrap-anywhere text-[0.8125rem]"><bdi>codex mcp login &lt;name&gt;</bdi></code>
+            <p>{t.codexWorkEntry}</p>
           </>
         )}
+        <p>{t.codexWorkDirectory}</p>
+        <code className="block wrap-anywhere text-[0.8125rem]"><bdi>{`${command} get ${entry}`}</bdi></code>
+        <p>{t.codexWorkCheckAddress}</p>
+        <p>{t.codexWorkLogin}</p>
+        <code className="block wrap-anywhere text-[0.8125rem]"><bdi>{`${command} login ${entry}`}</bdi></code>
       </div>
     </details>
   );

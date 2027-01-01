@@ -558,6 +558,15 @@ async function checkRequestFacts(page, details, row, locale, labels, surface) {
     && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'Request detail must fit the viewport');
 }
 
+async function checkWorkCommands(details, entry) {
+  const commands = details.locator('code').filter({ hasText: 'codex mcp' });
+  assert.equal(await commands.count(), 2);
+  for (const [index, action] of ['get', 'login'].entries()) {
+    await checkReadableText(commands.nth(index),
+      `env CODEX_HOME="$HOME/Work Codex" codex mcp ${action} ${entry}`, `Work profile ${action}`);
+  }
+}
+
 async function checkWorkProfile(page, guide, requests, locale, width, phase) {
   const labels = requestLanguages[locale];
   const mobile = width === 320;
@@ -566,18 +575,18 @@ async function checkWorkProfile(page, guide, requests, locale, width, phase) {
   const before = requests.length;
   assert.equal(await details.count(), 1, 'Offer one optional work profile');
   await checkReadableText(summary, labels.work, 'Work profile heading');
-  assert.ok(await details.locator('code').isHidden());
+  assert.equal(await details.locator('code:visible').count(), 0);
   await activate(page, summary, mobile);
   const setup = details.locator('p').first();
   const instruction = await setup.innerText();
   assert.match(instruction, phase === 'first' ? labels.firstProfile : labels.sameProfile);
   await checkReadableText(setup, instruction, 'Work profile instruction');
-  await checkReadableText(details.locator('code'), 'codex mcp login <name>', 'Work profile command');
+  await checkWorkCommands(details, '"<name>"');
   await checkReadableText(guide.getByText(listing.requestEndpoint, { exact: true }), listing.requestEndpoint, 'Shared address');
   assert.equal(await guide.getByRole('button', { name: labels.copyAddress, exact: true }).count(), 1);
   if (process.argv[3]) await guide.screenshot({ path: join(process.argv[3], `work-profile-${phase}-${locale}-${width}.png`) });
   await activate(page, summary, mobile);
-  assert.ok(await details.locator('code').isHidden());
+  assert.equal(await details.locator('code:visible').count(), 0);
   assert.deepEqual(requests.slice(before).filter(path => path !== '/api/space'), []);
   if (!mobile) await page.keyboard.press('Shift+Tab');
 }
@@ -598,8 +607,7 @@ async function checkPreparedProfile(page, guide, requests, locale, width, phase,
   assert.match(await setup.innerText(), /0\.144\.5/);
   if (phase === 'first') assert.match(await setup.innerText(), /config\.toml/);
   await checkReadableText(details.locator('pre code'), expected, 'Standalone profile');
-  await checkReadableText(details.getByText('codex mcp login work_catalog', { exact: true }),
-    'codex mcp login work_catalog', 'Work entry command');
+  await checkWorkCommands(details, 'work_catalog');
   const label = phase === 'first' ? labels.copyProfile : labels.compareProfile;
   const copy = details.getByRole('button', { name: label, exact: true });
   await checkReadableText(copy, label, 'Copy work settings');
