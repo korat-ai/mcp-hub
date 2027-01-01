@@ -1,6 +1,9 @@
 """Controls for a single thread with two aliases, without processes or network."""
 
+from contextlib import contextmanager, nullcontext
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 import unittest
@@ -13,7 +16,7 @@ import runbooks_http
 
 
 class SameProfileTests(unittest.TestCase):
-    def scenario(self, fault=None, *, reverse=False, delayed=()):
+    def scenario(self, fault=None, *, reverse=False, delayed=(), shutdown=None):
         contract = runbooks_http.load_contract()
         tool = dict(contract["tool"], name=runbooks_http.TOOL)
         document = contract["result"]
@@ -255,7 +258,36 @@ class SameProfileTests(unittest.TestCase):
             self.assertTrue(injected.is_set(), f"Fault {fault} was not exercised")
             return
 
-        report = same.exercise(pair, rpc)
+        if shutdown is None:
+            report = same.exercise(pair, rpc)
+        else:
+            # Keep the real exercise and both run() checks. The process and fixture
+            # are in-memory doubles; the profile is a real temporary directory.
+            exercise = same.exercise
+
+            def finish_exercise(*args, **kwargs):
+                result = exercise(*args, **kwargs)
+                if shutdown == "before-snapshot":
+                    # Extra request after exercise's last history verification.
+                    pair.boris.methods.append("tools/call")
+                return result
+
+            @contextmanager
+            def client(source, *, same_profile):
+                self.assertIs(source, pair.anna)
+                self.assertTrue(same_profile)
+                with TemporaryDirectory() as path:
+                    yield SimpleNamespace(rpc=lambda method, params, **_: rpc(method, params)), Path(path)
+                    if shutdown == "after-snapshot":
+                        # Late source evidence from a completed read changes the
+                        # activity snapshot without changing the method sequence.
+                        pair.boris.receipt = "late-receipt"
+
+            with patch.object(runbooks_http, "paired_fixture", return_value=nullcontext(pair)), \
+                    patch.object(check, "isolated_client", client), \
+                    patch.object(same, "exercise", finish_exercise):
+                report = same.run()
+            self.assertTrue(report["sameProfile"] and report["sameThread"])
         self.assertEqual(order, ["thread", "discover", "anna-1", "boris-1", "anna-2",
                                  "anna-3", "boris-2", "refresh", "boris-3"])
         self.assertEqual(report["documentsReceived"], 4)
@@ -264,6 +296,13 @@ class SameProfileTests(unittest.TestCase):
         self.assertEqual(pair.boris.call_tags, issued[check.SECOND_SERVER])
         self.assertEqual((pair.anna.calls, pair.anna.reads), (3, 2))
         self.assertEqual((pair.boris.calls, pair.boris.reads), (3, 3))
+
+    def test_run_checks_history_and_activity_after_exercise(self):
+        self.scenario(shutdown="clean")
+        for fault, diagnostic in (("before-snapshot", "complete connection history"),
+                                  ("after-snapshot", "Unexpected activity during shutdown")):
+            with self.subTest(fault=fault), self.assertRaisesRegex(check.CheckFailed, diagnostic):
+                self.scenario(shutdown=fault)
 
     def test_one_thread_and_both_listing_orders(self):
         for reverse in (False, True):

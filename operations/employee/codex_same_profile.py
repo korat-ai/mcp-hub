@@ -17,26 +17,44 @@ import runbooks_http
 
 
 def verify_pair(listing, titles, *, first_empty=False):
+    wire = json.dumps(listing)
+    require(all(marker not in wire for marker in (runbooks_http.load_contract()["result"]["marker"],
+                                                  "SYNTHETIC-CHECKLIST-v1")),
+            "Document returned during discovery.")
+    require(set(listing) <= {"data", "nextCursor"}, "Unexpected supplementary discovery data.")
     rows = listing["data"]
     names = (check.SERVER, check.SECOND_SERVER)
     require(listing.get("nextCursor") is None and isinstance(rows, list) and len(rows) == 2
             and {s["name"] for s in rows} == set(names), "Expected both configured names exactly once.")
+    expected_tool = {**runbooks_http.load_contract()["tool"], "name": runbooks_http.TOOL}
     for server in rows:
         name = server["name"]
+        require(set(server) <= {"name", "tools", "authStatus", "serverInfo", "resources", "resourceTemplates"}
+                and server.get("resources", []) == [] and server.get("resourceTemplates", []) == [],
+                "Unexpected supplementary discovery data.")
         check.verify_listing({**listing, "data": [server]}, server_name=name,
                              empty_title=titles[name] if first_empty and name == check.SERVER else None)
         info = server.get("serverInfo")
         require(isinstance(info, dict) and info.get("name") == "synthetic-runbooks"
                 and info.get("version") == "1" and info.get("title") == titles[name],
                 "Expected a fresh listing for this connection.")
+        require(info == {"name": "synthetic-runbooks", "version": "1", "title": titles[name],
+                         **{key: None for key in ("description", "icons", "websiteUrl") if key in info}},
+                "Unexpected supplementary discovery data.")
+        expected = {} if first_empty and name == check.SERVER else {runbooks_http.TOOL: expected_tool}
+        require(json.dumps(server["tools"], sort_keys=True) == json.dumps(expected, sort_keys=True),
+                "Unexpected tool definition.")
+
+
+def expected_history():
+    start = paired.DISCOVERY * 2
+    calls = ["tools/call"]
+    return start + calls * 3 + paired.DISCOVERY, start + calls * 2 + paired.DISCOVERY + calls
 
 
 def verify_history(pair):
     # Compare the entire history, including the gaps between intermediate checks.
-    start = paired.DISCOVERY * 2
-    calls = ["tools/call"]
-    expected = (start + calls * 3 + paired.DISCOVERY, start + calls * 2 + paired.DISCOVERY + calls)
-    for s, methods in zip((pair.anna, pair.boris), expected):
+    for s, methods in zip((pair.anna, pair.boris), expected_history()):
         require(s.valid and [m for m in s.methods if m != "ping"] == methods,
                 "Unexpected activity in the complete connection history.")
 
@@ -46,7 +64,7 @@ def activity(pair):
                   tuple(m for m in s.methods if m != "ping")) for s in (pair.anna, pair.boris))
 
 
-def exercise(pair, rpc):
+def exercise(pair, rpc, *, verify_second=None, receipts=None, discovery_titles=None):
     # These are two synthetic source slots. Both calls use the same installed
     # process, thread and tool. Only the locally configured server name differs.
     a, b = pair.anna, pair.boris
@@ -72,7 +90,9 @@ def exercise(pair, rpc):
     sent_a, sent_b = [], []
     first = check.bind_reader(rpc, a, thread, check.SERVER, sent_a)
     second = check.bind_reader(rpc, b, thread, check.SECOND_SERVER, sent_b)
-    receipts = set()
+    if receipts is None:
+        receipts = set()
+    require(not receipts and not discovery_titles, "Expected an empty read history.")
 
     def record(s, count):
         require(s.valid and s.calls == s.reads == count and isinstance(s.receipt, str)
@@ -82,6 +102,8 @@ def exercise(pair, rpc):
     def read(s, count, result):
         record(s, count)
         require(isinstance(result, dict), "Expected a document from this connection.")
+        if s is b and verify_second is not None:
+            return verify_second(result, s.receipt)
         return check.verify_read(result, s.receipt, stamped=True)
 
     title, _ = read(a, 1, first())
@@ -132,6 +154,8 @@ def exercise(pair, rpc):
     require(a.reads == 2 and a.receipt == held and a.call_tags == sent_a
             and b.call_tags == sent_b and len(set(sent_a + sent_b)) == 6 and len(receipts) == 5,
             "Unexpected activity on the two connections.")
+    if discovery_titles is not None:
+        discovery_titles.update((*previous, a.last_empty_title, b.last_visible_title))
     return {"documentTitle": title, "documentsReceived": 4, "distinctSourceReads": len(receipts),
             "distinctHttpCalls": len(sent_a + sent_b), "firstRefused": True, "onlyFirstRelistedEmpty": True,
             "secondReadBeforeRefresh": True, "secondReadAfterRefresh": True}

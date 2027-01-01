@@ -65,6 +65,7 @@ class _Pair:
     empty_reply_sent: Event
     unavailable_reply_sent: Event
     restore_anna: Callable[[], _Evidence]
+    prepare_restart: Callable[[], None]
 
 
 def unique_object(pairs):
@@ -97,12 +98,23 @@ def paired_fixture(*, empty_held_reply=False, post_failure_call=False, withdraw_
                     stamp_lists=stamp_lists)
 
 
+def service_fixture():
+    """One local profile with an independent release checklist in its second slot."""
+    return _fixture(paired=True, empty_held_reply=True, post_failure_call=True,
+                    withdraw_after_refusal=True, stamp_lists=True, checklist=True)
+
+
 @contextmanager
 def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdraw_after_refusal=False,
-             stamp_lists=False):
+             stamp_lists=False, checklist=False):
     contract = load_contract()
     tool = {**contract["tool"], "name": TOOL}
     document = contract["result"]
+    sibling = {
+        "title": "Release checklist",
+        "marker": "SYNTHETIC-CHECKLIST-v1",
+        "document": "# Release checklist\n\nFixture: SYNTHETIC-CHECKLIST-v1\n\nThis document is read-only.",
+    }
     unavailable = {
         "isError": True,
         "content": [{"type": "text", "text": UNAVAILABLE}],
@@ -122,6 +134,7 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
     empty_reply_sent = Event()
     unavailable_reply_sent = Event()
     closing = Event()
+    restart_offsets = {}
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 3
@@ -312,8 +325,19 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                 if unavailable_call and not empty_reply_sent.is_set():
                     self.reject(400)
                     return
-                if (evidence.calls >= call_limit or
-                        request_id in (state.first_call_id, state.second_call_id)):
+                # A fresh process may reuse JSON-RPC IDs. The original source
+                # stays live, with one additional tagged request per slot.
+                restarted = checklist and evidence.calls == 3 and evidence.reader in restart_offsets
+                if restarted:
+                    unavailable_call = evidence.reader == "anna"
+                    retry_tag = meta.get(REQUEST_TAG)
+                    methods = [m for m in evidence.methods[restart_offsets[evidence.reader]:] if m != "ping"]
+                    if (methods != ["initialize", "notifications/initialized", "tools/list"] * 2 or
+                            not isinstance(retry_tag, str) or not retry_tag or retry_tag in evidence.call_tags):
+                        self.reject(400)
+                        return
+                elif (evidence.calls >= call_limit or
+                      request_id in (state.first_call_id, state.second_call_id)):
                     self.reject(400)
                     return
                 tag = meta.get(REQUEST_TAG)
@@ -326,7 +350,8 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                     evidence.reads += 1
                     evidence.receipt = "synthetic-read:" + secrets.token_urlsafe(24)
                     # A new _meta alone cannot distinguish replayed content.
-                    payload = {**document, "sourceReceipt": evidence.receipt} if paired else document
+                    selected = sibling if checklist and evidence.reader == "boris" else document
+                    payload = {**selected, "sourceReceipt": evidence.receipt} if paired else document
                     result = {
                         "content": [{"type": "text", "text": json.dumps(payload)}],
                         "structuredContent": payload,
@@ -394,8 +419,23 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
                     states["anna"] = primary
                     return primary.evidence
 
+            def prepare_restart():
+                # The driver verifies that the old process exited. The fixture records
+                # its boundary and requires two new complete discoveries before calls.
+                with original_anna.lock, original_boris.lock:
+                    a, b = original_anna.evidence, original_boris.evidence
+                    if (not checklist or closing.is_set() or restart_offsets or
+                            not unavailable_reply_sent.is_set() or not a.valid or not b.valid or
+                            (a.calls, a.reads, b.calls, b.reads, a.empty_listings, b.empty_listings) != (3, 2, 3, 3, 1, 0) or
+                            not original_anna.discovered or not original_boris.discovered or
+                            not a.first_list_sent.is_set() or not b.first_list_sent.is_set()):
+                        raise RuntimeError("Expected the completed original client scenario before restart.")
+                    for source in (a, b):
+                        restart_offsets[source.reader] = len(source.methods)
+                        source.first_list_sent.clear()
+
             result = _Pair(primary.evidence, original_boris.evidence, held, release, empty_reply_sent,
-                           unavailable_reply_sent, restore_anna)
+                           unavailable_reply_sent, restore_anna, prepare_restart)
         else:
             primary = _ReaderState(_Evidence(url, port))
             result = primary.evidence

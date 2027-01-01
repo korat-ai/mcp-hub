@@ -148,3 +148,31 @@ The driver controls and HTTP fixture tests also run on Linux without a CLI.
 ```sh
 python3 -IB -m unittest discover -v -s operations/employee
 ```
+
+## Two different documents after a client restart
+
+```sh
+python3 -IB operations/employee/codex_service_restart.py
+```
+
+Use the same temporary profile for two successive CLI processes. Each has
+two connections to one local address. Both offer `runbooks__get_runbook`
+with the same arguments. The first returns **Synthetic release rollback
+runbook** and the second returns **Release checklist**. The source stamps
+each copy. The check compares the entire text, structured result and receipt.
+
+The fixture withholds the next rollback document, sends an empty HTTP 404
+and explicitly refuses a separate call. The checklist must still work
+before and after refreshing the list in the original thread. The first
+process must stop before starting the second with the unchanged profile.
+Only the checklist should be listed there. The check requires separate complete
+startup and status discoveries for both names without new reads, each with a
+fresh fixture title. The fixture permits the two additional calls only after
+the completed old process and these two discoveries. The driver also checks a direct
+call by the known first name. Require another explicit refusal at the
+source with no read, then a fresh checklist. Across both processes expect
+eight HTTP calls, six source reads and five received documents.
+
+The labels select two synthetic services. Neither process signs in. This
+does not establish user permissions, renewal, automatic tool refresh or
+what a conversation in the desktop app would choose.
