@@ -130,6 +130,15 @@ export function InvitationDetails({ invitation, now, recipient, detailsId, assig
   );
 }
 
+function OrganizationIdLabel({ organizationId, id }: { organizationId: string; id?: string }) {
+  const t = useMessages(sharingMessages);
+  return (
+    <p id={id} className="wrap-anywhere text-xs text-muted-foreground">
+      {t.organizationId}: <bdi dir="ltr"><code>{organizationId}</code></bdi>
+    </p>
+  );
+}
+
 function EnableSharingForm({ spaceId, organizations, disabled, onAction }: {
   spaceId: string;
   organizations: Organizations;
@@ -138,11 +147,21 @@ function EnableSharingForm({ spaceId, organizations, disabled, onAction }: {
 }) {
   const t = useMessages(sharingMessages);
   const controlId = useId();
-  const [organization, setOrganization] = useState(organizations.length > 0 ? '' : 'new');
+  const initialChoice = organizations.length > 0 ? '' : 'new';
+  const [organization, setOrganization] = useState(initialChoice);
   const [name, setName] = useState('');
   const creating = organization === 'new';
   const selected = organizations.some(({ id }) => id === organization);
+  const showIds = organizations.length > 1;
+  const descriptionId = showIds && selected ? `${controlId}-org-id` : undefined;
   const valid = creating ? Boolean(name.trim()) : selected;
+
+  // A refreshed list can lose the selected option without remounting this form.
+  // Reset explicitly so the browser cannot display a different organization.
+  if (!creating && !selected && organization !== initialChoice) {
+    setOrganization(initialChoice);
+    setName('');
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -161,11 +180,14 @@ function EnableSharingForm({ spaceId, organizations, disabled, onAction }: {
         <div className="max-w-sm space-y-1.5">
           <label className="block font-medium" htmlFor={`${controlId}-org`}>{t.organization}</label>
           <select id={`${controlId}-org`} value={organization} onChange={(e) => setOrganization(e.target.value)}
-            className={inputClass} disabled={disabled} required>
+            aria-describedby={descriptionId} className={inputClass} disabled={disabled} required>
             <option value="" disabled>{t.selectOrganization}</option>
-            {organizations.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            {organizations.map(({ id, name }) => (
+              <option key={id} value={id}>{showIds ? `${name} · ${id}` : name}</option>
+            ))}
             <option value="new">{t.createOrganization}</option>
           </select>
+          {descriptionId && <OrganizationIdLabel id={descriptionId} organizationId={organization} />}
         </div>
       )}
       {creating && (
@@ -270,9 +292,12 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
           <SpaceIdLabel spaceId={space.spaceId} />
         </p>
         {organization && binding && !space.needsReset && <SpaceBindingLabel bindingId={binding.bindingId} />}
-        <p className="break-words text-muted-foreground">
-          {organization?.name ?? (space.organizationId ? t.organizationSharing : t.sharingOff)}
+        <p className="wrap-anywhere text-muted-foreground">
+          {organization ? <bdi>{organization.name}</bdi> : (space.organizationId ? t.organizationSharing : t.sharingOff)}
         </p>
+        {organizations.length > 1 && organization && binding && !space.needsReset && (
+          <OrganizationIdLabel organizationId={organization.id} />
+        )}
       </CardHeader>
       <CardContent className="space-y-4">
         {!space.organizationId ? (
