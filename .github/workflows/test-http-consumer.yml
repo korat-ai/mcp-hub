@@ -90,6 +90,7 @@ on:
       - 'operations/employee/action-transfer-inventory.sql'
       - 'operations/employee/action-history-size.sql'
       - 'operations/employee/observation-inventory.sql'
+      - 'operations/employee/request-transfers.sql'
       - 'sdks/conformance/runbooks-v1.json'
       - 'tests/Korat.Auth.Tests/**'
       - 'tests/Korat.Cloud.IntegrationTests/**'
