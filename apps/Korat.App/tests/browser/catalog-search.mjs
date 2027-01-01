@@ -402,6 +402,108 @@ async function checkReadableText(field, expected, label, reportCheck) {
   }), `${label} must be readable without clipping or hover`);
 }
 
+async function prepareWorkProfile(context, responses, first) {
+  responses[listingPath] = { ...listing, codexWorkProfile: {
+    cliVersion: '0.144.5', clientId: replacement.clientId, callbackPort: 45127,
+    ...(first ? {} : { requestId: replacement.id, requestVersion: replacement.version }),
+  } };
+  await context.addInitScript(() => {
+    window.copiedProfiles = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async value => { window.copiedProfiles.push(value); } },
+    });
+  });
+}
+
+async function exerciseLargeSharedInspector(browser, locale) {
+  const labels = requestLanguages[locale];
+  const backLabel = { en: 'Back to results', ru: 'Вернуться к результатам', es: 'Volver a los resultados' }[locale];
+  const context = await browser.newContext({ locale, viewport: { width: 320, height: 844 }, isMobile: true,
+    hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block' });
+  const failures = [], requests = [];
+  try {
+    const responses = { ...requestFixture };
+    await prepareWorkProfile(context, responses, false);
+    await mockRequests(context, responses, requestOrigin, requests, failures);
+    const page = await context.newPage();
+    const expectedUrl = requestOrigin + '/app/catalog';
+    observePage(page, expectedUrl, failures);
+    await page.goto(expectedUrl);
+    const service = page.getByRole('region', { name: labels.shared, exact: true })
+      .getByRole('button', { name: `${listing.name}, ${listing.spaceName}, ${labels.listingStatus}`, exact: true });
+    await service.waitFor();
+    const initialSize = await page.evaluate(() => {
+      const size = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      document.documentElement.style.fontSize = '200%';
+      return size;
+    });
+    await page.waitForFunction(size => Math.abs(parseFloat(getComputedStyle(document.documentElement).fontSize) / size - 2) < 0.001,
+      initialSize);
+    await page.evaluate(async () => { await document.fonts.ready; });
+    await activate(page, service, true);
+    const inspector = page.getByRole('region', { name: labels.details, exact: true });
+    const listingRequests = inspector.getByRole('region', { name: labels.listing, exact: true });
+    const back = inspector.getByRole('button', { name: backLabel, exact: true });
+    const resume = listingRequests.getByRole('button', { name: labels.resume, exact: true });
+    await resume.waitFor();
+    const checkFit = async (phase, ...blocks) => {
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(overflow <= 1, `${phase}: document overflows by ${overflow}px`);
+      for (const block of blocks) {
+        const overflow = await block.evaluate(element => element.scrollWidth - element.clientWidth);
+        assert.ok(overflow <= 1, `${phase}: internal panel overflows by ${overflow}px`);
+      }
+      await checkReadableText(back, backLabel, `${phase}: return to results`);
+      await checkReadableText(resume, labels.resume, `${phase}: resume disclosure`);
+    };
+    const card = inspector.locator(':scope > div');
+    await checkFit('Collapsed', inspector, card, listingRequests);
+    const badge = inspector.getByText(labels.listingStatus, { exact: true });
+    await checkReadableText(badge, labels.listingStatus, 'Listing status');
+    assert.ok(await badge.evaluate(el => el.getBoundingClientRect().right <= el.parentElement.getBoundingClientRect().right + 1),
+      'Listing status stays within the service card padding');
+    await activate(page, resume, true);
+    const guide = page.locator(`[id="${await resume.getAttribute('aria-controls')}"]`);
+    const copy = guide.getByRole('button', { name: labels.copyAddress, exact: true });
+    await copy.waitFor();
+    assert.equal(await resume.getAttribute('aria-expanded'), 'true');
+    await checkFit('Expanded', inspector, card, listingRequests, guide, copy.locator('..'));
+    await checkReadableText(copy, labels.copyAddress, 'Copy address');
+    await checkReadableText(guide.getByText(listing.requestEndpoint, { exact: true }), listing.requestEndpoint, 'Connection address');
+    const review = guide.getByText(labels.review);
+    await checkReadableText(review, await review.innerText(), 'Resume reference and deadline guidance');
+    await checkPreparedProfile(page, guide, requests, locale, 320, 'resume', '-large');
+    const profileCopy = guide.getByRole('button', { name: labels.compareProfile, exact: true });
+    await checkFit('Work settings', listingRequests, guide, profileCopy.locator('..'));
+    // A narrow copy button can fit the panel by putting each letter on its own line.
+    for (const control of [resume, copy, profileCopy]) {
+      const brokenWord = await control.evaluate(button => {
+        const text = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        for (let node = text.nextNode(); node; node = text.nextNode()) {
+          for (const word of node.data.matchAll(/\S+/g)) {
+            range.setStart(node, word.index);
+            range.setEnd(node, word.index + word[0].length);
+            if (new Set(Array.from(range.getClientRects(), rect => rect.top)).size > 1) return word[0];
+          }
+        }
+        return null;
+      });
+      assert.equal(brokenWord, null, `Button label splits the word "${brokenWord}"`);
+    }
+    await activate(page, back, true);
+    await inspector.waitFor({ state: 'hidden' });
+    await service.waitFor({ state: 'visible' });
+    assert.equal(page.url(), expectedUrl);
+    assert.ok(requests.includes(listingPath));
+    assert.deepEqual(failures, []);
+  } finally { await context.close(); }
+}
+
 async function checkDeadline(page, deadline, row, locale, surface) {
   const utcText = await page.evaluate(({ locale, expiresAt }) =>
     new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })
@@ -480,7 +582,7 @@ async function checkWorkProfile(page, guide, requests, locale, width, phase) {
   if (!mobile) await page.keyboard.press('Shift+Tab');
 }
 
-async function checkPreparedProfile(page, guide, requests, locale, width, phase) {
+async function checkPreparedProfile(page, guide, requests, locale, width, phase, suffix = '') {
   const labels = requestLanguages[locale];
   const details = guide.locator('details');
   const summary = details.locator('summary');
@@ -506,7 +608,7 @@ async function checkPreparedProfile(page, guide, requests, locale, width, phase)
   assert.deepEqual(await page.evaluate(() => window.copiedProfiles), [expected]);
   assert.equal(await guide.getByRole('button', { name: labels.copyAddress, exact: true }).count(), 1);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  if (process.argv[3]) await guide.screenshot({ path: join(process.argv[3], `prepared-${phase}-${locale}-${width}.png`) });
+  if (process.argv[3]) await guide.screenshot({ path: join(process.argv[3], `prepared-${phase}-${locale}-${width}${suffix}.png`) });
   assert.deepEqual(requests.slice(before).filter(path => path !== '/api/space'), []);
 }
 
@@ -646,18 +748,7 @@ async function exerciseServiceRequests(browser, locale, width, first = false, pr
     const responses = { ...requestFixture };
     const inboxPath = '/api/organization-sharing/service-requests';
     if (first) responses[inboxPath] = { ...responses[inboxPath], sent: [] };
-    if (prepared) {
-      responses[listingPath] = { ...listing, codexWorkProfile: {
-        cliVersion: '0.144.5', clientId: replacement.clientId, callbackPort: 45127,
-        ...(first ? {} : { requestId: replacement.id, requestVersion: replacement.version }),
-      } };
-      await context.addInitScript(() => {
-        window.copiedProfiles = [];
-        Object.defineProperty(navigator, 'clipboard', {
-          value: { writeText: async value => { window.copiedProfiles.push(value); } },
-        });
-      });
-    }
+    if (prepared) await prepareWorkProfile(context, responses, first);
     await mockRequests(context, responses, requestOrigin, requests, failures);
     const page = await context.newPage();
     observePage(page, expectedUrl, failures);
@@ -1310,6 +1401,12 @@ async function exerciseActionMetadata(browser, width, scale, separateTitles, fie
 const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'] });
 const failed = [];
 try {
+  for (const locale of Object.keys(requestLanguages)) {
+    const title = `Shared service details · ${locale} · 320px · 200% root font`;
+    console.log(title);
+    try { await exerciseLargeSharedInspector(browser, locale); }
+    catch (error) { failed.push(`${title}: ${error.message}`); }
+  }
   for (const locale of Object.keys(fieldLabels)) for (const [width, scale] of [[320, 200], [390, 100], [1280, 100]]) {
     const title = `Action fields · ${locale} · ${width}px · ${scale}% root font`;
     console.log(title);
