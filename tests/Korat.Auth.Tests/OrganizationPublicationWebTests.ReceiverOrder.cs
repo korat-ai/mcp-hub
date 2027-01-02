@@ -109,7 +109,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Null(stop.StartedAt);
             Assert.Null(stop.BlockedAt);
             Assert.Null(stop.DrainedAt);
-        }, pause);
+        }, pause, datedAccess: true);
     }
 
     private sealed class ReceiverStartPause : DbCommandInterceptor

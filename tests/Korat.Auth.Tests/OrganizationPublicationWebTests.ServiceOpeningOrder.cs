@@ -218,7 +218,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.False(await observer.Set<MemberBackendIntent>().AnyAsync(b => b.SessionId == session.Value, ct));
             Assert.Equal(backend ? 1L : 0L, await observer.Set<MemberOpeningCoverage>()
                 .Where(c => c.ActivationId == activation.Id).Select(c => c.HandleCount).SingleAsync(ct));
-        }, pause);
+        }, pause, datedAccess: true);
     }
 
     private static Func<DbContext, bool> MatchesOpeningWrite(bool backend, string handle, SessionId session) =>

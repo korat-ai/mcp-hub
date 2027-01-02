@@ -16,7 +16,7 @@ public sealed partial class OrganizationPublicationWebTests
 {
     private static Task WithActionHttpEntryAsync(bool telemetry, Func<ActionHttpEntry, Task> run,
         bool enabled = true, IInterceptor? readerObserver = null, Action<WebApplication>? beforeReaderEntry = null,
-        string? brokerUrl = null)
+        string? brokerUrl = null, bool datedAccess = false)
     {
         var routes = new RegisteredRunbookRoutes();
         var output = new ActionHttpOutputProbe();
@@ -40,7 +40,8 @@ public sealed partial class OrganizationPublicationWebTests
             using var colleague = await SignInAsync(writer, "colleague");
             using var client = CreateRenewalClient(reader);
             var (_, _, original, peer) = await ApproveRegisteredRunbooksAsync(
-                writer, reader, client, owner, reviewer, employee, colleague, clock, restrictedEmployee: true);
+                writer, reader, client, owner, reviewer, employee, colleague, clock, restrictedEmployee: true,
+                datedAccess: datedAccess);
             Assert.NotSame(writer.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
                 reader.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>());
             Assert.Equal(original.Opening.Pin.ServerId, peer.Opening.Pin.ServerId);

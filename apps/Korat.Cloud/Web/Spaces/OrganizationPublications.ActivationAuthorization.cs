@@ -79,7 +79,7 @@ internal sealed partial class OrganizationPublications
                     where a.Id == activation.Id && a.RevokedAt == null && a.ApprovedVersion == request.Version &&
                         r.Version == a.ApprovedVersion &&
                         a.AccountId == request.EmployeeId && a.AssignmentId == request.AssignmentId &&
-                        a.MemberGeneration == request.MemberGeneration && a.ExpiresAt == request.ExpiresAt &&
+                        a.MemberGeneration == request.MemberGeneration && a.ExpiresAt == activation.ExpiresAt &&
                         a.PathExpiresAt == activation.PathExpiresAt && a.IssuedAt == activation.IssuedAt &&
                         d.Approved && d.Revision == decision.Revision && d.AttemptId == decision.AttemptId &&
                         d.AccountId == request.EmployeeId && d.LoginId == request.EmployeeLoginId &&

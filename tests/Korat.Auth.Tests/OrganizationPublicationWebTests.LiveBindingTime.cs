@@ -13,6 +13,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             var command = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
             await CommitActivationAsync(first, member, command);
+            await DateIssuedAccessAsync(db);
             var (key, _, request) = await ReadLiveBindingKeyAsync(db, command);
             var deadline = request.ExpiresAt;
             clock.Now = deadline.AddTicks(-10); // PostgreSQL stores microseconds.
@@ -31,6 +32,7 @@ public sealed partial class OrganizationPublicationWebTests
         {
             var command = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
             await CommitActivationAsync(first, member, command);
+            await DateIssuedAccessAsync(db);
             var (key, _, request) = await ReadLiveBindingKeyAsync(db, command);
             var deadline = request.ExpiresAt;
             clock.Now = deadline.AddSeconds(-1);

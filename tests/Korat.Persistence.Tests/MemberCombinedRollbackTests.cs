@@ -34,7 +34,8 @@ public sealed partial class MemberActivationStorageTests
             Assert.Equal(1, await prior.Database.ExecuteSqlRawAsync(ordinary.Write));
 
             await using var current = factory.CreateDbContext();
-            await current.Database.MigrateAsync();
+            // The later rollback has its own check of access dates.
+            await current.Database.MigrateAsync(BeforeLastingAccess);
             var restored = await ChangeEnrollmentPolicyAsync(factory, activation, "serviceWide");
             var newDecision = await current.Set<MemberActionDecisionReceipt>().AsNoTracking()
                 .SingleAsync(r => r.Revision == restored);

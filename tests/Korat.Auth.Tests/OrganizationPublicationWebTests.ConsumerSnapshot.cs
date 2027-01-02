@@ -312,5 +312,5 @@ public sealed partial class OrganizationPublicationWebTests
             await registry.TerminateAllAsync();
             Assert.Equal("owner", Assert.Single(calls));
             Assert.Empty(await registry.ListAsync());
-        }, initialMigration: TransferMigration);
+        }, initialMigration: TransferMigration, datedAccess: true);
 }

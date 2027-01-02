@@ -40,7 +40,7 @@ public static class RecipientAssignmentInvalidation
         WHERE a."RevokedAt" IS NULL AND a."InvalidationCompletedAt" IS NULL
           AND r."Status" = 'approved' AND a."ApprovedVersion" = r."Version"
           AND a."AccountId" = r."EmployeeId" AND a."AssignmentId" = i."Id"
-          AND a."MemberGeneration" = r."MemberGeneration" AND a."ExpiresAt" = r."ExpiresAt"
+          AND a."MemberGeneration" = r."MemberGeneration" AND a."ExpiresAt" IN (r."ExpiresAt", 'infinity')
           AND i."RecipientId" = r."EmployeeId" AND i."RecipientLoginId" = r."EmployeeLoginId"
           AND i."MemberGeneration" = r."MemberGeneration" AND i."AcceptedAt" <= i."ClosedAt"
           AND a."IssuedAt" <= i."ClosedAt"

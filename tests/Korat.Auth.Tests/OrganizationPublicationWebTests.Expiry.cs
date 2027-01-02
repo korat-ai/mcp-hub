@@ -28,6 +28,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(1, await db.Set<MemberActivation>().Where(a => a.Id == activation.Id)
                     .ExecuteUpdateAsync(update => update.SetProperty(a => a.PathExpiresAt, activation.IssuedAt.AddMinutes(1))));
             }
+            else await DateIssuedAccessAsync(db);
             var issued = await db.Set<MemberActivation>().AsNoTracking().SingleAsync();
             var deadline = pathExpiresFirst ? issued.PathExpiresAt : issued.ExpiresAt;
             Assert.True(deadline < (pathExpiresFirst ? issued.ExpiresAt : issued.PathExpiresAt));
@@ -68,6 +69,9 @@ public sealed partial class OrganizationPublicationWebTests
             };
             var siblingCommand = await ApproveForActivationAsync(db, service, owner, member, siblingConsent, clock);
             var sibling = (await CommitActivationAsync(second, member, siblingCommand)).Activation;
+            await DateIssuedAccessAsync(db);
+            due = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == due.Id);
+            sibling = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == sibling.Id);
             Assert.True(due.ExpiresAt < sibling.ExpiresAt && due.ExpiresAt < sibling.PathExpiresAt);
             var grants = await db.Grants.AsNoTracking().ToDictionaryAsync(g => g.Id);
             Assert.Equal(grants[due.GrantId].ConsumerId, grants[sibling.GrantId].ConsumerId);

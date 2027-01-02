@@ -83,7 +83,7 @@ public sealed partial class OrganizationPublicationWebTests
                 (activation.RequestId, activation.ApprovedVersion, activation.AccountId, activation.AssignmentId));
             Assert.NotEqual(ownerBinding, activation.AuthorizationId);
             Assert.Equal(activation.GrantId, (await db.Grants.SingleAsync(g => g.MemberActivationId == activation.Id)).Id);
-            var confirmed = approval with { Confirmation = "confirmed" };
+            var confirmed = approval with { Confirmation = "confirmed", AccessUntilRevoked = true };
             Assert.Equal(confirmed, Assert.Single((await ReadRequestsAsync(employee)).Sent));
             Assert.Equal(confirmed, Assert.Single((await ReadRequestsAsync(manager)).Received));
             Assert.False(await db.Set<MemberSessionReceipt>().AnyAsync());

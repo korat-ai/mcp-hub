@@ -461,6 +461,10 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   </div>;
 }
 
+function Expiry({ grant, t }: { grant: EmployeeGrant; t: Messages }) {
+  return grant.expiresAt === null ? t.untilRevoked : <AccessReviewTime value={grant.expiresAt} />;
+}
+
 type IdentityName = 'employeeName' | 'clientName' | 'serviceName' | 'spaceName' | 'organizationName';
 type IdentityId = 'employeeId' | 'clientId' | 'serverId' | 'spaceId' | 'organizationId';
 
@@ -507,7 +511,7 @@ function GrantRow({ grant, page, t, onOpen }: { grant: EmployeeGrant; page: Empl
         <ContextField label={t.employee}><ListIdentity grant={grant} page={page} nameField="employeeName" idField="employeeId" /></ContextField>
         <ContextField label={t.organization}><ListIdentity grant={grant} page={page} nameField="organizationName" idField="organizationId" /></ContextField>
         <ContextField label={t.space}><ListIdentity grant={grant} page={page} nameField="spaceName" idField="spaceId" /></ContextField>
-        <ContextField label={t.expires}><AccessReviewTime value={grant.expiresAt} /></ContextField>
+        <ContextField label={t.expires}><Expiry grant={grant} t={t} /></ContextField>
       </dl>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
         <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">{t.grantId}<Reference value={compactGrantId(grant.grantId, page)} /></p>
@@ -549,7 +553,7 @@ function GrantContext({ grant, t }: { grant: EmployeeGrant; t: Messages }) {
     <Field label={t.employee}><bdi>{nameOf(grant.employeeName, grant.employeeId)}</bdi></Field>
     <Field label={t.organization}><bdi>{nameOf(grant.organizationName, grant.organizationId)}</bdi></Field>
     <Field label={t.space}><bdi>{nameOf(grant.spaceName, grant.spaceId)}</bdi></Field>
-    <Field label={t.expires}><AccessReviewTime value={grant.expiresAt} /></Field>
+    <Field label={t.expires}><Expiry grant={grant} t={t} /></Field>
   </dl>;
 }
 

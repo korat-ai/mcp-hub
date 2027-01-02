@@ -15,7 +15,8 @@ internal sealed record MemberRequestDto(Guid Id, Guid Version, string Status, Gu
     string? Confirmation,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WithdrawalCheck = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ConnectionAttemptRecorded = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? CanRevokeApproval = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? CanRevokeApproval = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AccessUntilRevoked = null);
 
 internal sealed partial class OrganizationPublications
 {
@@ -62,11 +63,14 @@ internal sealed partial class OrganizationPublications
         var readAt = clock.GetUtcNow();
         var requests = await db.Set<MemberServiceRequest>().AsNoTracking()
             .Where(r => r.EmployeeId == account && r.EmployeeLoginId == caller.LoginId &&
-                (r.RegistrationInvalidatedAt == null || (r.Status == "pending" || r.Status == "approved") && r.ExpiresAt > readAt)
+                (r.RegistrationInvalidatedAt == null || (r.Status == "pending" || r.Status == "approved") && (r.ExpiresAt > readAt ||
+                    db.Set<MemberActivation>().Any(a => a.RequestId == r.Id && a.RevokedAt == null &&
+                        a.ExpiresAt > readAt && a.PathExpiresAt > readAt)))
                 || r.OwnerId == account && r.OwnerLoginId == caller.LoginId && r.RegistrationInvalidatedAt == null)
             .OrderByDescending(r => r.SubmittedAt).ThenBy(r => r.Id).ToListAsync(ct);
         var applications = await RegistrationsAsync(db, requests.Select(r => r.ApplicationId).Distinct().ToArray(), ct);
-        var approvals = requests.Where(r => pilot != null && r.Status == "approved" && r.ExpiresAt > readAt &&
+        var access = await AccessDeadlinesAsync(db, [.. requests.Where(r => r.Status == "approved").Select(r => r.Id)], ct);
+        var approvals = requests.Where(r => pilot != null && r.Status == "approved" && HeldUntil(r, access) > readAt &&
                 r.RegistrationInvalidatedAt == null && pilot.Includes(r))
             .Select(r => r.Id).ToArray();
         var hints = await ConfirmationHintsAsync(db, approvals, null, ct);
@@ -106,7 +110,7 @@ internal sealed partial class OrganizationPublications
             visible.TryGetValue(r.PublicationId, out var target) && target.Authority.IsCurrent() &&
             applications.TryGetValue(r.ApplicationId, out var app) &&
             MatchRequest(r, app, new(r.Resource, r.RedirectDigest, r.OfflineAccess),
-                target.Authority, target.Selected, readAt) is { Approved: true }).ToDictionary(r => r.Id);
+                target.Authority, target.Selected, readAt, HeldUntil(r, access)) is { Approved: true }).ToDictionary(r => r.Id);
         var attempts = await RecordedConnectionAttemptsAsync(db, confirmed, readAt, ct);
         await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
         await tx.CommitAsync(ct);
@@ -121,9 +125,10 @@ internal sealed partial class OrganizationPublications
                 !MatchesPublication(request, target.Authority, target.Selected) || !target.Authority.IsCurrent()) continue;
             var now = clock.GetUtcNow();
             if (request.SubmittedAt > now) continue;
+            var held = HeldUntil(request, access);
             if (request.RegistrationInvalidatedAt != null)
             {
-                if (!result.RegistrationChanged && request.EmployeeId == account && request.ExpiresAt > now &&
+                if (!result.RegistrationChanged && request.EmployeeId == account && held > now &&
                     !replacements.Contains((request.PublicationId, request.ClientId, request.Resource, request.OfflineAccess)))
                     result = result with { RegistrationChanged = true };
                 continue;
@@ -131,7 +136,7 @@ internal sealed partial class OrganizationPublications
             if (!applications.TryGetValue(request.ApplicationId, out var app) || !app.Matches(request, out var callbackNumber)) continue;
             var selected = target.Selected;
             var listing = selected.Listing;
-            var status = request.ExpiresAt <= now && request.Status is "pending" or "approved" ? "expired" : request.Status;
+            var status = held <= now && request.Status is "pending" or "approved" ? "expired" : request.Status;
             var confirmation = status != "approved" || pilot == null ? null
                 : consumed.Contains(request.Id) ? "confirmed"
                 : hints.GetValueOrDefault(request.Id, "unavailable");
@@ -143,7 +148,8 @@ internal sealed partial class OrganizationPublications
                 confirmation, status == "withdrawn" ? checks.GetValueOrDefault(request.Id) : null,
                 confirmation == "confirmed" && now >= readAt && attempts.TryGetValue(request.Id, out var until) &&
                     now < until ? true : null,
-                CanRevokeApproval(caller, request, app, target.Authority, selected, now) ? true : null));
+                CanRevokeApproval(caller, request, app, target.Authority, selected, now, held) ? true : null,
+                status == "approved" && held == MemberActivation.UntilRevoked ? true : null));
         }
         if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(SharingFailure.Unauthenticated);
         return result;

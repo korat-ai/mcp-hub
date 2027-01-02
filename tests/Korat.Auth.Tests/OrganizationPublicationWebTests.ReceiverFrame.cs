@@ -127,7 +127,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             Assert.Equal(change != "expiry", await decision.WaitAsync(ct));
             Assert.False(await receiver.AdmitFrameAsync(session.Value, ct));
-        }, pause);
+        }, pause, datedAccess: change == "expiry");
     }
 
     private sealed class FrameDecisionPause : DbTransactionInterceptor

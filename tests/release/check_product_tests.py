@@ -52,6 +52,19 @@ OWNER_RECOVERY_CASES = (
     *(("OwnerRecoveryRequiresUnchangedValidSource", f'change: "{change}"')
       for change in ("definition", "replacement", "profile", "invalidated")),
 )
+LASTING_ACCESS_CASES = (
+    *(("ConfirmedAccessOutlivesItsRequestButALateConfirmationIsRefused", f"inTime: {in_time}")
+      for in_time in (True, False)),
+    *(("AccessUsedForAMonthEndsOnlyForThePersonWhoseApprovalIsRevoked", f'by: "{by}"')
+      for by in ("owner", "employee")),
+    "AccessSurvivesAMonthWithoutUseButTheAppNeedsANewApproval",
+    *(("AccessUntilRevokedStillEndsWithWhatItWasApprovedFor", f'change: "{change}"')
+      for change in ("publication withdrawn", "service changed", "assignment closed", "member paused",
+                     "registration changed")),
+    "ARepeatedRequestOrAnOldCommandCannotReplaceOrRestoreLastingAccess",
+    *(("TheExpirySweepEndsDatedAccessAndLeavesLastingAccessToItsOwner", f"revokedFirst: {first}")
+      for first in (False, True)),
+)
 MEMBER_PILOT_CASES = (
     *(("MemberPilotResumesAfterApprovalAndReadsTheReviewedSource",
        f"fixedOwnerUrl: {fixed}, implicitCallback: {implicit}")
@@ -231,6 +244,7 @@ PRODUCT_CASES = {
         *ASSIGNMENT_REMOVAL_CASES,
         *MEMBER_IMPACT_CASES,
         *OWNER_RECOVERY_CASES,
+        *LASTING_ACCESS_CASES,
         *MEMBER_PILOT_CASES,
         "MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions",
         "SharedMemberEntryOffersCodexConfigurationForEachReviewedPublication",

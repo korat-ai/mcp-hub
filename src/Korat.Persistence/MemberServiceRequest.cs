@@ -73,7 +73,8 @@ public sealed class MemberServiceRequest
                     "ExpiresAt" = "SubmittedAt" + interval '24 hours'
                     AND "Status" IN ('pending', 'approved', 'denied', 'withdrawn', 'expired')
                     AND ("Status" = 'withdrawn') = ("WithdrawnAt" IS NOT NULL)
-                    AND ("WithdrawnAt" IS NULL OR ("WithdrawnAt" >= coalesce("DecidedAt", "SubmittedAt") AND "WithdrawnAt" < "ExpiresAt"))
+                    AND ("WithdrawnAt" IS NULL OR ("WithdrawnAt" >= coalesce("DecidedAt", "SubmittedAt")
+                        AND ("WithdrawnAt" < "ExpiresAt" OR "DecidedAt" IS NOT NULL)))
                     AND ("DecidedAt" IS NULL) = ("DecidedBy" IS NULL)
                     AND ("DecidedAt" IS NULL) = ("ReviewedVersion" IS NULL)
                     AND ("DecidedAt" IS NULL OR ("DecidedBy" = "OwnerId" AND "DecidedAt" >= "SubmittedAt" AND "DecidedAt" < "ExpiresAt"))

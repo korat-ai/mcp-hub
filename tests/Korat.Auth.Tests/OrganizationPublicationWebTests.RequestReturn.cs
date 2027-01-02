@@ -406,7 +406,14 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(canActivate, row.Contains("value=\"member_activate\"", StringComparison.Ordinal));
         if (!canActivate)
             Assert.DoesNotContain("<input", row);
-        var time = Assert.Single(Regex.Matches(row, """<time\b[^>]*data-request-expiry[^>]*>"""));
+        var times = Regex.Matches(row, """<time\b[^>]*data-request-expiry[^>]*>""");
+        if (original is { Status: "consumed", AccessUntilRevoked: true })
+        {
+            Assert.Empty(times);
+            Assert.Contains("Access lasts until it is revoked.", text);
+            return;
+        }
+        var time = Assert.Single(times);
         var timestamp = Regex.Match(time.Value, "datetime=\"([^\"]+)\"").Groups[1].Value;
         Assert.Equal(original.ExpiresAt, DateTimeOffset.Parse(timestamp, CultureInfo.InvariantCulture));
     }

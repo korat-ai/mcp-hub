@@ -131,7 +131,7 @@ internal sealed partial class OrganizationPublications
         if (activation.Version == Guid.Empty || activation.ApprovedVersion != request.Version ||
             activation.AssignmentId != request.AssignmentId || activation.MemberGeneration != request.MemberGeneration ||
             activation.RevocationReason != null || activation.InvalidationCompletedAt != null ||
-            activation.ExpiresAt != request.ExpiresAt || activation.IssuedAt > started ||
+            !activation.LastsAsIssued(request) || activation.IssuedAt > started ||
             activation.IssuedAt < request.DecidedAt || started >= activation.ExpiresAt || started >= activation.PathExpiresAt ||
             saved.CreationDate != activation.IssuedAt.UtcDateTime || saved.Subject != request.EmployeeId.ToString("N") ||
             saved.Properties != MemberProperties(activation.Id) || saved.Scopes != JsonSerializer.Serialize(MemberScopes(request)) ||
@@ -174,7 +174,8 @@ internal sealed partial class OrganizationPublications
         var recipient = await authority.ForBoundRecipientAsync(request, ct);
         var now = clock.GetUtcNow();
         if (recipient is null || now < started || authority.CurrentUntil(now) is not { } directoryUntil ||
-            MatchRequest(request, registration, intent, authority, recipient, now) is not { Approved: true }) return null;
+            MatchRequest(request, registration, intent, authority, recipient, now, activation.ExpiresAt) is not { Approved: true })
+            return null;
 
         var service = await EvaluateBindingAsync(expected, request, activation, saved.Grant, authority, recipient,
             now, directoryUntil, ct);

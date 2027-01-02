@@ -167,8 +167,8 @@ with an explicit, exact registered callback. Keep all three sign-ins separate.
    revision, publication, execution mode, resource and scopes. When the app
    has several callbacks compare the registration-specific number as well.
    Approve after the original form expires. If the work sign-in has expired,
-   renew it and reopen the queue. The deadline stays fixed at 24 hours from
-   submission.
+   renew it and reopen the queue. The deadline to confirm stays fixed at
+   24 hours from submission.
 3. Refresh as the employee. Expect **Approved** without confirmation guidance.
    Choose **Withdraw request**, confirm, then refresh as the owner. Repeat
    with a new request and choose **Deny** instead. Verify no new client

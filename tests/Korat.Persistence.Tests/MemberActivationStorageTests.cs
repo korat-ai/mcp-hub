@@ -719,10 +719,11 @@ public sealed partial class MemberActivationStorageTests
         });
 
     private static (MemberActivation Activation, GrantRecord Grant, Guid OrganizationId) AddActivation(
-        KoratDbContext db, string service, bool revoked = false, Guid? organizationId = null)
+        KoratDbContext db, string service, bool revoked = false, Guid? organizationId = null,
+        DateTimeOffset? until = null)
     {
         var request = Request(service, organizationId);
-        var activation = Activation(request);
+        var activation = Activation(request, until);
         var grant = GrantRow(request, activation);
         if (revoked) Revoke(activation, grant);
         db.AddRange(request, Receipt(request, request.ConsentRevision), Receipt(request, activation.ConsentRevision),
@@ -776,11 +777,11 @@ public sealed partial class MemberActivationStorageTests
         AttemptId = receipt.AttemptId, StateDigest = new string('D', 64), ChallengeDigest = new string('0', 64)
     };
 
-    private static MemberActivation Activation(MemberServiceRequest request) => new()
+    private static MemberActivation Activation(MemberServiceRequest request, DateTimeOffset? until = null) => new()
     {
         RequestId = request.Id, ApprovedVersion = request.Version, ConsentRevision = Guid.NewGuid(),
         AssignmentId = request.AssignmentId, AccountId = request.EmployeeId, MemberGeneration = request.MemberGeneration,
-        IssuedAt = Now, ExpiresAt = request.ExpiresAt, PathExpiresAt = request.ExpiresAt,
+        IssuedAt = Now, ExpiresAt = until ?? request.ExpiresAt, PathExpiresAt = request.ExpiresAt,
         AuthorizationId = Guid.NewGuid().ToString("N"), GrantId = GrantId.New().Value
     };
 

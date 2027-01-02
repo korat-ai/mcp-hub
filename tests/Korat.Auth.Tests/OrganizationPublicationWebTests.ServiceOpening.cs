@@ -34,7 +34,7 @@ public sealed partial class OrganizationPublicationWebTests
     // Use the initial schema for issuance as well as both hosts. A later rollback
     // cannot cross a migration that has already recorded this activation as history.
     private static Task WithApprovedOpeningAsync(Func<ApprovedOpening, Task> run, IInterceptor? observer = null,
-        string? initialMigration = null) =>
+        string? initialMigration = null, bool datedAccess = false) =>
         WithRenewalHostsAsync(async (writer, reader, clock) =>
         {
             using var owner = await SignInAsync(writer, "owner");
@@ -53,6 +53,8 @@ public sealed partial class OrganizationPublicationWebTests
             {
                 var tokens = await ExchangeRenewalCodeAsync(client, await ConfirmRenewalAsync(browser, request));
                 AssertRenewalSuccess(tokens, offline: true);
+                if (datedAccess)
+                    await DateIssuedAccessAsync(read);
                 var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, request, true);
                 var entry = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
                 var pin = Assert.IsType<MemberServicePin>(entry.Member);

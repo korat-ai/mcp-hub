@@ -35,7 +35,8 @@ public sealed partial class OrganizationPublicationWebTests
                 request.MemberGeneration, DateTimeOffset.MaxValue);
             var expected = new LiveMemberBinding(key, activation.Version, consent.ApplicationVersion, consent.Request.Resource,
                 consent.Request.RedirectDigest, offline, request.BindingId, request.PublicationId,
-                request.SourceRevision, request.ExecutionBinding, request.Mode, approval, path, request.ExpiresAt);
+                request.SourceRevision, request.ExecutionBinding, request.Mode, approval, path,
+                MemberActivation.UntilRevoked);
 
             var before = await CaptureLiveBindingStoreAsync(db);
             Assert.Equal(expected, await ResolveLiveBindingForTestAsync(second, key));

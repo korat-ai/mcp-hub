@@ -92,6 +92,7 @@ public sealed partial class OrganizationPublicationWebTests
     [InlineData("grant consumer")]
     [InlineData("grant status")]
     [InlineData("path expiry")]
+    [InlineData("activation expiry")]
     [InlineData("candidate")]
     public Task LiveBindingRejectsOneInconsistentSavedFact(string change) =>
         WithActivationStoreAsync(async (db, service, owner, member, consent, clock, first, second) =>
@@ -131,6 +132,9 @@ public sealed partial class OrganizationPublicationWebTests
                 // Still in the future, so checking only expiry would pass.
                 "path expiry" => await activations.ExecuteUpdateAsync(update =>
                     update.SetProperty(a => a.PathExpiresAt, request.ExpiresAt)),
+                // Access ends with its request or lasts until it is revoked. Nothing issues another date.
+                "activation expiry" => await activations.ExecuteUpdateAsync(update =>
+                    update.SetProperty(a => a.ExpiresAt, request.ExpiresAt.AddHours(1))),
                 "candidate" => await db.Set<OrganizationPublication>().Where(p => p.Id == request.PublicationId)
                     .ExecuteUpdateAsync(update => update.SetProperty(p => p.CandidateId, Guid.NewGuid())),
                 _ => throw new ArgumentOutOfRangeException(nameof(change))

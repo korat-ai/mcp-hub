@@ -71,7 +71,7 @@ public sealed partial class OrganizationPublicationWebTests
                 var code = ReadRenewalCode(response, form, verifier);
                 Assert.Equal(new[] { (from, "GET"), (from, "POST"), (from, "GET"), (to, "POST") }, receipts.ToArray());
                 receipts.Clear();
-                var confirmed = approval with { Confirmation = "confirmed" };
+                var confirmed = approval with { Confirmation = "confirmed", AccessUntilRevoked = true };
                 Assert.Equal(confirmed, Assert.Single((await ReadRequestsAsync(member)).Sent, r => r.Id == approval.Id));
                 Assert.Equal(confirmed, Assert.Single((await ReadRequestsAsync(owner)).Received, r => r.Id == approval.Id));
                 return (confirmed, await ReadWebIssueAsync(survivor, confirmed, assignment, ct, code));

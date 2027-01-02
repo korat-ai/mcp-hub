@@ -37,7 +37,8 @@ internal sealed partial class OrganizationPublications
             previous.DecidedAt <= activation.IssuedAt && activation.IssuedAt <= now &&
             activation.ApprovedVersion == previous.Version && activation.RevokedAt == null &&
             activation.AccountId == previous.EmployeeId && activation.AssignmentId == previous.AssignmentId &&
-            activation.MemberGeneration == previous.MemberGeneration && activation.ExpiresAt == previous.ExpiresAt &&
+            activation.MemberGeneration == previous.MemberGeneration &&
+            (activation.ExpiresAt == MemberActivation.UntilRevoked || activation.ExpiresAt == previous.ExpiresAt) &&
             activation.IssuedAt < activation.ExpiresAt && activation.IssuedAt < activation.PathExpiresAt &&
             publication.BindingId == previous.BindingId && publication.ServerId == previous.ServerId &&
             publication.RecipientId == previous.EmployeeId && publication.RecipientAssignmentId == previous.AssignmentId &&

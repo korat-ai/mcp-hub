@@ -149,6 +149,11 @@ public sealed partial class OrganizationPublicationWebTests
                     """);
             }
             var old = (await CommitActivationAsync(first, member, command)).Activation;
+            if (!registrationChanged)
+            {
+                await DateIssuedAccessAsync(db);
+                old = await db.Set<MemberActivation>().AsNoTracking().SingleAsync();
+            }
             var boundary = old.ExpiresAt;
             if (registrationChanged)
             {
@@ -185,7 +190,8 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(old.Id, live.MemberActivationId);
         });
 
-    private static async Task AssertRetiredAsync(KoratDbContext db, MemberActivation issued, string reason)
+    private static async Task AssertRetiredAsync(KoratDbContext db, MemberActivation issued, string reason,
+        Guid? revokedBy = null)
     {
         var retired = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == issued.Id);
         Assert.NotNull(retired.RevokedAt);
@@ -195,7 +201,7 @@ public sealed partial class OrganizationPublicationWebTests
         var grant = await db.Grants.AsNoTracking().SingleAsync(g => g.MemberActivationId == issued.Id);
         Assert.Equal(GrantStatus.Revoked, grant.Status);
         Assert.Equal(retired.RevokedAt, grant.RevokedAt);
-        Assert.Equal(issued.AccountId.ToString("N"), grant.RevokedByUserId);
+        Assert.Equal((revokedBy ?? issued.AccountId).ToString("N"), grant.RevokedByUserId);
         var auth = await db.Set<OpenIddictEntityFrameworkCoreAuthorization>().AsNoTracking()
             .SingleAsync(a => a.Id == issued.AuthorizationId);
         Assert.Equal(Statuses.Revoked, auth.Status);

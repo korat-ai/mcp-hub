@@ -294,11 +294,15 @@ public sealed class MemberConsentPageTests
     }
 
     [Theory]
-    [InlineData("en", "Connect", "Approved. Ready to connect.", "The app can renew access without you", "Callback number", "Request reference")]
-    [InlineData("ru", "Подключить", "Одобрено. Можно подключить.", "Приложение может продлевать доступ без вашего участия", "Номер адреса возврата", "Идентификатор запроса")]
-    [InlineData("es", "Conectar", "Aprobada. Ya puedes conectar el servicio.", "La aplicación puede renovar el acceso hasta esa fecha y hora", "Número de URL de retorno", "Referencia de la solicitud")]
+    [InlineData("en", "Connect", "Approved. Ready to connect.", "Access lasts until it is revoked.",
+        "After about two weeks without use, it needs a new request", "The connection lasts about an hour.", "Callback number", "Request reference")]
+    [InlineData("ru", "Подключить", "Одобрено. Можно подключить.", "Доступ действует до отзыва.",
+        "Примерно после двух недель без использования понадобятся новая заявка", "Подключение действует около часа", "Номер адреса возврата", "Идентификатор запроса")]
+    [InlineData("es", "Conectar", "Aprobada. Ya puedes conectar el servicio.", "El acceso dura hasta que se revoque.",
+        "Tras unas dos semanas sin uso, necesitará una nueva solicitud", "La conexión dura aproximadamente una hora", "Número de URL de retorno", "Referencia de la solicitud")]
     public void OneApprovalOffersLocalizedConfirmationWithTheValidatedPermissionsAndDeadline(
-        string language, string connect, string ready, string offlineWarning, string callback, string requestReference)
+        string language, string connect, string ready, string untilRevoked, string renewal, string noRenewal,
+        string callback, string requestReference)
     {
         const string account = """Employee <fixture>""";
         var app = new string('A', 290) + " & \"fixture\"";
@@ -332,7 +336,9 @@ public sealed class MemberConsentPageTests
             Assert.Contains("""<time datetime="2026-12-09T21:20:00.1234567Z" data-request-expiry>""", html);
             Assert.Contains("<code>korat:mcp</code>", html);
             Assert.Equal(requestedOffline, html.Contains("<code>offline_access</code>", StringComparison.Ordinal));
-            Assert.Equal(requestedOffline, activation.Contains(offlineWarning, StringComparison.Ordinal));
+            Assert.Contains(untilRevoked, activation);
+            Assert.Equal(requestedOffline, activation.Contains(renewal, StringComparison.Ordinal));
+            Assert.Equal(!requestedOffline, activation.Contains(noRenewal, StringComparison.Ordinal));
             Assert.Contains(OAuthFields, activation);
             Assert.Contains($"""name="__RequestVerificationToken" value="{WebUtility.HtmlEncode(Antiforgery)}" """, activation);
             Assert.Contains($"""name="korat_member_attempt" value="{WebUtility.HtmlEncode(activationAttempt)}" """, activation);
@@ -346,6 +352,7 @@ public sealed class MemberConsentPageTests
             var references = Regex.Matches(button, """aria-(?:labelledby|describedby)="([^"]+)"(?=\s|>)""")
                 .SelectMany(match => match.Groups[1].Value.Split(' '));
             Assert.Contains("publication-0-expiry", references);
+            Assert.Contains("publication-0-renewal", references);
             Assert.Contains("publication-0-request-ref", references);
             Assert.All(references, id => Assert.Single(Regex.Matches(html, $""" id="{Regex.Escape(id)}"(?=[ >])""")));
             Assert.Contains("""name="korat_member_attempt" value="normal-attempt" """, cancel);
@@ -408,7 +415,7 @@ public sealed class MemberConsentPageTests
         Assert.Contains("""name="submit" value="member_request" """, request);
         Assert.Contains("""name="submit" value="member_deny" """, request);
         Assert.Contains("""name="korat_publication" value="fixture-key-a" required""", request);
-        Assert.Contains("If the owner approves it, you’ll still need to confirm access.", request);
+        Assert.Contains("confirm access within that time. Confirmed access lasts until it is revoked.", request);
         Assert.DoesNotContain(" checked", request);
         Assert.DoesNotContain("korat_activation", request);
         Assert.DoesNotContain("activation-attempt", request);

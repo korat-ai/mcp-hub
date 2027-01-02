@@ -30,7 +30,8 @@ public sealed partial class OrganizationPublicationWebTests
         Guid OwnerId, string? OwnerName, string ClientId, string ClientName, string OrganizationName, string SpaceName,
         Guid PublicationId, Guid Revision, string Name, string Mode, DateTimeOffset ApprovedAt, string Resource,
         bool OfflineAccess, DateTimeOffset SubmittedAt, DateTimeOffset ExpiresAt, int? CallbackNumber, string? Confirmation = null,
-        string? WithdrawalCheck = null, bool? ConnectionAttemptRecorded = null, bool? CanRevokeApproval = null);
+        string? WithdrawalCheck = null, bool? ConnectionAttemptRecorded = null, bool? CanRevokeApproval = null,
+        bool? AccessUntilRevoked = null);
 
     private static async Task<Inbox> ReadRequestsAsync(Account account)
     {
@@ -232,10 +233,10 @@ public sealed partial class OrganizationPublicationWebTests
             var history = (await ReadRequestsAsync(employee)).Sent;
             Assert.Equal(2, history.Length);
             Assert.Contains(denied, history);
-            Assert.Equal(approved with { Confirmation = "confirmed" }, Assert.Single(history, row => row.Id == approved.Id));
+            Assert.Equal(approved with { Confirmation = "confirmed", AccessUntilRevoked = true }, Assert.Single(history, row => row.Id == approved.Id));
             Assert.Empty((await ReadRequestsAsync(peer)).Sent);
             var consumed = await ReadReturnPageAsync(browser, ConsentUrl());
-            AssertReturnRow(consumed, approved with { Status = "consumed" }, "This approval has already been used.");
+            AssertReturnRow(consumed, approved with { Status = "consumed", AccessUntilRevoked = true }, "This approval has already been used.");
             AssertRequestIdAbsent(consumed, denied.Id);
             Assert.DoesNotContain("value=\"member_activate\"", consumed);
             Assert.DoesNotContain("value=\"member_request\"", consumed);

@@ -11,10 +11,11 @@ namespace Korat.Cloud.Web.Spaces;
 
 // The browser sees only this projection. Never return a service snapshot,
 // application registration, authorization, receipt or connection descriptor.
+// Access without an expiry date lasts until it is revoked.
 internal sealed record EmployeeGrantDto(Guid ActivationId, string GrantId, Guid EmployeeId, string? EmployeeName,
     string ClientId, string ClientName, Guid OrganizationId, string OrganizationName, string SpaceId, string SpaceName,
     string ServerId, string ServiceName, Guid PublicationId, Guid ExecutionBinding, string Mode,
-    DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt)
+    DateTimeOffset IssuedAt, DateTimeOffset? ExpiresAt)
 {
     public override string ToString() => nameof(EmployeeGrantDto);
 }
@@ -136,7 +137,8 @@ internal sealed partial class OrganizationPublications
             grants.Add(new(row.Id, row.GrantId, row.AccountId, recipient.AccountName,
                 row.ClientId, EfOrganizationSharing.DisplayLabel(verified.ClientName, row.ClientId) ?? row.ClientId,
                 recipient.Review.Service.Organization.Value, listing.OrganizationName, row.SpaceId, listing.SpaceName,
-                row.ServerId, listing.Name, binding.PublicationId, binding.ExecutionBinding, binding.Mode, row.IssuedAt, expires));
+                row.ServerId, listing.Name, binding.PublicationId, binding.ExecutionBinding, binding.Mode, row.IssuedAt,
+                expires == MemberActivation.UntilRevoked ? null : expires));
             if (exactRead)
                 (list, candidate) = await ReadEmployeeListEvidenceAsync(db, verified.Service, row.IssuedAt, started, ct);
         }

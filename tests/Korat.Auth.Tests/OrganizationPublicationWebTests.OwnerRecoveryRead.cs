@@ -129,7 +129,8 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<(Guid Organization, McpServer Source, RegisteredRunbookApproval Employee, RegisteredRunbookApproval Peer)>
         ApproveRegisteredRunbooksAsync(WebApplication writer, WebApplication reader, HttpClient client,
-            Account owner, Account reviewer, Account employee, Account peer, ReviewClock clock, bool restrictedEmployee = false)
+            Account owner, Account reviewer, Account employee, Account peer, ReviewClock clock, bool restrictedEmployee = false,
+            bool datedAccess = false)
     {
         var space = await EnableAsync(owner);
         var review = await InviteAsync(owner, space, reviewer);
@@ -139,9 +140,9 @@ public sealed partial class OrganizationPublicationWebTests
         var publication = await PublishForRenewalAsync(owner, reviewer, review, assignment, source.Id.Value);
         var peerPublication = await PublishForRenewalAsync(owner, reviewer, review, peerAssignment, source.Id.Value);
         var primary = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, employee, publication, clock,
-            () => CloseRegisteredAssignmentAsync(owner, assignment), restrictedEmployee);
+            () => CloseRegisteredAssignmentAsync(owner, assignment), restrictedEmployee, datedAccess: datedAccess);
         var independent = await ApproveRegisteredRunbookAsync(writer, reader, client, owner, peer, peerPublication, clock,
-            () => CloseRegisteredAssignmentAsync(owner, peerAssignment));
+            () => CloseRegisteredAssignmentAsync(owner, peerAssignment), datedAccess: datedAccess);
         return (space.OrganizationId!.Value, source, primary, independent);
     }
 
@@ -158,15 +159,21 @@ public sealed partial class OrganizationPublicationWebTests
 
     private static async Task<RegisteredRunbookApproval> ApproveRegisteredRunbookAsync(
         WebApplication writer, WebApplication reader, HttpClient client, Account owner, Account member,
-        Guid publicationId, ReviewClock clock, Func<Task> close, bool restricted = false, string clientId = ConsentClientId)
+        Guid publicationId, ReviewClock clock, Func<Task> close, bool restricted = false, string clientId = ConsentClientId,
+        bool datedAccess = false)
     {
         using var browser = ConsentBrowser(writer, member);
         var request = await RequestRenewalApprovalAsync(browser, owner, member, publicationId, offline: true, clientId: clientId,
             approve: restricted ? request => ApproveEnrolledActionRequestAsync(writer.Services, owner, request) : null);
         var tokens = await ExchangeRenewalCodeAsync(client, await ConfirmRenewalAsync(browser, request), clientId);
         AssertRenewalSuccess(tokens, offline: true);
+        await using var db = Database(writer);
+        if (datedAccess)
+            await DateIssuedAccessAsync(db);
         var binding = await ValidateRenewalMemberAsync(reader, tokens.Access!, request, accessOffline: true);
         var principal = await AssertMemberEntryAsync(reader, tokens.Access!, binding, owner.Id);
+        if (datedAccess && restricted)
+            await DateIssuedActionChoiceAsync(db, Assert.IsType<MemberServicePin>(principal.Member));
         var opening = await RegisteredOwnerRecoveryOpeningAsync(reader, principal, clock, close);
         return new(tokens, principal, opening, request.Id, request.PublicationId);
     }

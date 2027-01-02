@@ -87,10 +87,11 @@ internal sealed partial class OrganizationPublications
             if (!requests.Any()) continue;
             if (requests.Count() > 1) throw new SharingRejected(Conflict);
             var request = requests.Single();
-            if (request.ExpiresAt <= now) continue;
+            var until = HeldUntil(request, candidates.Access);
+            if (until <= now) continue;
             // A live row still holds the unique slot. A clock mismatch or an
             // inconsistent decision must not offer a duplicate send.
-            var match = MatchRequest(request, candidates.Registration, lookup.Intent, authority, resource, now)
+            var match = MatchRequest(request, candidates.Registration, lookup.Intent, authority, resource, now, until)
                 ?? throw new SharingRejected(Conflict);
             matches.Add(publicationId, match);
         }

@@ -50,7 +50,7 @@ public sealed partial class OrganizationPublicationWebTests
             // Submit the colleague's original enabled form, without another GET.
             using var accepted = await PostConsentAsync(peerBrowser, peerForm.Submit("member_activate", null));
             var callback = ReadRenewalCode(accepted, peerForm, peerVerifier);
-            var confirmed = retained with { Confirmation = "confirmed" };
+            var confirmed = retained with { Confirmation = "confirmed", AccessUntilRevoked = true };
             Assert.Equal(confirmed, Assert.Single((await ReadRequestsAsync(peer)).Sent));
             Assert.Equal(confirmed, Assert.Single((await ReadRequestsAsync(owner)).Received));
             Assert.Empty((await ReadRequestsAsync(employee)).Sent);
@@ -91,7 +91,7 @@ public sealed partial class OrganizationPublicationWebTests
             // Both original pages were read before the first employee submits.
             using var acceptedFirst = await PostConsentAsync(employeeBrowser, firstForm.Submit("member_activate", null));
             var firstCallback = ReadRenewalCode(acceptedFirst, firstForm, firstVerifier);
-            var confirmedFirst = first with { Confirmation = "confirmed" };
+            var confirmedFirst = first with { Confirmation = "confirmed", AccessUntilRevoked = true };
 
             Assert.Equal(confirmedFirst, Assert.Single((await ReadRequestsAsync(employee)).Sent));
             Assert.Equal(second, Assert.Single((await ReadRequestsAsync(peer)).Sent));
@@ -113,7 +113,7 @@ public sealed partial class OrganizationPublicationWebTests
             // The second employee uses the original form and browser session.
             using var acceptedPeer = await PostConsentAsync(peerBrowser, peerForm.Submit("member_activate", null));
             var peerCallback = ReadRenewalCode(acceptedPeer, peerForm, peerVerifier);
-            var confirmedPeer = second with { Confirmation = "confirmed" };
+            var confirmedPeer = second with { Confirmation = "confirmed", AccessUntilRevoked = true };
 
             Assert.Equal(confirmedFirst, Assert.Single((await ReadRequestsAsync(employee)).Sent));
             Assert.Equal(confirmedPeer, Assert.Single((await ReadRequestsAsync(peer)).Sent));

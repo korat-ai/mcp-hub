@@ -23,6 +23,8 @@ public sealed partial class OrganizationPublicationWebTests
             var approval = await ApproveConfirmationAsync(writer, owner, employee, browser, url);
             var memberTokens = await ExchangeRenewalCodeAsync(tokenClient, await ConfirmRenewalAsync(browser, approval));
             AssertRenewalSuccess(memberTokens, offline: true);
+            await using var db = Database(reader);
+            await DateIssuedAccessAsync(db);
             var binding = await ValidateRenewalMemberAsync(reader, memberTokens.Access!, approval, accessOffline: true);
             var access = await ValidateRenewalAccessAsync(reader, memberTokens.Access!, employee.Id, resource, offline: true);
             var accessDeadline = Assert.IsType<DateTimeOffset>(access.GetExpirationDate());
@@ -33,7 +35,6 @@ public sealed partial class OrganizationPublicationWebTests
             var ownerAuthorization = await ValidateRenewalOwnerAsync(reader, owner, resource, ownerTokens.Access!);
             Assert.NotEqual(ownerAuthorization, binding.Key.AuthorizationId);
 
-            await using var db = Database(reader);
             var issued = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == binding.Key.ActivationId);
             Assert.Equal(approval.ExpiresAt, issued.ExpiresAt);
             Assert.True(clock.Now < accessDeadline && accessDeadline < issued.ExpiresAt && issued.ExpiresAt < issued.PathExpiresAt);

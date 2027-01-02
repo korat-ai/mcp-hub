@@ -92,7 +92,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
             if (outcome is not ("expire" or "withdraw"))
                 await SaveActionPolicyAsync(card, card.WriterServices, edit, ct: ct);
-        }, readerObserver: gate, beforeReaderEntry: app => app.Use(async (context, next) =>
+        }, datedAccess: outcome == "expire", readerObserver: gate, beforeReaderEntry: app => app.Use(async (context, next) =>
         {
             if (outcome == "cancel" && context.Request.Headers[ActionHttpOutputProbe.Header] == "true")
                 context.RequestAborted = cancellation.Token;

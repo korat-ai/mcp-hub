@@ -8,7 +8,7 @@ import { RequestGrantReviewContext } from '@/account/employeeGrants';
 import type { RequestGrantReview, RequestGrantTarget } from '@/account/employeeGrants';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
-import { availableActions, connectionAttemptHint, confirmsOwnerRevocation, confirmsWithdrawal, forgetOwnerRevocationAttempt, markOwnerRevocationRejected, ownerRevocationAttemptsKey, OwnerRevocationCheckingContext, reconcileOwnerRevocationAttempts, rememberOwnerRevocationAttempt, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useOwnerRevocationAttempts, useServiceRequests, useWithdrawalReceipts, withdrawalCheckMessage, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { accessUntilRevoked, availableActions, connectionAttemptHint, confirmsOwnerRevocation, confirmsWithdrawal, forgetOwnerRevocationAttempt, markOwnerRevocationRejected, ownerRevocationAttemptsKey, OwnerRevocationCheckingContext, reconcileOwnerRevocationAttempts, rememberOwnerRevocationAttempt, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useOwnerRevocationAttempts, useServiceRequests, useWithdrawalReceipts, withdrawalCheckMessage, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -220,7 +220,7 @@ function employeeAppLabel(row: ServiceRequestDto) {
 }
 
 function canCheckPermission(row: ServiceRequestDto, accountId: string, now: number) {
-  // The approval and its activation share a deadline. Older inboxes omit the confirmation hint.
+  // An unconfirmed approval expires. Older inboxes omit the confirmation hint.
   return normalizeAccountId(row.ownerId) === accountId && requestStatus(row, now) === 'approved' && row.withdrawalCheck == null
     && (row.confirmation == null || row.confirmation === 'confirmed');
 }
@@ -827,7 +827,7 @@ function RequestFacts({ request, review, withdrawalMessage }: {
       <Fact label={t.revision}><Reference id={request.revision} /></Fact>
       <Fact label={t.reviewedAt}><AccessReviewTime value={request.approvedAt} /></Fact>
       <Fact label={t.submittedAt}><AccessReviewTime value={request.submittedAt} /></Fact>
-      <Fact label={t.expiresAt}><AccessReviewTime value={request.expiresAt} /></Fact>
+      <Fact label={t.expiresAt}>{accessUntilRevoked(request) ? t.accessUntilRevoked : <AccessReviewTime value={request.expiresAt} />}</Fact>
       <Fact label={t.scopes}>
         <Reference id="korat:mcp" />
         {request.offlineAccess && <Reference id="offline_access" />}

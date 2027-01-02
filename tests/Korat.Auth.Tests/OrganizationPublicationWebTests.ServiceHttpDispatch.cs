@@ -177,7 +177,7 @@ public sealed partial class OrganizationPublicationWebTests
             opening.Clock.Now = deadline;
             Assert.False(allowed());
             Assert.Null(await authority.CheckHttpDispatchAsync(session.Id, session.AgentConnectionId, target));
-        });
+        }, datedAccess: true);
 
     [Fact]
     public Task ServiceHttpDispatchLeaseRequiresTheFullLifetimeAndPreservesImmediateUse() =>
@@ -215,7 +215,7 @@ public sealed partial class OrganizationPublicationWebTests
                 owner.Id, owner.AgentConnectionId, target, reserveLease: true));
             Assert.False(ownerPermission.Employee);
             Assert.True(ownerPermission.CanSend());
-        });
+        }, datedAccess: true);
 
     [Fact]
     public Task ServiceHttpDispatchLeaseRequiresAuthorityThatCanReserveTime() =>

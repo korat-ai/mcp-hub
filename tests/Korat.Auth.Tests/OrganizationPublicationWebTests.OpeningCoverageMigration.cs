@@ -101,7 +101,7 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertResponseConstraintAsync(OpeningCoverageGuard, () =>
                 coverage.ExecuteUpdateAsync(s => s.SetProperty(c => c.HandleCount, 0L)));
             await PreserveAsync(2);
-        });
+        }, datedAccess: true);
 
     [Theory]
     [InlineData(false, false)]
@@ -178,6 +178,9 @@ public sealed partial class OrganizationPublicationWebTests
             var writer = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
             await using var observer = await second.GetRequiredService<IDbContextFactory<KoratDbContext>>()
                 .CreateDbContextAsync(ct);
+            var migrator = db.GetService<IMigrator>();
+            // Later rollbacks have their own checks. This one must do its own waiting.
+            await migrator.MigrateAsync(BeforeLastingAccessMigration, ct);
             await using var tx = await writer.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var staged = await StageActivationAsync(scope.ServiceProvider, member, command, ct);
             await writer.SaveChangesAsync(ct);
@@ -187,7 +190,6 @@ public sealed partial class OrganizationPublicationWebTests
                 (witness.ActivationId, witness.GrantId, witness.ActivationVersion, witness.HandleCount));
             Assert.False(await observer.Set<MemberOpeningCoverage>().AnyAsync(ct));
 
-            var migrator = db.GetService<IMigrator>();
             var rollback = migrator.MigrateAsync(TransferMigration, ct);
             try
             {

@@ -33,6 +33,7 @@ public sealed partial class OrganizationPublicationWebTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var ct = timeout.Token;
             await using var db = await dbs.CreateDbContextAsync(ct);
+            await DateIssuedAccessAsync(db, ct);
             var progress = db.Set<MemberInvalidationProgress>().AsNoTracking();
             Assert.Empty(await progress.ToListAsync(ct));
 

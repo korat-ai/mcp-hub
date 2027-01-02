@@ -1115,6 +1115,19 @@ describe('Returning to the registered app after approval', () => {
     expect(hints.queryByText(t.requestAgainInApp)).toBeNull();
   });
 
+  it('opens help for access confirmed until revoked after its request deadline', async () => {
+    const expiresAt = new Date(Date.now() - 86_400_000).toISOString();
+    const confirmed = request('approved', { confirmation: 'confirmed', accessUntilRevoked: true, expiresAt });
+    server.use(http.get(requestsPath, () => inbox([confirmed])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    await user.click(await hints.findByRole('button', { name: t.confirmedGuideTitle }));
+    expect(hints.getByText(t.confirmedAppRecovery)).toBeVisible();
+    const row = within(hints.getByTitle(confirmed.id).closest('li')!);
+    expect(row.getByText(requests.accessUntilRevoked)).toBeVisible();
+    expect(row.queryByText(requests.expired)).toBeNull();
+  });
+
   it('removes open confirmed help while refreshing and keeps replacement or unverified requests closed', async () => {
     const confirmed = request('approved', { confirmation: 'confirmed' });
     server.use(http.get(requestsPath, () => inbox([confirmed])));
@@ -2551,13 +2564,17 @@ describe('Returning to service instructions from an own approved request', () =>
   describe('View service from a confirmed request (#246)', () => {
     const viewService = { en: 'View service', ru: 'К сервису', es: 'Ver servicio' } as const;
 
-    it.each((['en', 'ru', 'es'] as const).flatMap(language => [false, true].map(mobile => ({ language, mobile }))))(
-      'returns to the matching confirmed request despite repeated names and a filter ($language, mobile=$mobile)',
-      async ({ language, mobile }) => {
+    it.each((['en', 'ru', 'es'] as const).flatMap(language => [false, true].flatMap(mobile =>
+      [false, true].map(afterDeadline => ({ language, mobile, afterDeadline })))))(
+      'returns to the matching confirmed request despite repeated names and a filter ($language, mobile=$mobile, afterDeadline=$afterDeadline)',
+      async ({ language, mobile, afterDeadline }) => {
         setLanguage(language);
         const messages = catalogMessages[language];
         const requestText = serviceRequestMessages[language];
-        const target = request('approved', { confirmation: 'confirmed', callbackNumber: 2, offlineAccess: true });
+        const target = request('approved', {
+          confirmation: 'confirmed', callbackNumber: 2, offlineAccess: true,
+          ...(afterDeadline && { accessUntilRevoked: true, expiresAt: new Date(Date.now() - 86_400_000).toISOString() }),
+        });
         const sameService = request('approved', {
           id: '44b00000-1111-4111-a111-111111111111', confirmation: 'confirmed',
           clientId: 'unrelated-registration',

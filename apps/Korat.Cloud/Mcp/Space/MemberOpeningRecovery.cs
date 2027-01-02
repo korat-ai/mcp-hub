@@ -243,7 +243,8 @@ internal sealed partial class MemberOpeningRecovery(IDbContextFactory<KoratDbCon
                             where a.Id == activationId && a.GrantId == grantId && r.OrganizationId == organizationId &&
                                 a.InvalidationCompletedAt == null &&
                                 a.AccountId == r.EmployeeId && a.AssignmentId == r.AssignmentId &&
-                                a.MemberGeneration == r.MemberGeneration && a.ExpiresAt == r.ExpiresAt &&
+                                a.MemberGeneration == r.MemberGeneration &&
+                                (a.ExpiresAt == MemberActivation.UntilRevoked || a.ExpiresAt == r.ExpiresAt) &&
                                 g.MemberActivationId == a.Id &&
                                 ((a.RevokedAt != null && g.Status == GrantStatus.Revoked && g.RevokedAt != null) ||
                                     closed.Contains(a.Id)) &&

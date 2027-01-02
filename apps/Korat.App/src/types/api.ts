@@ -392,6 +392,8 @@ export interface ServiceRequestDto {
   withdrawalCheck?: string;
   canRevokeApproval?: true;
   confirmation?: 'returnToApp' | 'confirmed' | 'otherConfirmed' | 'unavailable' | null;
+  /** The confirmed access outlives the request's own deadline. */
+  accessUntilRevoked?: true | null;
   connectionAttemptRecorded?: true | null;
   employeeId: string;
   employeeName: string | null;
@@ -555,7 +557,8 @@ export interface EmployeeGrant {
   executionBinding: string;
   mode: 'anonymousHttp' | 'localProfile';
   issuedAt: string;
-  expiresAt: string;
+  /** Null when the access lasts until it is revoked. */
+  expiresAt: string | null;
 }
 
 interface EmployeeGrantSnapshot {
