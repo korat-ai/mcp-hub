@@ -182,6 +182,118 @@ afterEach(() => {
   document.cookie = '__Host-XSRF-TOKEN=; Max-Age=0; path=/; Secure';
 });
 
+describe('employee registration references', () => {
+  const t = serviceRequestMessages.en;
+  const approved = request({ status: 'approved', confirmation: 'returnToApp',
+    clientId: 'synthetic-registration-A', resource: 'https://localhost/mcp' });
+  const historical = request({ ...approved, id: '44000000-1111-4111-a111-111111111112',
+    status: 'withdrawn', confirmation: null, clientId: 'synthetic-registration-a', clientName: 'Synthetic  Console' });
+
+  it.each([false, true])('continues the selected registration after reordering (both can continue = %s)', async both => {
+    const other = both ? request({ ...historical, status: 'approved', confirmation: 'returnToApp' }) : historical;
+    const fixture = renderRequests('sent', both ? [approved, other] : [other, approved]);
+    const listing = { id: approved.publicationId, name: approved.name, spaceName: approved.spaceName, mode: approved.mode };
+    server.use(
+      http.get('/api/catalog', () => HttpResponse.json({ accountId: employee,
+        owned: { spaceId: 'private-space', spaceName: 'Personal Space', services: [] },
+        shared: { status: 'ready', services: [listing] },
+      })),
+      http.get(`/api/organization-sharing/services/${approved.publicationId}/listing`, () => HttpResponse.json({
+        ...listing, accountId: employee, organizationName: approved.organizationName, revision: approved.revision,
+        approvedAt: approved.approvedAt, requestEndpoint: approved.resource,
+      })),
+    );
+    const card = await summary(sentHeading, approved.id);
+    expect(card.parentElement).not.toHaveAttribute('open');
+    expect(card).toHaveTextContent(employeeNextStep);
+    expect(within(card).getByText(approved.clientId)).toBeVisible();
+    expect(within(card).queryByText(other.clientId)).toBeNull();
+    expect(card).toHaveTextContent(t.client);
+    const checkOther = async () => {
+      const sibling = await summary(sentHeading, other.id);
+      expect(within(sibling).queryByText(approved.clientId)).toBeNull();
+      if (both) expect(within(sibling).getByText(other.clientId)).toBeVisible();
+      else expect(sibling).not.toHaveTextContent(t.client);
+    };
+    await checkOther();
+
+    fixture.response.sent = both ? [other, approved] : [approved, other];
+    await fixture.user.click(screen.getByRole('button', { name: t.refresh }));
+    expect(await summary(sentHeading, approved.id)).toHaveTextContent(approved.clientId);
+    await checkOther();
+    const reordered = await summary(sentHeading, approved.id);
+    const previous = both ? (await summary(sentHeading, other.id)).closest('li') : null;
+    expect(reordered.closest('li')?.previousElementSibling).toBe(previous);
+    await fixture.user.click(within(reordered).getByText(approved.clientId));
+    await fixture.user.click(within(reordered.parentElement!).getByRole('button', { name: t.continueInstructions }));
+    const guide = await screen.findByRole('button', { name: 'Resume in this app' });
+    await waitFor(() => expect(guide).toHaveFocus());
+    expect(within(guide.closest('li')!).getByTitle(approved.clientId)).toBeVisible();
+    expect(within(guide.closest('li')!).queryByTitle(other.clientId)).toBeNull();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('withholds the sent registration reference for other statuses and changed or stale guidance', async () => {
+    const cases: Partial<ServiceRequestDto>[] = [
+      { status: 'pending' }, { status: 'withdrawn' }, { confirmation: 'confirmed' },
+      { confirmation: 'unavailable' }, { confirmation: 'otherConfirmed' }, { confirmation: undefined },
+      { withdrawalCheck: 'completed' }, { expiresAt: new Date(Date.now() - 1_000).toISOString() },
+    ];
+    const rows = cases.map((fields, index) => request({ ...approved,
+      id: `44000000-1111-4111-a111-11111111112${index}`, ...fields }));
+    const fixture = renderRequests('sent', [approved, historical, ...rows]);
+    for (const row of [historical, ...rows]) {
+      expect(await summary(sentHeading, row.id)).not.toHaveTextContent(t.client);
+    }
+    expect(await summary(sentHeading, approved.id)).toHaveTextContent(t.client);
+    fixture.response.registrationChanged = true;
+    await fixture.user.click(screen.getByRole('button', { name: t.refresh }));
+    expect(await screen.findByText(t.registrationChanged)).toBeVisible();
+    expect(await summary(sentHeading, approved.id)).not.toHaveTextContent(t.client);
+    expect(await summary(sentHeading, approved.id)).not.toHaveTextContent(employeeNextStep);
+    fixture.response.registrationChanged = false;
+    await fixture.user.click(screen.getByRole('button', { name: t.refresh }));
+    expect(await summary(sentHeading, approved.id)).toHaveTextContent(t.client);
+    await act(async () => {
+      fixture.client.setQueryData(withdrawalReceiptsKey(employee), [approved]);
+    });
+    expect(await summary(sentHeading, approved.id)).not.toHaveTextContent(t.client);
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('removes a stale return instruction even if there is only one application', async () => {
+    const fixture = renderRequests('sent', [approved]);
+    const card = await summary(sentHeading, approved.id);
+    expect(card).toHaveTextContent(employeeNextStep);
+    expect(card).not.toHaveTextContent(t.client);
+    await fixture.user.click(card);
+    expect(within(card.parentElement!).getByRole('button', { name: t.continueInstructions })).toBeEnabled();
+
+    fixture.response.registrationChanged = true;
+    await fixture.user.click(screen.getByRole('button', { name: t.refresh }));
+    expect(await screen.findByText(t.registrationChanged)).toBeVisible();
+    const changed = await summary(sentHeading, approved.id);
+    expect(changed).not.toHaveTextContent(employeeNextStep);
+    await fixture.user.click(changed);
+    expect(within(changed.parentElement!).queryByText(t.continueInstructions)).toBeNull();
+
+    fixture.response.registrationChanged = false;
+    await fixture.user.click(screen.getByRole('button', { name: t.refresh }));
+    expect(await screen.findByText(employeeNextStep)).toBeVisible();
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('does not label duplicate requests for the same registration or distinct app names', async () => {
+    const sameRegistration = { ...historical, clientId: approved.clientId };
+    const distinctName = { ...historical, id: '44000000-1111-4111-a111-111111111113', clientName: 'Different Console' };
+    const fixture = renderRequests('sent', [approved, sameRegistration, distinctName]);
+    const card = await summary(sentHeading, approved.id);
+    expect(card).toHaveTextContent(employeeNextStep);
+    expect(card).not.toHaveTextContent(t.client);
+    expect(fixture.calls).toEqual([]);
+  });
+});
+
 describe('Space owner approval revocation', () => {
   const ownerAction = serviceRequestMessages.en.revoke;
   const newerVersion = '55000000-1111-4111-a111-111111111122';

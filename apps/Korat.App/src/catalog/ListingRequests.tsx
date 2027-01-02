@@ -121,7 +121,8 @@ export function ListingRequests({ state, now, onOpen, listing, onGuideAction, sh
             <ListingRequestRows rows={rows} now={now} onOpen={onOpen} listing={guideListing}
               target={target} targetButton={target ? targetButton : undefined}
               showConfirmedGuide={!instructionsTarget && verifiedHistory}
-              verifiedHistory={verifiedHistory} addressBlocked={state.registrationChanged || inconsistent} withdrawalReceipts={withdrawalReceipts} onGuideAction={onGuideAction} />
+              verifiedHistory={verifiedHistory} registrationChanged={state.registrationChanged} inconsistent={inconsistent}
+              withdrawalReceipts={withdrawalReceipts} onGuideAction={onGuideAction} />
           )}
           {canExplainNextStep && hasDenial && endpoint && rows.every(row => row.resource === endpoint) && (
             <p className="text-sm text-muted-foreground">{t.afterDenial}</p>
@@ -157,12 +158,13 @@ function compactReferences(ids: readonly string[]) {
   };
 }
 
-function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifiedHistory, showConfirmedGuide, onGuideAction, withdrawalReceipts, target, targetButton }: {
+function ListingRequestRows({ rows, now, onOpen, listing, registrationChanged, inconsistent, verifiedHistory, showConfirmedGuide, onGuideAction, withdrawalReceipts, target, targetButton }: {
   rows: readonly ServiceRequestDto[];
   now: number;
   onOpen: (request: ServiceRequestDto) => void;
   listing: SharedServiceListing;
-  addressBlocked: boolean;
+  registrationChanged: boolean;
+  inconsistent: boolean;
   verifiedHistory: boolean;
   showConfirmedGuide: boolean;
   withdrawalReceipts: readonly ServiceRequestDto[];
@@ -173,6 +175,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifi
   const detailsPrefix = useId();
   const t = useMessages(catalogMessages);
   const requests = useMessages(serviceRequestMessages);
+  const addressBlocked = registrationChanged || inconsistent;
   const clientReference = compactReferences(rows.map(row => row.clientId));
   const requestReference = compactReferences(rows.map(row => row.id));
   const endpoint = verifiedRequestEndpoint(listing);
@@ -220,8 +223,9 @@ function ListingRequestRows({ rows, now, onOpen, listing, addressBlocked, verifi
         const checkDescriptionId = `${detailsPrefix}-${row.id}-check`;
         const readDescriptionId = `${detailsPrefix}-${row.id}-read`;
         const recoveryDescriptionId = `${detailsPrefix}-${row.id}-recovery`;
-        const unverifiedResumeAddress = hint === 'employeeReturnToApp'
-          && listing.requestEndpoint !== undefined && !canResume;
+        // Older listings may omit the address. A changed registration still invalidates the return step.
+        const unverifiedResumeAddress = hint === 'employeeReturnToApp' && !canResume
+          && (registrationChanged || listing.requestEndpoint !== undefined);
         const guidance = receipt ? undefined : unverifiedResumeAddress ? t.resumeAddressUnverified
           : hint ? requests[hint]
           : status === 'pending' ? t.listingRequestPending
