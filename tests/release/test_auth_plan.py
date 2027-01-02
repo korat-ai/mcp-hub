@@ -119,6 +119,7 @@ class AuthPlanTests(unittest.TestCase):
             "SpaceSharingActorRollsBackFailedBindingWrites",
             "SpaceSharingActorReconcilesCommittedBindingAfterLostReply",
             "SpaceSharingActorRetriesAnUnavailableFirstLoadWithoutDirectWrite",
+            "SharingInvitationActorRejectsBlankSpaceKeysBeforeDispatch",
             "SharingInvitationActorRoutesCommandsAndRestoresAcceptedInvitation",
             "SharingInvitationActorRevokesOnlyTheSelectedAssignment",
             "SharingInvitationActorRetriesAnIncompleteInvitationReceipt",

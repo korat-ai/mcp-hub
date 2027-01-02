@@ -341,6 +341,7 @@ class EmployeeReportTests(unittest.TestCase):
             "SpaceSharingActorRollsBackFailedBindingWrites",
             "SpaceSharingActorReconcilesCommittedBindingAfterLostReply",
             "SpaceSharingActorRetriesAnUnavailableFirstLoadWithoutDirectWrite",
+            "SharingInvitationActorRejectsBlankSpaceKeysBeforeDispatch",
             "SharingInvitationActorRoutesCommandsAndRestoresAcceptedInvitation",
             "SharingInvitationActorRevokesOnlyTheSelectedAssignment",
             "SharingInvitationActorRetriesAnIncompleteInvitationReceipt",

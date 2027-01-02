@@ -29,11 +29,11 @@ internal static class SpaceBindingRegistration
         {
             reply = command switch
             {
-                EnableSharing e => ("enable", await client.GetGrain<ISpaceSharingGrain>(e.SpaceId)
+                EnableSharing e => ("enable", await Space(client, e.SpaceId)
                     .EnableAsync(proof, e.OperationId, e.OrganizationId, e.OrganizationName, ct)),
-                DisableSharing d => ("disable", await client.GetGrain<ISpaceSharingGrain>(d.SpaceId)
+                DisableSharing d => ("disable", await Space(client, d.SpaceId)
                     .DisableAsync(proof, d.OperationId, d.OrganizationId, d.BindingId, ct)),
-                InviteAccount i => ("invite", await client.GetGrain<ISpaceSharingGrain>(i.SpaceId)
+                InviteAccount i => ("invite", await Space(client, i.SpaceId)
                     .InviteAsync(proof, i.OperationId, i.OrganizationId, i.BindingId, i.RecipientId, ct)),
                 AnswerInvitation a => (a.Accept ? "accept" : "decline",
                     await client.GetGrain<ISharingInvitationGrain>(a.InvitationId)
@@ -65,6 +65,13 @@ internal static class SpaceBindingRegistration
             _ => throw new SharingRejected(SharingFailure.Unavailable)
         };
     }
+
+    // A blank route segment cannot identify a Space. Preserve the existing
+    // not-found response before Orleans validates its key. Never trim a real ID.
+    private static ISpaceSharingGrain Space(IClusterClient client, string spaceId) =>
+        string.IsNullOrWhiteSpace(spaceId)
+            ? throw new SharingRejected(SharingFailure.Unavailable)
+            : client.GetGrain<ISpaceSharingGrain>(spaceId);
 
     // Only an exact receipt may be used for the required audit event.
     private static bool Matches(SharingOperation command, SpaceSharingResult result) => command switch

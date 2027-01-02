@@ -15,6 +15,37 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationSharingWebTests
 {
     [Fact]
+    public Task SharingInvitationActorRejectsBlankSpaceKeysBeforeDispatch() => WithFreshDatabaseAsync(async connection =>
+    {
+        var probe = new SpaceSharingActivationProbe();
+        await using var cluster = SpaceSharingCluster(connection, probe);
+        await cluster.DeployAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        await using var app = await Host(connection, bindingCluster: cluster.Client);
+        using var owner = await Login(app, "owner");
+        using var guest = await Login(app, "guest");
+        var manager = await Overview(owner);
+        var recipient = await Overview(guest);
+        var active = await Enable(owner, manager);
+        await using var db = Factory(app).CreateDbContext();
+        var before = await SharingAuditCount(db);
+        var blank = Spaces("%20");
+        Assert.Equal(NotFound, await Send(owner, blank + "/enable",
+            new { manager.AccountId, operationId = Guid.NewGuid(), organizationName = "Other" }));
+        Assert.Equal(NotFound, await Send(owner, blank + "/disable",
+            new { manager.AccountId, operationId = Guid.NewGuid(), active.OrganizationId, active.BindingId }));
+        Assert.Equal(NotFound, await Send(owner, blank + "/invite",
+            Target(manager.AccountId, active, recipient.AccountId)));
+        Assert.Equal(NotFound, await Send(owner, Spaces("%20" + active.SpaceId) + "/invite",
+            Target(manager.AccountId, active, recipient.AccountId)));
+        Assert.Empty(probe.Activations(" ", nameof(ISpaceSharingGrain.EnableAsync)));
+        Assert.Empty(probe.Activations(" ", nameof(ISpaceSharingGrain.DisableAsync)));
+        Assert.Empty(probe.Activations(" ", nameof(ISpaceSharingGrain.InviteAsync)));
+        Assert.Equal(before, await SharingAuditCount(db));
+        Assert.Equal(active, Assert.Single((await Overview(owner)).OwnedSpaces));
+        Assert.Empty((await Overview(guest)).Received);
+    });
+
+    [Fact]
     public Task SharingInvitationActorRoutesCommandsAndRestoresAcceptedInvitation() => WithFreshDatabaseAsync(async connection =>
     {
         var probe = new SpaceSharingActivationProbe();

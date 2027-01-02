@@ -162,6 +162,7 @@ PRODUCT_CASES = {
         "SpaceSharingActorRollsBackFailedBindingWrites",
         "SpaceSharingActorReconcilesCommittedBindingAfterLostReply",
         "SpaceSharingActorRetriesAnUnavailableFirstLoadWithoutDirectWrite",
+        "SharingInvitationActorRejectsBlankSpaceKeysBeforeDispatch",
         "SharingInvitationActorRoutesCommandsAndRestoresAcceptedInvitation",
         "SharingInvitationActorRevokesOnlyTheSelectedAssignment",
         "SharingInvitationActorRetriesAnIncompleteInvitationReceipt",
