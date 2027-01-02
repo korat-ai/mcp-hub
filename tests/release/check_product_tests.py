@@ -50,6 +50,9 @@ MEMBER_PILOT_CASES = (
       for fixed in (False, True) for implicit in (False, True)),
     *(("MemberPilotTurnedOffKeepsOwnerAndStopsPendingEmployeeExchange", f"previouslyConnected: {connected}")
       for connected in (False, True)),
+    *(("MemberPilotOwnerRevocationWhileOffPreservesPeerOnEnable", f"alreadyConfirmed: {confirmed}")
+      for confirmed in (False, True)),
+    "MemberPilotKeepsOneConnectionWhenTwoScopeSetsAreApproved",
     "MemberPilotIsOffByDefaultEvenWithAllSupportingServices",
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding",
     *(("MemberPilotScopeFollowsTheSelectedSourceAndApplication", f'changed: "{field}"')

@@ -93,6 +93,10 @@ MEMBER_PILOT_EXPECTED = {
         "(previouslyConnected: False)",
         "(previouslyConnected: True)",
     ),
+    "MemberPilotOwnerRevocationWhileOffPreservesPeerOnEnable": (
+        "(alreadyConfirmed: False)", "(alreadyConfirmed: True)",
+    ),
+    "MemberPilotKeepsOneConnectionWhenTwoScopeSetsAreApproved": ("",),
     "MemberPilotIsOffByDefaultEvenWithAllSupportingServices": ("",),
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding": ("",),
     "MemberPilotScopeFollowsTheSelectedSourceAndApplication": (
