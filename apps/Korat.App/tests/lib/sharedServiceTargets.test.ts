@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SharedServiceWork, SharedServicesDto } from '@/types/api';
-import { missingRecoveryRoles, recoverWork, recoverySpace, resolveRecovery } from '@/account/sharedServiceTargets';
+import { approvedServerId, missingRecoveryRoles, recoverWork, recoveryIndex, recoverySpace, resolveRecovery } from '@/account/sharedServiceTargets';
 
 const owner = 'aa000000-1111-4111-a111-111111111111';
 const reviewer = 'bb000000-1111-4111-b111-111111111111';
@@ -30,6 +30,44 @@ function fixture() {
   };
   return { row, data };
 }
+
+describe('approved server in the owner overview', () => {
+  function approved() {
+    const { data, row } = fixture();
+    row.status = 'approved';
+    delete row.recovery;
+    const space = data.managed[0];
+    const source = space.sources[0];
+    const resolve = () => approvedServerId(data, owner, row, recoveryIndex(data, owner));
+    return { data, row, space, source, resolve };
+  }
+
+  it('uses the current local profile, never a retained server or a different account', () => {
+    const { data, row, source, resolve } = approved();
+    expect(resolve()).toBe(source.serverId);
+    expect(approvedServerId(data, reviewer, row, recoveryIndex(data, reviewer))).toBeUndefined();
+    for (const status of ['pending', 'assigned', 'rejected', 'stale'] as const) {
+      row.status = status;
+      expect(resolve()).toBeUndefined();
+    }
+  });
+
+  it.each<[string, (f: ReturnType<typeof approved>) => void]>([
+    ['duplicate Space binding', ({ data, space }) => data.managed.push({ ...space, sources: [] })],
+    ['duplicate publication', ({ data, row }) => data.work.push({ ...row })],
+    ['duplicate source revision', ({ space, source }) => space.sources.push({ ...source, serverId: 'other' })],
+    ['duplicate server', ({ space, source }) => space.sources.push({ ...source, sourceRevision: 'other' })],
+    ['missing server ID', ({ source }) => { source.serverId = ' '; }],
+    ['changed source version', ({ source }) => { source.sourceRevision = 'changed'; }],
+    ['changed mode', ({ source }) => { source.mode = 'anonymousHttp'; }],
+    ['changed profile', ({ source }) => { source.profileRevision = 'changed'; }],
+    ['missing local profile', ({ source, row }) => { source.profileRevision = row.profileRevision = null; }],
+  ])('omits the ID for a %s', (_, change) => {
+    const state = approved();
+    change(state);
+    expect(state.resolve()).toBeUndefined();
+  });
+});
 
 describe('owner recovery identity', () => {
   it('takes the service from the authorized source without relying on a retained label', () => {

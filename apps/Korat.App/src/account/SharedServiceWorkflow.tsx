@@ -152,7 +152,8 @@ function AssignmentForm({ space, sources, accountId, disabled, onConfirm, prepar
         <RoleSelect label={t.recipient} members={space.members} value={recipient} onChange={setRecipient} disabled={disabled}
           exclude={[publisherAccount, reviewerAccount]} />
       </div>
-      {source && <ServiceVersionDetails {...source} bindingId={space.bindingId} showMode />}
+      {source && <ServiceVersionDetails mode={source.mode} sourceRevision={source.sourceRevision}
+        profileRevision={source.profileRevision} bindingId={space.bindingId} showMode />}
       {!distinct && publisherAccount && reviewerAccount && recipientAccount && (
         <p role="alert" className="text-destructive">{t.distinctAccounts}</p>
       )}
@@ -197,15 +198,17 @@ function RoleSelect({ label, members, value, onChange, disabled, exclude, includ
   );
 }
 
-export function ServiceVersionDetails({ mode, sourceRevision, profileRevision, bindingId, publicationId, showMode }: ServiceVersion & {
+export function ServiceVersionDetails({ mode, sourceRevision, profileRevision, bindingId, publicationId, showMode, approvedServerId }: ServiceVersion & {
   bindingId?: string;
   publicationId?: string;
   showMode?: boolean;
+  approvedServerId?: string;
 }) {
   const t = useMessages(publicationMessages);
   return (
     <dl className="min-w-0 rounded-md border border-border bg-muted/35 px-3 py-2 text-xs space-y-2">
       {publicationId && <Detail label={t.publicationId} value={publicationId} />}
+      {approvedServerId && <Detail label={t.serverId} value={approvedServerId} />}
       <Detail label={t.sourceVersion} value={sourceRevision} />
       {mode === 'localProfile' && profileRevision && <Detail label={t.profileVersion} value={profileRevision} />}
       {showMode && <Detail label={t.executionMode} value={t[mode]} />}
@@ -314,9 +317,10 @@ export function RecoveryDetails({ selection }: { selection: RecoverySelection })
   );
 }
 
-export function SharedServiceWorkCard({ item, accountId, disabled, showReviewOwner, onConfirm, recovery }: WorkflowControls & {
+export function SharedServiceWorkCard({ item, accountId, disabled, showReviewOwner, onConfirm, recovery, approvedServerId }: WorkflowControls & {
   item: SharedServiceWork;
   showReviewOwner: boolean;
+  approvedServerId?: string;
   recovery?: { selection: RecoverySelection; target: ServiceTarget; canPrepare: boolean };
 }) {
   const t = useMessages(publicationMessages);
@@ -340,7 +344,7 @@ export function SharedServiceWorkCard({ item, accountId, disabled, showReviewOwn
         </dl>
       </CardHeader>
       <CardContent className="space-y-3">
-        <ServiceVersionDetails {...target} />
+        <ServiceVersionDetails {...target} approvedServerId={approvedServerId} />
         <ServiceRoleDetails roles={target.roles} accountId={accountId}
           spaceOwner={showReviewOwner ? reviewSpaceOwner(item, accountId) : undefined} />
         {item.status === 'pending' && item.canDecide && item.reviewerId === accountId && <ReviewChanges changes={item.reviewChanges} />}

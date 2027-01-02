@@ -93,6 +93,87 @@ afterEach(() => {
 });
 
 describe('Account → Team sharing → Services', () => {
+  it('shows the approved server for both recipients only on the matching owner cards', async () => {
+    const source = { serverId: 'synthetic/reviewed', sourceRevision, name: summary.name, mode: summary.mode };
+    const colleague = 'cc000002-1111-4111-c111-111111111111';
+    const members = [
+      { assignmentId: reviewerAssignmentId, accountId: reviewer },
+      { assignmentId: recipientAssignmentId, accountId: recipient },
+      { assignmentId: 'cc000003-1111-4111-c111-111111111111', accountId: colleague },
+    ];
+    const space = { bindingId, spaceName: summary.spaceName, members, sources: [source] };
+    const first = work({ status: 'approved', canWithdraw: true });
+    const second = { ...first, id: 'ff000002-1111-4111-f111-111111111111', recipientId: colleague };
+    const state = overview(owner, {
+      managed: [
+        { ...space, bindingId: otherBindingId, sources: [{ ...source, serverId: 'synthetic/other-space' }] },
+        { ...space, sources: [{ ...source, serverId: 'synthetic/other-version', sourceRevision: secondSourceRevision }, source] },
+      ],
+      work: [first, second],
+    });
+    server.use(http.get(path, () => HttpResponse.json(state)));
+    const { user } = renderServices();
+    for (const row of [first, second]) {
+      const card = within((await screen.findByText(row.id)).closest<HTMLElement>('[data-slot="card"]')!);
+      expect(card.getByText(row.recipientId)).toBeVisible();
+      expect(card.getByText('Server ID').nextElementSibling).toHaveTextContent(source.serverId);
+    }
+    expect(screen.queryByText(/synthetic\/other/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: `Withdraw ${summary.name}. Publication ID ${first.id}` }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(first.id)).toBeVisible();
+    expect(dialog.queryByText(source.serverId)).toBeNull();
+  });
+
+  it('hides the approved server while refreshing and when only the reviewer role remains', async () => {
+    const source = { serverId: 'synthetic/reviewed', sourceRevision, name: summary.name, mode: summary.mode };
+    const state = overview(owner, {
+      managed: [{ bindingId, spaceName: summary.spaceName, members: [], sources: [source] }],
+      work: [work({ status: 'approved', canWithdraw: true })],
+    });
+    let account = owner;
+    let hold = false;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    server.use(http.get(path, async () => {
+      if (hold) await pending;
+      return HttpResponse.json(account === owner ? state : overview(reviewer, {
+        work: [work({ status: 'approved', canWithdraw: true, name: 'Reviewed service' })],
+      }));
+    }));
+    const { client, user } = renderServices(() => account);
+    expect(await screen.findByText(source.serverId)).toBeVisible();
+    hold = true;
+    try {
+      await user.click(screen.getByRole('button', { name: 'Refresh services' }));
+      await waitFor(() => expect(screen.queryByText(source.serverId)).toBeNull());
+    } finally {
+      release();
+    }
+    expect(await screen.findByText(source.serverId)).toBeVisible();
+    let finishAccountRead!: () => void;
+    const accountRead = new Promise<void>(resolve => { finishAccountRead = resolve; });
+    server.use(http.get('/api/auth/me', async () => {
+      await accountRead;
+      return HttpResponse.json({
+        userId: reviewer, displayName: 'Reviewer', primaryEmail: 'reviewer@example.test',
+        providers: [], pendingEmailChange: null,
+      });
+    }));
+    const refresh = client.invalidateQueries({ queryKey: queryKeys.auth.me() });
+    try {
+      await waitFor(() => expect(screen.queryByText(source.serverId)).toBeNull());
+    } finally {
+      account = reviewer;
+      finishAccountRead();
+      await act(async () => { await refresh; });
+    }
+    expect(await screen.findByText('Reviewed service')).toBeVisible();
+    expect(screen.getByText(serviceId)).toBeVisible();
+    expect(screen.queryByText('Server ID')).toBeNull();
+    expect(screen.queryByText(source.serverId)).toBeNull();
+  });
+
   it('opens Services and assigns a pinned version to three explicitly chosen people', async () => {
     enableCsrf();
     const commands: unknown[] = [];
