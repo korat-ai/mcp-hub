@@ -1286,6 +1286,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         critical = [
             *((web, label) for label in ASSIGNMENT_ROWS),
             (web, "MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions"),
+            (web, "SharedMemberEntryOffersCodexConfigurationForEachReviewedPublication"),
             (proxy, 'EvictAsync_KeepsAChangeAndTheReplyOfTheRunningRequest'),
             (migration, 'ALinkSentBeforeAnUpdateOrARollbackStillWorks'),
             (concurrent, 'ConcurrentRequestsForOneMailboxKeepFirstPageAndReleaseLockBeforeDelivery'),

@@ -13,6 +13,7 @@ from check_product_tests import (
 
 PROFILE = "Korat.Auth.Tests.OrganizationWorkProfileTests"
 PROVISION = "Korat.Auth.Tests.UserProvisioningTests"
+MEMBER_ENTRY = "Korat.Auth.Tests.MemberEntryConfigurationTests"
 CONSENT = "Korat.Cloud.IntegrationTests.SpaceMcpOAuth.KoratAuthorizeConsentPageTests"
 GITHUB_SIGNIN = "Korat.Cloud.IntegrationTests.Auth.GitHubSigninFlowTests"
 PENDING_LINK = "Korat.Cloud.IntegrationTests.Auth.PendingLinkConfirmTests"
@@ -117,6 +118,35 @@ MEMBER_PILOT_EXPECTED = {
     "WorkSignInAfterOwnerRevocationKeepsOnlyTheColleagueApproval": ("",),
 }
 MEMBER_PILOT_ROWS = tuple(method + suffix for method, suffixes in MEMBER_PILOT_EXPECTED.items() for suffix in suffixes)
+MEMBER_ENTRY_ROWS = (
+    "ServiceEntryIsDisabledByDefault(enabled: null)",
+    'ServiceEntryIsDisabledByDefault(enabled: "false")',
+    "DisabledServiceEntryPreservesTheLegacyFixedScope(enabled: null)",
+    'DisabledServiceEntryPreservesTheLegacyFixedScope(enabled: "false")',
+    "ServiceEntryAcceptsMultipleServiceTargetsForOnlyTheSelectedClientAndCallback",
+    'ServiceEntryRequiresAnExactRegistrationAndSupportingSettings(key: "Organizations:MemberEntry:ClientId", value: null)',
+    'ServiceEntryRequiresAnExactRegistrationAndSupportingSettings(key: "Organizations:MemberEntry:ClientId", value: "another-client")',
+    'ServiceEntryRequiresAnExactRegistrationAndSupportingSettings(key: "Organizations:MemberEntry:RedirectUri", value: " ")',
+    'ServiceEntryRequiresAnExactRegistrationAndSupportingSettings(key: "Organizations:MemberEntry:RedirectUri", value: "https://CLIENT.example.test/oauth/callback")',
+    'ServiceEntryRequiresAnExactRegistrationAndSupportingSettings(key: "Organizations:MemberEntry:RedirectUri", value: "https://client.example.test/oauth/unregistered")',
+    'ServiceEntryRequiresAnExactRegistrationAndSupportingSettings(key: "Organizations:MemberHttpCoverageEnabled", value: "false")',
+    'ServiceEntryRequiresAnExactRegistrationAndSupportingSettings(key: "Organizations:MemberExpiryEnabled", value: "false")',
+    'ServiceEntryRequiresAnExactRegistrationAndSupportingSettings(key: "Organizations:MemberRecoveryEnabled", value: null)',
+    'ServiceEntryRequiresAnExactRegistrationAndSupportingSettings(key: "Organizations:MemberCompletionEnabled", value: "false")',
+    'ServiceEntryRequiresTheSameEnvironmentAsLegacyPilot(environment: "Development")',
+    'ServiceEntryRequiresTheSameEnvironmentAsLegacyPilot(environment: "Testing")',
+    "ServiceEntryCannotBeCombinedWithAnEnabledLegacyPilot",
+    'ServiceEntryRejectsLeftoverCustomerScopeSettings(key: "Organizations:MemberEntry:OrganizationId")',
+    'ServiceEntryRejectsLeftoverCustomerScopeSettings(key: "Organizations:MemberEntry:SpaceId")',
+    'ServiceEntryRejectsLeftoverCustomerScopeSettings(key: "Organizations:MemberEntry:ServerId")',
+    'ServiceEntryRejectsLeftoverCustomerScopeSettings(key: "Organizations:MemberEntry:SourceRevision")',
+    'ServiceEntryRejectsLeftoverCustomerScopeSettings(key: "Organizations:MemberPilot:OrganizationId")',
+    'ServiceEntryRejectsLeftoverCustomerScopeSettings(key: "Organizations:MemberPilot:SpaceId")',
+    'ServiceEntryRejectsLeftoverCustomerScopeSettings(key: "Organizations:MemberPilot:ServerId")',
+    'ServiceEntryRejectsLeftoverCustomerScopeSettings(key: "Organizations:MemberPilot:SourceRevision")',
+    "DisabledLegacyScopeDoesNotEnableServiceEntry",
+    "DisabledServiceEntryDoesNotBroadenAnInvalidLegacyPilot",
+)
 OWNER_RECOVERY_EXPECTED = {
     "RecoverExactlyOnePublicationAfterMemberPause": (
         '(role: "publisher", local: False)', '(role: "publisher", local: True)',
@@ -179,6 +209,7 @@ COMPLETION_RESPONSE_EXPECTED = {
 }
 REQUEST_CASES = (
     "MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions",
+    "SharedMemberEntryOffersCodexConfigurationForEachReviewedPublication",
     "MemberImpactCountsDistinctApprovedRecipientsAndPendingReviewsAcrossRoles",
     "MemberImpactExcludesReplacedWithdrawnInvalidatedAndUnsubmittedPublications",
     "MemberImpactDuringApprovalUsesOneSnapshotAndRefreshesBeforePause",
@@ -220,6 +251,8 @@ EMPLOYEE_ROWS = (
 def product_rows(name):
     if name in INTEGRATION_LOGIN_EXPECTED:
         yield from INTEGRATION_LOGIN_EXPECTED[name]
+    elif name == MEMBER_ENTRY:
+        yield from MEMBER_ENTRY_ROWS
     elif name in AUTH_LOGIN_EXPECTED:
         for method, count in AUTH_LOGIN_EXPECTED[name]:
             if count == 1:
@@ -286,6 +319,8 @@ class EmployeeReportTests(unittest.TestCase):
             if project == AUTH_PROJECT:
                 self.assertIn(f"{PROFILE} passed 56 cases", report)
                 self.assertIn(f"{PROVISION} passed 21 cases", report)
+                self.assertIn(f"{MEMBER_ENTRY} verified 27 required cases", report)
+                self.assertIn(f"{MEMBER_ENTRY} passed 27 cases", report)
                 expected = {row if isinstance(row, str) else f"{row[0]}({row[1]})"
                             for row in PRODUCT_CASES[PUBLICATION]}
                 self.assertTrue(set(EMPLOYEE_ROWS) <= expected)
@@ -367,7 +402,7 @@ class EmployeeReportTests(unittest.TestCase):
             self.verify(required)
 
     def test_every_login_and_employee_case_is_required_even_with_matching_totals(self):
-        for name in (PROFILE, PROVISION, *INTEGRATION_LOGIN_EXPECTED, PUBLICATION):
+        for name in (PROFILE, PROVISION, MEMBER_ENTRY, *INTEGRATION_LOGIN_EXPECTED, PUBLICATION):
             self.report(name)
             self.verify()
             for index, row in enumerate(list(self.results)):
@@ -385,7 +420,7 @@ class EmployeeReportTests(unittest.TestCase):
                     self.definitions.insert(index, test)
 
     def test_same_total_cannot_hide_a_substituted_employee_or_login_result(self):
-        for name in (PROFILE, PROVISION, *INTEGRATION_LOGIN_EXPECTED, PUBLICATION):
+        for name in (PROFILE, PROVISION, MEMBER_ENTRY, *INTEGRATION_LOGIN_EXPECTED, PUBLICATION):
             labels = list(product_rows(name))
             for index, label in enumerate(labels):
                 if name == PUBLICATION and label not in EMPLOYEE_ROWS:

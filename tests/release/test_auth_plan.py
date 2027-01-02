@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 from auth_plan import make_plan
 from check_product_tests import AUTH_PROJECT, PILOT_WEB_CLASS, SUITES
-from test_employee_reports import ASSIGNMENT_ROWS, MEMBER_PILOT_ROWS, PROFILE, product_rows
+from test_employee_reports import ASSIGNMENT_ROWS, MEMBER_ENTRY, MEMBER_ENTRY_ROWS, MEMBER_PILOT_ROWS, PROFILE, product_rows
 
 
 OTHER = f"{AUTH_PROJECT}.NatsUrlTests"
@@ -143,8 +143,8 @@ class AuthPlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 make_plan(rows)
 
-    def assert_required_web_scenarios(self, labels):
-        expected = [f"{PILOT_WEB_CLASS}.{label}" for label in labels]
+    def assert_required_scenarios(self, labels, name=PILOT_WEB_CLASS):
+        expected = [f"{name}.{label}" for label in labels]
         rows = [row for row in self.rows if row["DisplayName"] in expected]
         self.assertCountEqual([row["DisplayName"] for row in rows], expected)
         for victim in rows:
@@ -164,17 +164,20 @@ class AuthPlanTests(unittest.TestCase):
                         self.verify(part, results)
 
     def test_member_pilot_requires_the_selected_source_and_registration_across_restarts(self):
-        self.assert_required_web_scenarios(MEMBER_PILOT_ROWS)
+        self.assert_required_scenarios(MEMBER_PILOT_ROWS)
+
+    def test_member_entry_configuration_requires_every_reviewed_input(self):
+        self.assert_required_scenarios(MEMBER_ENTRY_ROWS, MEMBER_ENTRY)
 
     def test_reapproval_during_queued_removal_requires_all_three_paths(self):
-        self.assert_required_web_scenarios((
+        self.assert_required_scenarios((
             'ReapprovedReceiverDeliversWhileOriginalQueuedRemovalIsStillDraining(removal: "owner")',
             'ReapprovedReceiverDeliversWhileOriginalQueuedRemovalIsStillDraining(removal: "employee")',
             'ReapprovedReceiverDeliversWhileOriginalQueuedRemovalIsStillDraining(removal: "assignment")',
         ))
 
     def test_receiver_scenarios_cannot_be_omitted_or_replaced_by_a_duplicate(self):
-        self.assert_required_web_scenarios((
+        self.assert_required_scenarios((
             "ReceiverBrokerRestartWaitsForTheOriginalWriteAcrossRoutingTables",
             "ReceiverFrameChecksTheOriginalReceiverAndItsOwnBackendAcrossReapproval",
             *(f'ReceiverFrameOrdersAdmissionBeforeConcurrentCloseAndRechecksExpiry(change: "{change}")'
@@ -182,7 +185,7 @@ class AuthPlanTests(unittest.TestCase):
         ))
 
     def test_hosted_completion_requires_both_reapproval_timings_and_the_opt_in_control(self):
-        self.assert_required_web_scenarios((
+        self.assert_required_scenarios((
             "OwnerRevocationCompletionAfterRestartPreservesFreshApproval(reapproveBeforeCheckpoint: False)",
             "OwnerRevocationCompletionAfterRestartPreservesFreshApproval(reapproveBeforeCheckpoint: True)",
             "InvalidationCompletionHostedRequiresExplicitOptInAfterOwnerClosesAssignment(enabled: False)",
@@ -190,7 +193,7 @@ class AuthPlanTests(unittest.TestCase):
         ))
 
     def test_removal_confirmation_scenarios_cannot_be_omitted_or_replaced(self):
-        self.assert_required_web_scenarios((
+        self.assert_required_scenarios((
             *(f"PilotWorkerOnlyCompletesRemovalAfterReceiverConfirmationIsStored(failures: {failures})"
               for failures in (1, 2)),
             *(f"{method}(afterUpdate: {after_update})"
@@ -222,6 +225,9 @@ class AuthPlanTests(unittest.TestCase):
 
     def test_member_entry_requires_two_organizations_on_one_running_host(self):
         self.assert_required_web_fact("MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions")
+
+    def test_member_entry_requires_the_configuration_for_each_reviewed_publication(self):
+        self.assert_required_web_fact("SharedMemberEntryOffersCodexConfigurationForEachReviewedPublication")
 
     def assert_required_web_fact(self, method):
         fqn = f"{PILOT_WEB_CLASS}.{method}"
@@ -265,7 +271,7 @@ class AuthPlanTests(unittest.TestCase):
             'InvalidationCompletionResponseRequiresEveryConfirmationForAnOpeningWithoutABackend(last: "receiver")',
             'InvalidationCompletionResponseRequiresEveryConfirmationForAnOpeningWithoutABackend(last: "registration")',
         )
-        self.assert_required_web_scenarios(labels)
+        self.assert_required_scenarios(labels)
         for label in labels:
             victim, = [row for row in self.rows if row["DisplayName"] == f"{PILOT_WEB_CLASS}.{label}"]
             part, = [i for i, ids in enumerate(self.plan.parts) if victim["Id"] in ids]
