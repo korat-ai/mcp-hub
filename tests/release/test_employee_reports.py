@@ -143,6 +143,7 @@ ASSIGNMENT_EXPECTED = {
     "LiveDirectoryExpiryRemovalOrSuspensionAndRejoinNeverRestoreAnOldGeneration": (
         "(suspended: False)", "(suspended: True)",
     ),
+    "OwnerRegistersHttpsServiceAndSubmitsItForIndependentReviewOnRunningHub": ("",),
     "RestoringOldSourceAndReinvitingTheSameRecipientCannotRestorePriorApproval": ("",),
 }
 ASSIGNMENT_ROWS = tuple(method + suffix for method, suffixes in ASSIGNMENT_EXPECTED.items() for suffix in suffixes)
