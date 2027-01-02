@@ -91,6 +91,8 @@ on:
       - 'operations/employee/action-history-size.sql'
       - 'operations/employee/observation-inventory.sql'
       - 'operations/employee/pilot-setup.sql'
+      - 'operations/employee/check_pilot_setup.py'
+      - 'operations/employee/check-pilot-setup.psql'
       - 'operations/employee/request-transfers.sql'
       - 'sdks/conformance/runbooks-v1.json'
       - 'tests/Korat.Auth.Tests/**'
@@ -120,6 +122,9 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           global-json-file: global.json
+
+      - name: Check the employee setup command on PostgreSQL 16
+        run: python3 -B tests/release/check_pilot_setup_command.py --postgres-bin /usr/lib/postgresql/16/bin
 
       - name: Test publisher protocol, gateway and PostgreSQL persistence
         run: |

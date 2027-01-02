@@ -125,6 +125,40 @@ and the final `\i` line. A single match does not confirm the pair.
 \prompt 'Recipient account ID: ' recipient_id
 ```
 
+### Check both employees from a script
+
+An interactive query can return `f` with a successful psql exit code.
+Before enabling entry on a fresh installation, an operator can run the
+[read-only check](../../operations/employee/check_pilot_setup.py) with
+Python 3.11+ and psql 16 on PATH. Verify the target cluster independently
+and select the initialized database using your existing read-only libpq
+connection settings. Database OIDs are unique only within that cluster.
+
+Use a private input stream. Take the expected **new database OID** from
+the entry for the newly created database in the completed first-install
+journal. Stop if that entry is unavailable. Reading the expected value
+from the connection under test would defeat this check.
+
+Supply the OID followed by the ten values from the two-employee prompts
+above, in order. Use one nonempty UTF-8 line per value with an LF after
+each line, including the last. Use decimal digits for the OID and
+hyphenated UUIDs for the organization, revision, publications and recipients.
+Keep the two publication and recipient pairs distinct. Use the exact client
+and return address from the proposed profile. Supply plain values without
+labels, quotes or credentials. Do not put the input in a workflow dispatch,
+command arguments, logs or the repository. In the example, `private_input`
+points to a local file readable only by the operator.
+
+```sh
+python3 -IB operations/employee/check_pilot_setup.py < "$private_input"
+```
+
+Require exit code zero and exactly one output line, `setup_matches=t`.
+On any other result, stop and use the private interactive check above to
+review the inputs. The command checks the database OID before reading the
+two approvals and the app registration in one snapshot. It does not change
+settings, prove that the profile is loaded or establish a working sign-in.
+
 ### Enable on the prepared installation
 
 Use the approved restart procedure for the **same image and database**.
