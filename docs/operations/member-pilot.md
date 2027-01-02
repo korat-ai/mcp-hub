@@ -88,6 +88,11 @@ in [one database snapshot](../../operations/employee/pilot-setup.sql).
 An approval can be withdrawn between two separate checks. Use two distinct
 employees and their individual publication IDs from the owner's review.
 Both must share the same binding, source version and app settings.
+The check also requires the public app's registration to support the
+authorization and token endpoints, the authorization code grant, the code
+response type and the `korat:mcp` scope. A matching return address alone
+does not establish this. The query checks the registration for an initial
+connection. It does not sign anyone in or require refresh support.
 
 With existing read-only access, open a fresh private session from the
 repository root using `PSQL_HISTORY=/dev/null psql -X -v ON_ERROR_STOP=1`.

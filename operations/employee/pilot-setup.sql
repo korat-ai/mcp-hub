@@ -33,6 +33,10 @@ SELECT (
     WHERE a."ClientId" COLLATE "C" = :'client_id'
       AND a."ClientType" = 'public' AND a."ConsentType" = 'explicit'
       AND a."ConcurrencyToken" IS NOT NULL
+      -- Minimum for PermitsExchange(offline: false). Refresh is optional.
+      AND a."Permissions"::jsonb @> '["ept:authorization", "ept:token", "gt:authorization_code",
+                                       "rst:code", "scp:korat:mcp"]'::jsonb
+      AND NOT jsonb_path_exists(a."Permissions"::jsonb, '$[*] ? (@.type() != "string")')
       AND (a."Properties" IS NULL OR (jsonb_typeof(a."Properties"::jsonb) = 'object'
            AND NOT jsonb_exists(a."Properties"::jsonb, 'korat:dcr')))
       AND a."RedirectUris"::jsonb @> jsonb_build_array(:'redirect_uri'::text)

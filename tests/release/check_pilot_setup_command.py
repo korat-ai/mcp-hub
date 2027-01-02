@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -15,6 +16,14 @@ OPERATOR = Path(__file__).resolve().parents[2] / "operations/employee/check_pilo
 DATABASE = "pilot_fixture"
 READER = "pilot_fixture_reader"
 MISSING_DATABASE = "pilot_fixture_missing"
+REQUIRED_PERMISSIONS = (
+    "ept:authorization",
+    "ept:token",
+    "gt:authorization_code",
+    "rst:code",
+    "scp:korat:mcp",
+)
+REFRESH_PERMISSION = "gt:refresh_token"
 
 
 def fixture_id(number: int) -> str:
@@ -61,7 +70,7 @@ CREATE TABLE public."OrganizationSpaceBindings" (
 CREATE TABLE public."McpServers" ("Id" text, "SpaceId" text, "PublicationRevision" uuid);
 CREATE TABLE public."OpenIddictApplications" (
     "ClientId" text, "ClientType" text, "ConsentType" text, "ConcurrencyToken" text,
-    "Properties" text, "RedirectUris" text
+    "Properties" text, "RedirectUris" text, "Permissions" text
 );
 INSERT INTO public."OrganizationSpaceBindings"
 VALUES ('{binding}', '{values['space']}', '{values['organization']}', NULL);
@@ -72,7 +81,8 @@ INSERT INTO public."OrganizationPublications" VALUES
     ('{values['publication2']}', '{values['recipient2']}', '{binding}', '{values['server']}',
      '{values['revision']}', TRUE, NULL, NULL);
 INSERT INTO public."OpenIddictApplications"
-VALUES ('{values['client']}', 'public', 'explicit', 'fixture-token', NULL, '["{values['callback']}"]');
+VALUES ('{values['client']}', 'public', 'explicit', 'fixture-token', NULL,
+        '["{values['callback']}"]', '{json.dumps(REQUIRED_PERMISSIONS)}');
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO {READER};
 """)
     return values
@@ -113,6 +123,22 @@ def rehearse(postgres_bin: Path) -> None:
             if any(value and value in result.stderr for value in private_values):
                 raise RuntimeError(f"{label}: diagnostic disclosed fixture input or a child process error")
 
+        def set_permissions(raw_permissions: str | None) -> None:
+            command = [postgres_bin / "psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-Atq",
+                       "-v", f"client_id={values['client']}"]
+            if raw_permissions is None:
+                expression = "NULL"
+            else:
+                expression = ":'permissions'"
+                command.extend(["-v", f"permissions={raw_permissions}"])
+            result = subprocess.run(
+                command, cwd=cwd, env=writer, capture_output=True, text=True, timeout=30,
+                input=f'UPDATE public."OpenIddictApplications" SET "Permissions" = {expression} '
+                      'WHERE "ClientId" = :\'client_id\' RETURNING 1;',
+            )
+            if result.returncode or result.stdout != "1\n":
+                raise RuntimeError("Could not update the synthetic registration permissions")
+
         check("matching pair", baseline, success=True)
         check("reordered complete pairs", encode(values | {
             "publication1": values["publication2"], "recipient1": values["recipient2"],
@@ -137,6 +163,30 @@ def rehearse(postgres_bin: Path) -> None:
         check("wrong line endings", baseline.replace(b"\n", b"\r\n"))
         check("invalid UTF-8", baseline[:-1] + b"\xff\n")
         check("unavailable database", baseline, env=reader | {"PGDATABASE": MISSING_DATABASE})
+
+        set_permissions(json.dumps((*REQUIRED_PERMISSIONS, REFRESH_PERMISSION)))
+        check("matching pair with optional refresh permission", baseline, success=True)
+        set_permissions(json.dumps(tuple(reversed(REQUIRED_PERMISSIONS))))
+        check("matching pair with reordered permissions and no refresh", baseline, success=True)
+        for required in REQUIRED_PERMISSIONS:
+            remaining = tuple(permission for permission in REQUIRED_PERMISSIONS if permission != required)
+            set_permissions(json.dumps((*remaining, REFRESH_PERMISSION)))
+            check(f"missing permission {required}", baseline)
+            set_permissions(json.dumps((*remaining, f"{required}-other")))
+            check(f"partial permission {required}", baseline)
+
+        for label, raw_permissions in (
+            ("SQL NULL permissions", None),
+            ("JSON null permissions", "null"),
+            ("empty permissions", "[]"),
+            ("object permissions", json.dumps(dict.fromkeys(REQUIRED_PERMISSIONS, True))),
+            ("scalar permissions", json.dumps(" ".join(REQUIRED_PERMISSIONS))),
+            ("mixed-type permissions", json.dumps((*REQUIRED_PERMISSIONS, 1))),
+        ):
+            set_permissions(raw_permissions)
+            check(label, baseline)
+
+        set_permissions(json.dumps(REQUIRED_PERMISSIONS))
         check("pair still matches before withdrawal", baseline, success=True)
 
         result = subprocess.run(

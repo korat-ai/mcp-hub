@@ -1,7 +1,11 @@
+using System.Text.Json;
+using Korat.Cloud.Web.Oauth;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using OpenIddict.EntityFrameworkCore.Models;
 using static System.Net.HttpStatusCode;
+using static OpenIddict.Abstractions.OpenIddictConstants;
 
 namespace Korat.Auth.Tests;
 
@@ -74,6 +78,9 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.True(await ReadPilotSetupAsync(db, peerSelected));
             Assert.True(await ReadPilotSetupAsync(db, pair));
             Assert.True(await ReadPilotSetupAsync(db, peerSelected.PairWith(selected)));
+
+            // The same approved source and callback must work for both recipients.
+            await CheckPilotRegistrationAsync(db, alternateClient, pair with { Client = alternateClient.Client });
 
             foreach (var mismatch in new[]
             {
@@ -161,6 +168,48 @@ public sealed partial class OrganizationPublicationWebTests
             Publication = $"{Publication},{peer.Publication}",
             Recipient = $"{Recipient},{peer.Recipient}"
         };
+    }
+
+    private static async Task CheckPilotRegistrationAsync(KoratDbContext db, PilotSetupInput single, PilotSetupInput pair)
+    {
+        Assert.True(await ReadPilotSetupAsync(db, single));
+        Assert.True(await ReadPilotSetupAsync(db, pair));
+        var registration = db.Set<OpenIddictEntityFrameworkCoreApplication>()
+            .Where(a => a.ClientId == single.Client);
+        var savedPermissions = await registration.Select(a => a.Permissions).SingleAsync();
+        Assert.NotNull(savedPermissions);
+        var seededPermissions = JsonSerializer.Deserialize<string[]>(savedPermissions);
+        Assert.NotNull(seededPermissions);
+        string[] requiredPermissions =
+        [
+            Permissions.Endpoints.Authorization,
+            Permissions.Endpoints.Token,
+            Permissions.GrantTypes.AuthorizationCode,
+            Permissions.ResponseTypes.Code,
+            Permissions.Prefixes.Scope + KoratOAuthConstants.McpScope
+        ];
+        try
+        {
+            foreach (var missing in requiredPermissions)
+            {
+                Assert.Contains(missing, seededPermissions);
+                var reduced = JsonSerializer.Serialize(seededPermissions.Where(p => p != missing).ToArray());
+                Assert.Equal(1, await registration.ExecuteUpdateAsync(x => x.SetProperty(a => a.Permissions, reduced)));
+                Assert.False(await ReadPilotSetupAsync(db, single), $"Missing permission: {missing}");
+                Assert.False(await ReadPilotSetupAsync(db, pair), $"Missing permission: {missing}");
+            }
+
+            Assert.Contains(Permissions.GrantTypes.RefreshToken, seededPermissions);
+            var withoutRefresh = JsonSerializer.Serialize(
+                seededPermissions.Where(p => p != Permissions.GrantTypes.RefreshToken).ToArray());
+            Assert.Equal(1, await registration.ExecuteUpdateAsync(x => x.SetProperty(a => a.Permissions, withoutRefresh)));
+            Assert.True(await ReadPilotSetupAsync(db, single));
+            Assert.True(await ReadPilotSetupAsync(db, pair));
+        }
+        finally
+        {
+            Assert.Equal(1, await registration.ExecuteUpdateAsync(x => x.SetProperty(a => a.Permissions, savedPermissions)));
+        }
     }
 
     private static async Task<bool> ReadPilotSetupAsync(KoratDbContext db, PilotSetupInput input)
