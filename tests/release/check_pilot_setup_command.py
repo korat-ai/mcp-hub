@@ -115,13 +115,26 @@ def rehearse(postgres_bin: Path) -> None:
                 if result.returncode or result.stdout != b"setup_matches=t\n" or result.stderr:
                     raise RuntimeError(f"{label}: expected a confirmed match")
                 return
-            if not result.returncode or result.stdout or not result.stderr.strip():
-                raise RuntimeError(f"{label}: expected a failed check without stdout")
+            if result.returncode != 1 or result.stdout:
+                raise RuntimeError(f"{label}: expected exit code 1 without stdout")
             private_values = (*baseline.splitlines(), *payload.splitlines(),
                               DATABASE.encode(), READER.encode(), MISSING_DATABASE.encode(),
                               str(socket).encode(), b"psql:", b"FATAL:", b"Traceback (most recent call last):")
             if any(value and value in result.stderr for value in private_values):
                 raise RuntimeError(f"{label}: diagnostic disclosed fixture input or a child process error")
+            if result.stderr != b"Pilot setup check did not confirm a match.\n":
+                raise RuntimeError(f"{label}: unexpected failure diagnostic")
+
+        def update_fixture(label: str, sql: str, *, row_count: int, **variables: str) -> None:
+            command = [postgres_bin / "psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-Atq"]
+            for name, value in variables.items():
+                command.extend(["-v", f"{name}={value}"])
+            result = subprocess.run(
+                command, cwd=cwd, env=writer, capture_output=True, text=True, timeout=30,
+                input=sql,
+            )
+            if result.returncode or result.stderr or result.stdout != "1\n" * row_count:
+                raise RuntimeError(f"{label}: could not update the expected synthetic rows")
 
         def set_permissions(raw_permissions: str | None) -> None:
             command = [postgres_bin / "psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-Atq",
@@ -163,6 +176,75 @@ def rehearse(postgres_bin: Path) -> None:
         check("wrong line endings", baseline.replace(b"\n", b"\r\n"))
         check("invalid UTF-8", baseline[:-1] + b"\xff\n")
         check("unavailable database", baseline, env=reader | {"PGDATABASE": MISSING_DATABASE})
+
+        binding = fixture_id(7)
+        for label, change, restore, variables in (
+            (
+                "detached space",
+                '''UPDATE public."OrganizationSpaceBindings" SET "DetachedAt" = now() '''
+                '''WHERE "Id" = :'binding' RETURNING 1;''',
+                '''UPDATE public."OrganizationSpaceBindings" SET "DetachedAt" = NULL '''
+                '''WHERE "Id" = :'binding' RETURNING 1;''',
+                {"binding": binding},
+            ),
+            (
+                "confidential client",
+                '''UPDATE public."OpenIddictApplications" SET "ClientType" = 'confidential' '''
+                '''WHERE "ClientId" = :'client' RETURNING 1;''',
+                '''UPDATE public."OpenIddictApplications" SET "ClientType" = 'public' '''
+                '''WHERE "ClientId" = :'client' RETURNING 1;''',
+                {"client": values["client"]},
+            ),
+            (
+                "implicit consent",
+                '''UPDATE public."OpenIddictApplications" SET "ConsentType" = 'implicit' '''
+                '''WHERE "ClientId" = :'client' RETURNING 1;''',
+                '''UPDATE public."OpenIddictApplications" SET "ConsentType" = 'explicit' '''
+                '''WHERE "ClientId" = :'client' RETURNING 1;''',
+                {"client": values["client"]},
+            ),
+        ):
+            update_fixture(label, change, row_count=1, **variables)
+            check(label, baseline)
+            update_fixture(label, restore, row_count=1, **variables)
+            check(f"restored after {label}", baseline, success=True)
+
+        # Match the database at both lengths, so a rejection above the limit
+        # cannot pass merely because the database contains a different ID or URI.
+        for field, limit, prefix, updates in (
+            ("space", 64, "s", (
+                ('''UPDATE public."OrganizationSpaceBindings" SET "SpaceId" = :'new' '''
+                 '''WHERE "SpaceId" = :'old' RETURNING 1;''', 1),
+                ('''UPDATE public."McpServers" SET "SpaceId" = :'new' '''
+                 '''WHERE "SpaceId" = :'old' RETURNING 1;''', 1),
+            )),
+            ("server", 64, "s", (
+                ('''UPDATE public."OrganizationPublications" SET "ServerId" = :'new' '''
+                 '''WHERE "ServerId" = :'old' RETURNING 1;''', 2),
+                ('''UPDATE public."McpServers" SET "Id" = :'new' '''
+                 '''WHERE "Id" = :'old' RETURNING 1;''', 1),
+            )),
+            ("client", 100, "c", (
+                ('''UPDATE public."OpenIddictApplications" SET "ClientId" = :'new' '''
+                 '''WHERE "ClientId" = :'old' RETURNING 1;''', 1),
+            )),
+            ("callback", 2048, values["callback"] + "/", (
+                ('''UPDATE public."OpenIddictApplications" SET "RedirectUris" = json_build_array(:'new'::text)::text '''
+                 '''WHERE "RedirectUris"::jsonb = jsonb_build_array(:'old'::text) RETURNING 1;''', 1),
+            )),
+        ):
+            at_limit = prefix + "x" * (limit - len(prefix) - 2) + "\U0001f680"
+            over_limit = at_limit + "x"
+            old = values[field]
+            for label, new, success in (
+                ("UTF-16 limit", at_limit, True),
+                ("one UTF-16 unit over limit", over_limit, False),
+                ("original value restored", values[field], True),
+            ):
+                for update, row_count in updates:
+                    update_fixture(f"{field}: {label}", update, row_count=row_count, old=old, new=new)
+                check(f"{field}: {label}", encode(values | {field: new}), success=success)
+                old = new
 
         set_permissions(json.dumps((*REQUIRED_PERMISSIONS, REFRESH_PERMISSION)))
         check("matching pair with optional refresh permission", baseline, success=True)
