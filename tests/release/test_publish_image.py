@@ -441,6 +441,7 @@ test "$5" = "$RUNNER_TEMP"
 test "$6" = "."
 test -s "$5/Korat.Cloud.dll"
 test "$(cat "$5/Korat.Persistence.dll")" = persistence
+test "$(cat "$5/Korat.Persistence.pdb")" = symbols
 exit "${SCHEMA_EXIT:-0}"
 """)
         config = {
@@ -460,11 +461,17 @@ case "$*" in
   *) exit 1 ;;
 esac""")
         self.fake("docker", """
-if [ "$1" = cp ] && [ "$2" = stopped:/app/Korat.Persistence.dll ]; then
-    test "$2" != "${MISSING:-}"
-    test "$3" = "$RUNNER_TEMP/Korat.Persistence.dll"
-    echo persistence > "$3"
-    exit 0
+if [ "$1" = cp ]; then
+    case "$2" in
+      stopped:/app/Korat.Persistence.dll|stopped:/app/Korat.Persistence.pdb)
+        test "$2" != "${MISSING:-}"
+        test "$3" = "$RUNNER_TEMP/${2##*/}"
+        case "$2" in
+          *.dll) echo persistence > "$3" ;;
+          *.pdb) echo symbols > "$3" ;;
+        esac
+        exit 0 ;;
+    esac
 fi
 case "$1" in
   run)
@@ -480,8 +487,10 @@ esac""")
             config_path.write_text(json.dumps(config))
             return self.step("build", "Validate image and publish payload", GITHUB_OUTPUT=str(output), **extra)
 
-        self.assertNotEqual(run(MISSING="stopped:/app/Korat.Persistence.dll").returncode, 0)
-        self.assertFalse(output.exists())
+        for name in ("Korat.Persistence.dll", "Korat.Persistence.pdb"):
+            with self.subTest(missing=name):
+                self.assertNotEqual(run(MISSING=f"stopped:/app/{name}").returncode, 0)
+                self.assertFalse(output.exists())
         self.assertEqual(run(SCHEMA_EXIT="7").returncode, 7)
         self.assertFalse(output.exists())
         self.assert_passes(run())

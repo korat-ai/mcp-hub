@@ -162,6 +162,7 @@ jobs:
           digest=$(skopeo inspect --raw "$source" | sha256sum | cut -d ' ' -f1)
           archive=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d ' ' -f1)
           docker cp "$container:/app/Korat.Persistence.dll" "$RUNNER_TEMP/Korat.Persistence.dll"
+          docker cp "$container:/app/Korat.Persistence.pdb" "$RUNNER_TEMP/Korat.Persistence.pdb"
           dotnet run --project tests/release/PackagedSchema -- "$RUNNER_TEMP" .
           echo "digest=sha256:$digest" >> "$GITHUB_OUTPUT"
           echo "archive_sha256=$archive" >> "$GITHUB_OUTPUT"

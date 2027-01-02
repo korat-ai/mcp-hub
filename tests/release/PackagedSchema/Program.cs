@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
 const string EfRelational = "Microsoft.EntityFrameworkCore.Relational";
@@ -52,6 +53,8 @@ try
             $"Embedded SQL file mismatch. Missing: {Describe(missingSql)}. Unexpected: {Describe(unexpectedSql)}. " +
             $"Changed: {Describe(changedSql)}.");
 
+    CheckMigrationSources(persistence, args[0], migrationsPath);
+
     Console.WriteLine($"Packaged schema verified: {actualMigrations.Length} EF migrations, {actualSql.Count} embedded SQL files.");
     return 0;
 }
@@ -64,6 +67,60 @@ catch (Exception exception)
 {
     Console.Error.WriteLine($"Unable to verify packaged schema: {exception.Message}");
     return 1;
+}
+
+void CheckMigrationSources(PEReader pe, string assemblyDirectory, string migrationsDirectory)
+{
+    const string migrationPrefix = "/src/Korat.Persistence/Migrations/";
+    var sha256 = new Guid("8829d00f-11b8-4213-878b-770e8597ac16");
+    var expected = Directory.EnumerateFiles(migrationsDirectory, "*.cs", SearchOption.AllDirectories)
+        .ToDictionary(
+            path => Path.GetRelativePath(migrationsDirectory, path).Replace('\\', '/'),
+            path => SHA256.HashData(File.ReadAllBytes(path)),
+            StringComparer.Ordinal);
+    var seen = new HashSet<string>(StringComparer.Ordinal);
+
+    var assemblyPath = Path.Combine(assemblyDirectory, "Korat.Persistence.dll");
+    var pdbPath = Path.Combine(assemblyDirectory, "Korat.Persistence.pdb");
+    try
+    {
+        // The PE debug directory identifies matching symbols. Only open the
+        // packaged sibling, regardless of the build path recorded in metadata.
+        var found = pe.TryOpenAssociatedPortablePdb(
+            assemblyPath, _ => File.OpenRead(pdbPath), out var provider, out var associatedPath);
+        using var symbols = provider;
+        if (!found || symbols is null || associatedPath is null)
+            throw new InvalidDataException("Missing or mismatched portable Korat.Persistence.pdb.");
+
+        var metadata = symbols.GetMetadataReader();
+        foreach (var handle in metadata.Documents)
+        {
+            var document = metadata.GetDocument(handle);
+            var path = "/" + metadata.GetString(document.Name).Replace('\\', '/');
+            var index = path.LastIndexOf(migrationPrefix, StringComparison.Ordinal);
+            if (index < 0)
+                continue;
+
+            var name = path[(index + migrationPrefix.Length)..];
+            var filename = Path.GetFileName(name);
+            if (!expected.TryGetValue(name, out var expectedHash))
+                throw new InvalidDataException($"Migration source mismatch: unexpected {filename} in Korat.Persistence.pdb.");
+            if (!seen.Add(name))
+                throw new InvalidDataException($"Migration source mismatch: duplicate {filename} in Korat.Persistence.pdb.");
+            if (metadata.GetGuid(document.HashAlgorithm) != sha256)
+                throw new InvalidDataException($"Migration source mismatch: unsupported checksum algorithm for {filename} in Korat.Persistence.pdb.");
+            if (!expectedHash.AsSpan().SequenceEqual(metadata.GetBlobBytes(document.Hash)))
+                throw new InvalidDataException($"Migration source mismatch: changed {filename}.");
+        }
+    }
+    catch (Exception exception) when (exception is not InvalidDataException)
+    {
+        throw new InvalidDataException("Unable to verify portable Korat.Persistence.pdb.", exception);
+    }
+
+    var missing = expected.Keys.Except(seen, StringComparer.Ordinal).ToArray();
+    if (missing.Length != 0)
+        throw new InvalidDataException($"Migration source mismatch. Missing from Korat.Persistence.pdb: {Describe(missing)}.");
 }
 
 // EF records IDs on generated partial classes. A matching filename alone

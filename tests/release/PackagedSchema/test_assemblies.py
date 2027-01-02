@@ -10,7 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 PROJECT = ROOT / "tests/release/PackagedSchema"
 PRODUCT_BUILD = ROOT / "apps/Korat.Cloud/bin/Debug/net10.0"
-ASSEMBLIES = ("Korat.Cloud.dll", "Korat.Persistence.dll")
+ASSEMBLIES = ("Korat.Cloud.dll", "Korat.Persistence.dll", "Korat.Persistence.pdb")
 MIGRATIONS = Path("src/Korat.Persistence/Migrations")
 SQL = Path("apps/Korat.Cloud/Clustering/Sql")
 
@@ -118,6 +118,57 @@ class PackagedSchemaTests(unittest.TestCase):
         designer.write_text(text.replace(declaration, f'[Migration("{migration.stem}_Renamed")]'),
                             encoding="utf-8")
         self.assert_rejected(self.verify(), f"Unexpected EF designer attributes for {migration.stem}.")
+
+    def test_changed_migration_body_with_unchanged_id(self):
+        migration = self.migrations[len(self.migrations) // 2]
+        declaration = rb"(protected override void Up\(MigrationBuilder migrationBuilder\)\s*\{)"
+        content, replacements = re.subn(
+            declaration, rb'\1\n            migrationBuilder.Sql("SELECT 1");', migration.read_bytes()
+        )
+        self.assertEqual(replacements, 1)
+        migration.write_bytes(content)
+        self.assert_rejected(self.verify(), "Migration source mismatch", migration.name)
+
+    def test_changed_designer_model_with_unchanged_attributes(self):
+        designer = self.migrations[len(self.migrations) // 2].with_suffix(".Designer.cs")
+        declaration = b'.HasAnnotation("Relational:MaxIdentifierLength", 63)'
+        content = designer.read_bytes()
+        self.assertEqual(content.count(declaration), 1)
+        designer.write_bytes(content.replace(declaration, b'.HasAnnotation("Relational:MaxIdentifierLength", 62)'))
+        self.assert_rejected(self.verify(), "Migration source mismatch", designer.name)
+
+    def test_changed_model_snapshot(self):
+        snapshot = self.source / MIGRATIONS / "KoratDbContextModelSnapshot.cs"
+        declaration = b'.HasAnnotation("Relational:MaxIdentifierLength", 63)'
+        content = snapshot.read_bytes()
+        self.assertEqual(content.count(declaration), 1)
+        snapshot.write_bytes(content.replace(declaration, b'.HasAnnotation("Relational:MaxIdentifierLength", 62)'))
+        self.assert_rejected(self.verify(), "Migration source mismatch", snapshot.name)
+
+    def test_missing_model_snapshot(self):
+        snapshot = self.source / MIGRATIONS / "KoratDbContextModelSnapshot.cs"
+        snapshot.unlink()
+        self.assert_rejected(self.verify(), "Migration source mismatch", snapshot.name)
+
+    def test_extra_migration_source(self):
+        extra = self.source / MIGRATIONS / "ExtraSource.cs"
+        extra.write_text("// Extra migration source for verification.\n", encoding="utf-8")
+        self.assert_rejected(self.verify(), "Migration source mismatch", extra.name)
+
+    def test_missing_persistence_symbols(self):
+        symbols = self.assemblies / "Korat.Persistence.pdb"
+        symbols.unlink()
+        self.assert_rejected(self.verify(), symbols.name)
+
+    def test_invalid_persistence_symbols(self):
+        symbols = self.assemblies / "Korat.Persistence.pdb"
+        symbols.write_bytes(b"Not a portable PDB.")
+        self.assert_rejected(self.verify(), symbols.name)
+
+    def test_persistence_symbols_from_another_assembly(self):
+        symbols = self.assemblies / "Korat.Persistence.pdb"
+        shutil.copy2(PRODUCT_BUILD / "Korat.Cloud.pdb", symbols)
+        self.assert_rejected(self.verify(), symbols.name)
 
     def test_missing_designer(self):
         self.migrations[0].with_suffix(".Designer.cs").unlink()
