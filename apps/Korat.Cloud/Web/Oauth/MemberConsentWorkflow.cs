@@ -202,9 +202,13 @@ internal sealed partial class MemberConsentWorkflow(
             (string.IsNullOrWhiteSpace(available.AccountName) ? user.Value.ToString("N") : user.Value.ToString("N")[..8]));
         var protector = preview ? requests : attempts;
         var payload = JsonSerializer.Serialize(attempt);
+        // Only the shared entry connects its app to every service in the list.
+        var entry = ctx.RequestServices.GetService<MemberEntryPilot>();
+        var connects = activation != null && lookup != null &&
+            (entry == null || entry.Accepts(consent.ClientId, lookup.Intent.RedirectDigest));
         var offer = new MemberConsentOffer(protector.Protect(payload), account, rows, mode, callbackNumber,
             rows.Any(row => row.Existing?.ActivationKey != null) ? activationAttempts.Protect(payload) : null,
-            CanReturnToConnect: activation != null, ScopedPilot: ctx.RequestServices.GetService<MemberEntryPilot>() != null);
+            CanReturnToConnect: connects, ScopedPilot: entry != null && (!connects || entry.FixedPublication != null));
         var page = MemberConsentPage.Render(ctx, consent, offer, HiddenFields(ctx), antiforgeryToken);
         // Registration I/O and rendering may cross a deadline. Never turn
         // a timed-out read into an implicit invitation to submit again.

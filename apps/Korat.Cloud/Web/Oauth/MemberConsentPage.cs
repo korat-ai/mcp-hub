@@ -77,7 +77,7 @@ internal static class MemberConsentPage
         var hasExisting = existingRequests.Count > 0;
         var showChoices = !hasExisting || publications.Count > 0;
         var existing = hasExisting ? ExistingRequests(existingRequests, returning, request.Catalog) : "";
-        // The selection can include services outside a scoped pilot. Only the
+        // The selection can include services that this entry does not connect. Only the
         // receipt, after the user has picked a service, can describe the next step.
         var requestChoices = offer.ScopedPilot
             ? request with { Effect = request.CatalogEffect }

@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text.RegularExpressions;
 using Korat.Domain;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -7,12 +9,13 @@ namespace Korat.Auth.Tests;
 
 public sealed partial class OrganizationPublicationWebTests
 {
+    private const string ConnectsForAnHour = "The connection lasts about an hour.";
+    private const string RenewsConnection = "the app can renew its connection without you";
+
     [Fact]
     public Task DeniedRequestForRenewalLeavesTheOrdinaryConnectionAndShowsEachLimitBeforeSending() =>
         WithRegisteredDeploymentAsync(async (start, _) =>
         {
-            const string hour = "The connection lasts about an hour.";
-            const string renewal = "the app can renew its connection without you";
             await using var app = await start(pilot: ConfigureLiveTeams);
             using var client = CreateRenewalClient(app);
             using var owner = await SignInAsync(app, "owner");
@@ -20,6 +23,11 @@ public sealed partial class OrganizationPublicationWebTests
             using var employee = await SignInAsync(app, "employee");
             using var browser = ConsentBrowser(app, employee);
             await ShareForConsentAsync(app, owner, reviewer, employee, "North");
+
+            // Nobody can confirm access with another registered callback, so its form promises nothing.
+            var elsewhere = BeginRenewalAuthorization(AdmissionResource, offline: true).Url.Replace(
+                Uri.EscapeDataString(ConsentCallback), Uri.EscapeDataString(LiveTeamsAlternateCallback), StringComparison.Ordinal);
+            AssertLimitsBeforeSending(await ReadReturnPageAsync(browser, elsewhere), access: false, connection: null);
 
             var ordinary = await SendAsync(offline: false);
             Assert.Equal(NoContent, await ActOnRequestAsync(owner, ordinary, "approve"));
@@ -42,19 +50,29 @@ public sealed partial class OrganizationPublicationWebTests
             async Task<RequestRow> SendAsync(bool offline)
             {
                 var url = BeginRenewalAuthorization(AdmissionResource, offline).Url;
-                AssertLimit(await ReadReturnPageAsync(browser, url), "value=\"member_request\"");
+                var limit = offline ? RenewsConnection : ConnectsForAnHour;
+                AssertLimitsBeforeSending(await ReadReturnPageAsync(browser, url), access: true, connection: limit);
                 await SubmitServiceRequestAsync(browser, url: url);
-                AssertLimit(await ReadReturnPageAsync(browser, url), "data-request-status=\"pending\"");
+                var waiting = await ReadReturnPageAsync(browser, url);
+                Assert.Contains("data-request-status=\"pending\"", waiting);
+                Assert.Contains(limit, waiting);
+                Assert.DoesNotContain(offline ? ConnectsForAnHour : RenewsConnection, waiting);
                 var row = Assert.Single((await ReadRequestsAsync(owner)).Received, request => request.Status == "pending");
                 Assert.Equal(offline, row.OfflineAccess);
                 return row;
-
-                void AssertLimit(string page, string state)
-                {
-                    Assert.Contains(state, page);
-                    Assert.Contains(offline ? renewal : hour, page);
-                    Assert.DoesNotContain(offline ? hour : renewal, page);
-                }
             }
         });
+
+    /// <summary>The block that the button for sending the request announces, on a page the server has answered with.</summary>
+    private static void AssertLimitsBeforeSending(string page, bool access, string? connection)
+    {
+        Assert.Contains("value=\"member_request\" class=\"primary\" aria-describedby=\"member-effect\"", page);
+        var effect = WebUtility.HtmlDecode(Assert.Single(Regex.Matches(page,
+            "<div id=\"member-effect\" class=\"effect\">(.*?)</div>", RegexOptions.Singleline)).Value);
+        Assert.Contains("The request expires 24 hours after you send it.", effect);
+        Assert.Equal(access, effect.Contains("Confirmed access lasts until it is revoked.", StringComparison.Ordinal));
+        Assert.Equal(!access, effect.Contains("Check the catalog for the owner’s decision and next steps.", StringComparison.Ordinal));
+        foreach (var limit in new[] { ConnectsForAnHour, RenewsConnection })
+            Assert.Equal(limit == connection, effect.Contains(limit, StringComparison.Ordinal));
+    }
 }
