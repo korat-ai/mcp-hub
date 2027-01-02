@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
-import { accessUntilRevoked, canReviewChangedRequest, connectionAttemptHint, confirmsWithdrawal, requestDeadline, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalCheckMessage, withdrawalReceiptFor } from '@/account/serviceRequests';
+import { accessUntilRevoked, canReviewChangedRequest, connectionAttemptHint, connectionLimit, confirmsWithdrawal, requestDeadline, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalCheckMessage, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
@@ -256,6 +256,12 @@ function ListingRequestRows({ rows, now, onOpen, listing, registrationChanged, i
                   {accessUntilRevoked(row) ? requests.accessUntilRevoked : <AccessReviewTime value={row.expiresAt} />}
                 </dd>
               </div>
+              {(status === 'pending' || status === 'approved') && (
+                <div className="min-w-0">
+                  <dt className="inline text-muted-foreground">{requests.connection}</dt>{' '}
+                  <dd className="inline wrap-anywhere">{requests[connectionLimit(row)]}</dd>
+                </div>
+              )}
               <div id={requestDescriptionId} className="min-w-0">
                 <dt className="inline text-muted-foreground">{requests.requestReference}</dt>{' '}
                 <dd className="inline wrap-anywhere">

@@ -193,6 +193,7 @@ ASSIGNMENT_EXPECTED = {
     "ConsentActor_ReactivationAndWriteFailurePreserveAttemptOutcome": ("",),
     "ConsentActor_LostReplyDoesNotDuplicateOrIssueAccess": ("",),
     "ConsentActor_LostCommitConfirmationReloadsDecision": ("",),
+    "ConsentActor_LostCancelReplyDoesNotMentionASentRequestOrChangeEarlierOnes": ("",),
     "ConsentActor_WithdrawalAfterDisplayPreventsSubmission": ("",),
     "RegisteredEntryOwnerClosureDropsADelayedReadAndPreservesIndependentSessions": (
         "(fixedUrl: False)", "(fixedUrl: True)",

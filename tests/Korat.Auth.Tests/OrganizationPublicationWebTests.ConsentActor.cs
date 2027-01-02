@@ -126,6 +126,7 @@ public sealed partial class OrganizationPublicationWebTests
                 using var failed = await PostConsentAsync(browser, form.Submit("member_request"));
                 Assert.Equal(ServiceUnavailable, failed.StatusCode);
                 Assert.Null(failed.Headers.Location);
+                await AssertUncertainSendAsync(failed);
                 Assert.Equal(1, probe.AuditFailures);
                 Assert.False(await db.Set<MemberConsentProof>().AnyAsync());
                 Assert.False(await db.Set<MemberServiceRequest>().AnyAsync());
@@ -176,6 +177,36 @@ public sealed partial class OrganizationPublicationWebTests
     public Task ConsentActor_LostCommitConfirmationReloadsDecision() =>
         CheckLostConsentReplyAsync(commit: true);
 
+    [Fact]
+    public Task ConsentActor_LostCancelReplyDoesNotMentionASentRequestOrChangeEarlierOnes() =>
+        WithConsentActorAsync(async (app, _, probe, owner, employee, _) =>
+        {
+            using var browser = ConsentBrowser(app, employee);
+            var first = await GetConsentFormAsync(browser, ConsentUrl(), requestOption: 0);
+            using (var sent = await PostConsentAsync(browser, first.Submit("member_request")))
+                Assert.Equal(OK, sent.StatusCode);
+            var pending = Assert.Single((await ReadRequestsAsync(owner)).Received);
+
+            var second = await GetConsentFormAsync(browser, ConsentUrl());
+            probe.LoseNextReceipt(commit: true);
+            using var lost = await PostConsentAsync(browser, second.Submit("member_deny", selection: null));
+            Assert.Equal(ServiceUnavailable, lost.StatusCode);
+            Assert.Null(lost.Headers.Location);
+            var page = await lost.Content.ReadAsStringAsync();
+            Assert.Contains("Could not confirm the cancellation", page);
+            Assert.DoesNotContain("request was sent", page);
+            Assert.Equal(pending, Assert.Single((await ReadRequestsAsync(owner)).Received));
+        });
+
+    private static async Task AssertUncertainSendAsync(HttpResponseMessage response)
+    {
+        var page = await response.Content.ReadAsStringAsync();
+        Assert.Contains("Could not confirm that the request was sent", page);
+        Assert.Contains("""<a href="/app/catalog">""", page);
+        Assert.DoesNotContain("no longer available", page);
+        Assert.DoesNotContain("<form", page);
+    }
+
     private static Task CheckLostConsentReplyAsync(bool commit) =>
         WithConsentActorAsync(async (app, _, probe, owner, employee, _) =>
         {
@@ -185,6 +216,7 @@ public sealed partial class OrganizationPublicationWebTests
             using var lost = await PostConsentAsync(browser, form.Submit("member_request"));
             Assert.Equal(ServiceUnavailable, lost.StatusCode);
             Assert.Null(lost.Headers.Location);
+            await AssertUncertainSendAsync(lost);
 
             await using var db = Database(app);
             var committed = await db.Set<MemberConsentDecision>().AsNoTracking().SingleAsync();

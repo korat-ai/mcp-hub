@@ -8,7 +8,7 @@ import { RequestGrantReviewContext } from '@/account/employeeGrants';
 import type { RequestGrantReview, RequestGrantTarget } from '@/account/employeeGrants';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { advanceDecision, decisionPending, requestDecision, useRequestDecision, type DecisionPhase } from '@/account/requestDecision';
-import { accessUntilRevoked, availableActions, connectionAttemptHint, confirmsOwnerRevocation, confirmsWithdrawal, forgetOwnerRevocationAttempt, markOwnerRevocationRejected, ownerRevocationAttemptsKey, OwnerRevocationCheckingContext, reconcileOwnerRevocationAttempts, rememberOwnerRevocationAttempt, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useOwnerRevocationAttempts, useServiceRequests, useWithdrawalReceipts, withdrawalCheckMessage, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { accessUntilRevoked, availableActions, connectionAttemptHint, connectionLimit, confirmsOwnerRevocation, confirmsWithdrawal, forgetOwnerRevocationAttempt, markOwnerRevocationRejected, ownerRevocationAttemptsKey, OwnerRevocationCheckingContext, reconcileOwnerRevocationAttempts, rememberOwnerRevocationAttempt, rememberWithdrawalReceipt, requestHint, requestStatus, sameRequestDetails, SentRequestsContext, serviceNavigationHint, serviceRequestsKey, stillReviewable, stillReviewableNow, useOwnerRevocationAttempts, useServiceRequests, useWithdrawalReceipts, withdrawalCheckMessage, withdrawalConfirmationHint, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import type { SentRequestState, ServiceRequestDirection, ServiceRequestTarget } from '@/account/serviceRequests';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
 import { ConfirmDialog } from '@/components/domain/ConfirmDialog';
@@ -344,6 +344,7 @@ function RequestsForAccount({
   });
   const ambiguousApps = repeatedLabels(displayed.map(({ row }) => ({ label: employeeAppLabel(row), id: row.clientId })));
   const ambiguousRequests = repeatedLabels(displayed.map(({ row, label }) => ({ label, id: row.id })));
+  const ambiguousConnections = repeatedLabels(displayed.map(({ row, label }) => ({ label, id: String(row.offlineAccess) })));
   const ambiguousPublications = repeatedLabels(displayed.map(({ row, label }) => ({ label, id: row.publicationId })));
   const employeeIdsByName = new Map<string, Set<string>>();
   for (const { row } of displayed) {
@@ -684,6 +685,9 @@ function RequestsForAccount({
                       {ambiguousPublications.has(label) && (
                         <span className="block text-xs text-muted-foreground wrap-anywhere">{t.publication} <Reference id={row.publicationId} /></span>
                       )}
+                      {ambiguousConnections.has(label) && (
+                        <span className="block text-xs text-muted-foreground wrap-anywhere">{t.connection}: {t[connectionLimit(row)]}</span>
+                      )}
                       {(staleOwnerReceipt || ambiguousRequests.has(label)) && (
                         <span className="block text-xs text-muted-foreground wrap-anywhere">{t.requestReference} <Reference id={row.id} /></span>
                       )}
@@ -828,6 +832,7 @@ function RequestFacts({ request, review, withdrawalMessage }: {
       <Fact label={t.reviewedAt}><AccessReviewTime value={request.approvedAt} /></Fact>
       <Fact label={t.submittedAt}><AccessReviewTime value={request.submittedAt} /></Fact>
       <Fact label={t.expiresAt}>{accessUntilRevoked(request) ? t.accessUntilRevoked : <AccessReviewTime value={request.expiresAt} />}</Fact>
+      <Fact label={t.connection}>{t[connectionLimit(request)]} {t[`${connectionLimit(request)}Next`]}</Fact>
       <Fact label={t.scopes}>
         <Reference id="korat:mcp" />
         {request.offlineAccess && <Reference id="offline_access" />}

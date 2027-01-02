@@ -139,6 +139,16 @@ app registration changes. A server restart with the same registration keeps
 the original request and your access. If the app registration changes, send a
 new request from the app.
 
+The app's own connection is shorter than the access. The form says how long
+it lasts before you send the request. The owner sees the same in the request
+under **App connection**.
+
+- Without renewal the connection lasts about an hour.
+- With renewal the app stays connected without signing in every hour. After
+  about two weeks without use the connection ends. Keep one Codex window open
+  per work profile. A second window with the same profile can end the
+  connection for both.
+
 ## Share a listing for review
 
 Where team sharing is enabled, open **Account → Team sharing**. The Space

@@ -171,6 +171,8 @@ public sealed partial class OrganizationPublicationWebTests
             using var peer = await SignInAsync(app, "peer");
             using var browser = ConsentBrowser(app, employee);
 
+            // This entry connects one service. The list can have others, so access is not promised before the choice.
+            AssertLimitsBeforeSending(await ReadReturnPageAsync(browser, ConsentUrl()), access: false, connection: ConnectsForAnHour);
             await SubmitServiceRequestAsync(browser);
             var original = Assert.Single((await ReadRequestsAsync(owner)).Received);
             Assert.Equal("pending", original.Status);
