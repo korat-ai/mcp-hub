@@ -84,6 +84,8 @@ REMOVAL_CONFIRMATION_CASES = (
     *(("InvalidationCompletionCombinedWaitsForTheLastConfirmationOnOneOpening",
        f'last: "{last}", interruptions: {interruptions}')
       for last, interruptions in (("response", 0), ("transfer", 0), ("http", 0), ("response", 1), ("response", 2))),
+    *(("InvalidationCompletionResponseRequiresEveryConfirmationForAnOpeningWithoutABackend", f'last: "{last}"')
+      for last in ("response", "receiver", "registration")),
 )
 WITHDRAWAL_CASES = tuple(
     ("WithdrawalCheckUsesOnlyTheOriginalRequestAndStoredDecisionOnBothHosts", f"legacyExecution: {legacy}")
@@ -114,6 +116,8 @@ OWNER_REVOCATION_CASES = (
       for scheduled in (False, True) for interrupted in (False, True)),
     *(("OwnerRevocationWithholdsQueuedReplyWhenCloseNoticeFails", f"interrupted: {interrupted}")
       for interrupted in (False, True)),
+    *(("OwnerRevocationAfterRestartWaitsForSelectedAppResponse", f"revokeSecond: {second}")
+      for second in (False, True)),
 )
 # The full product gate must require these individual scenarios even when the
 # other tests in their partial classes still pass. Theory entries pair the

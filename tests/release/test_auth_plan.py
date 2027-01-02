@@ -230,6 +230,31 @@ class AuthPlanTests(unittest.TestCase):
             with self.subTest(report_size=len(changed)), self.assertRaises(ValueError):
                 self.verify(part, report(changed))
 
+    def test_app_response_completion_requires_both_apps_and_every_independent_confirmation(self):
+        labels = (
+            "OwnerRevocationAfterRestartWaitsForSelectedAppResponse(revokeSecond: False)",
+            "OwnerRevocationAfterRestartWaitsForSelectedAppResponse(revokeSecond: True)",
+            'InvalidationCompletionResponseRequiresEveryConfirmationForAnOpeningWithoutABackend(last: "response")',
+            'InvalidationCompletionResponseRequiresEveryConfirmationForAnOpeningWithoutABackend(last: "receiver")',
+            'InvalidationCompletionResponseRequiresEveryConfirmationForAnOpeningWithoutABackend(last: "registration")',
+        )
+        self.assert_required_web_scenarios(labels)
+        for label in labels:
+            victim, = [row for row in self.rows if row["DisplayName"] == f"{PILOT_WEB_CLASS}.{label}"]
+            part, = [i for i, ids in enumerate(self.plan.parts) if victim["Id"] in ids]
+            for display in (victim["DisplayName"], victim["FullyQualifiedName"] + "(unknown: True)"):
+                extra = dict(victim, Id="extra", DisplayName=display)
+                with self.subTest(extra=display):
+                    with self.assertRaisesRegex(ValueError, "does not match the required scenarios"):
+                        make_plan(self.rows + [extra])
+                    with self.assertRaises(ValueError):
+                        self.verify(part, report(self.selected(part) + [extra]))
+            with self.subTest(skipped=label):
+                run = report(self.selected(part))
+                run.find(f"Results/UnitTestResult[@testId='{victim['Id']}']").set("outcome", "NotExecuted")
+                with self.assertRaises(ValueError):
+                    self.verify(part, run)
+
     def test_discovery_requires_the_worker_to_match_the_runbook_and_receiver(self):
         method = f"{PILOT_WEB_CLASS}.TransferDeliveryWorkerKeepsTheOriginalRunbookWithItsReceiver"
         remaining = [r for r in self.rows if r["FullyQualifiedName"] != method]

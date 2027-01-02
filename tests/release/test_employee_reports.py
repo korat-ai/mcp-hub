@@ -150,6 +150,14 @@ OWNER_REVOCATION_EXPECTED = {
     "OwnerRevocationWithholdsQueuedReplyWhenCloseNoticeFails": (
         "(interrupted: False)", "(interrupted: True)",
     ),
+    "OwnerRevocationAfterRestartWaitsForSelectedAppResponse": (
+        "(revokeSecond: False)", "(revokeSecond: True)",
+    ),
+}
+COMPLETION_RESPONSE_EXPECTED = {
+    "InvalidationCompletionResponseRequiresEveryConfirmationForAnOpeningWithoutABackend": (
+        '(last: "response")', '(last: "receiver")', '(last: "registration")',
+    ),
 }
 REQUEST_CASES = (
     "MemberImpactCountsDistinctApprovedRecipientsAndPendingReviewsAcrossRoles",
@@ -178,6 +186,7 @@ EMPLOYEE_ROWS = (
     *(method + suffix for method, suffixes in OWNER_RECOVERY_EXPECTED.items() for suffix in suffixes),
     *ASSIGNMENT_ROWS,
     *(method + suffix for method, suffixes in OWNER_REVOCATION_EXPECTED.items() for suffix in suffixes),
+    *(method + suffix for method, suffixes in COMPLETION_RESPONSE_EXPECTED.items() for suffix in suffixes),
     *(method + suffix for method in (QUEUED_WORKER, QUEUED_SCHEDULED) for suffix in QUEUED_SUFFIXES),
 )
 
@@ -205,6 +214,7 @@ def product_rows(name):
                                         or method in OWNER_RECOVERY_EXPECTED
                                         or method in ASSIGNMENT_EXPECTED
                                         or method in OWNER_REVOCATION_EXPECTED
+                                        or method in COMPLETION_RESPONSE_EXPECTED
                                         or method in (QUEUED_WORKER, QUEUED_SCHEDULED, WITHDRAWAL, IMPACT)):
                 continue
             yield f"{case[0]}({case[1]})" if isinstance(case, tuple) else case
@@ -412,7 +422,8 @@ class EmployeeReportTests(unittest.TestCase):
                 row.set("testName", original)
 
     def test_exchanging_ids_between_two_rows_of_one_theory_is_rejected(self):
-        for method in (*MEMBER_PILOT_EXPECTED, *OWNER_REVOCATION_EXPECTED, QUEUED_WORKER, QUEUED_SCHEDULED, WITHDRAWAL):
+        for method in (*MEMBER_PILOT_EXPECTED, *OWNER_REVOCATION_EXPECTED, *COMPLETION_RESPONSE_EXPECTED,
+                       QUEUED_WORKER, QUEUED_SCHEDULED, WITHDRAWAL):
             self.report(PUBLICATION)
             rows = [r for r in self.results if r.get("testName").startswith(f"{PUBLICATION}.{method}(")]
             if rows:
