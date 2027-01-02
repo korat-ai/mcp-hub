@@ -325,6 +325,82 @@ class PairedRunbooksHttpTests(unittest.TestCase):
             self.receipt(self.read(pair.boris, 5, "boris-3"), pair.boris, 5)
             self.assertTrue(pair.anna.valid and pair.boris.valid)
 
+    def fresh_checklist(self, source, number, tag, receipts):
+        import codex_service_restart as restart
+
+        status, reply = self.read(source, number, tag)
+        self.assertEqual((status, reply["id"]), (200, number))
+        self.assertEqual(restart.verify_checklist(reply["result"], source.receipt)[0], "Release checklist")
+        self.assertNotIn(source.receipt, receipts)
+        receipts.add(source.receipt)
+
+    def service_first_process(self, pair):
+        a, b = pair.anna, pair.boris
+        pair.release.set()
+        for source in (a, b):
+            for _ in range(2):
+                self.initialize(source)
+                self.discover(source)
+        receipts = {self.receipt(self.read(a, 3, "a1"), a, 3)}
+        self.fresh_checklist(b, 3, "b1", receipts)
+        self.assertEqual(self.read(a, 4, "a2"), (404, b""))
+        self.assertTrue(pair.empty_reply_sent.wait(1))
+        self.assertNotIn(a.receipt, receipts)
+        receipts.add(a.receipt)
+        refused = {"isError": True, "content": [{"type": "text", "text": runbooks_http.UNAVAILABLE}]}
+        self.assertEqual(self.read(a, 5, "a3"), (200, {"jsonrpc": "2.0", "id": 5, "result": refused}))
+        self.assertTrue(pair.unavailable_reply_sent.wait(1))
+        self.fresh_checklist(b, 4, "b2", receipts)
+        self.initialize(a)
+        self.discover(a, expected_tools=[])
+        self.initialize(b)
+        self.discover(b)
+        self.fresh_checklist(b, 5, "b3", receipts)
+        return receipts, refused
+
+    def test_fourth_read_requires_restart_boundary(self):
+        with runbooks_http.service_fixture() as pair:
+            self.service_first_process(pair)
+            # Fresh request IDs alone cannot distinguish the old process.
+            for source in (pair.anna, pair.boris):
+                with self.subTest(source=source.reader):
+                    self.assertEqual(self.read(source, 6, source.reader + "4"), (400, b""))
+                    self.assertEqual(source.calls, 3)
+
+    def test_fourth_read_requires_both_new_discoveries(self):
+        for cycles in (0, 1, 3):
+            with self.subTest(cycles=cycles), runbooks_http.service_fixture() as pair:
+                self.service_first_process(pair)
+                pair.prepare_restart()
+                for source in (pair.anna, pair.boris):
+                    self.assertFalse(source.first_list_sent.is_set())
+                    for _ in range(cycles):
+                        self.initialize(source)
+                        self.discover(source, expected_tools=[] if source is pair.anna else None)
+                    self.assertEqual(self.read(source, 6, source.reader + "4"), (400, b""))
+                    self.assertEqual(source.calls, 3)
+
+    def test_two_documents_and_a_new_process_with_reused_rpc_numbers(self):
+        with runbooks_http.service_fixture() as pair:
+            a, b = pair.anna, pair.boris
+            with self.assertRaises(RuntimeError):
+                pair.prepare_restart()
+            receipts, refused = self.service_first_process(pair)
+            pair.prepare_restart()
+            with self.assertRaises(RuntimeError):
+                pair.prepare_restart()
+            for _ in range(2):
+                self.initialize(a)
+                self.discover(a, expected_tools=[])
+                self.initialize(b)
+                self.discover(b)
+            self.assertEqual(self.read(a, 3, "a4"), (200, {"jsonrpc": "2.0", "id": 3, "result": refused}))
+            self.fresh_checklist(b, 3, "b4", receipts)
+            self.assertEqual((a.calls, a.reads, b.calls, b.reads, len(receipts)), (4, 2, 4, 4, 6))
+            self.assertTrue(a.valid and b.valid)
+            self.assertEqual(self.read(b, 6, "extra"), (400, b""))
+            self.assertEqual((b.calls, b.reads), (4, 4))
+
     def test_restore_anna_preserves_prior_evidence_and_peer(self):
         with runbooks_http.paired_fixture(empty_held_reply=True, post_failure_call=True,
                                           withdraw_after_refusal=True) as pair:

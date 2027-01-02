@@ -589,97 +589,110 @@ class PairedReadTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(err.getvalue(), "Could not verify the two local clients.\n")
 
-    def test_reconnect_replaces_only_anna_and_requires_a_later_peer_receipt(self):
+    def reconnect_trial(self, fault, *, restore_tool=False):
         # Isolate the process and profile boundary. run_pair covers the RPC order.
-        def trial(fault, *, restore_tool=False):
-            def source(reader, count):
-                return SimpleNamespace(url="same", reader=reader, methods=["initialize", "tools/list"],
-                                       valid=True, calls=count, reads=2, receipt=reader + "-2",
-                                       call_tags=list(range(count)), last_empty_title=None,
-                                       first_list_sent=threading.Event())
+        def source(reader, count):
+            return SimpleNamespace(url="same", reader=reader, methods=["initialize", "tools/list"],
+                                   valid=True, calls=count, reads=2, receipt=reader + "-2",
+                                   call_tags=list(range(count)), last_empty_title=None,
+                                   first_list_sent=threading.Event())
 
-            pair = SimpleNamespace(anna=source("anna", 3), boris=source("boris", 2),
-                                   unavailable_reply_sent=threading.Event())
-            pair.unavailable_reply_sent.set()
-            homes = []
-            restored = source("anna", 1)
-            restored.reads = 1
+        pair = SimpleNamespace(anna=source("anna", 3), boris=source("boris", 2),
+                               unavailable_reply_sent=threading.Event())
+        pair.unavailable_reply_sent.set()
+        homes = []
+        restored = source("anna", 1)
+        restored.reads = 1
 
-            def restore_fixture():
-                self.assertEqual([p.exists() for p in homes], [False, True, False])
-                self.assertEqual(pair.boris.receipt, "boris-2")
-                return restored
+        def restore_fixture():
+            self.assertEqual([p.exists() for p in homes], [False, True, False])
+            self.assertEqual(pair.boris.receipt, "boris-2")
+            return restored
 
-            pair.restore_anna = restore_fixture
+        pair.restore_anna = restore_fixture
 
-            @contextmanager
-            def client(current, *, reader):
-                i = len(homes)
-                self.assertEqual(reader, ["anna", "boris", "anna", "anna"][i])
-                self.assertIs(current, restored if i == 3 else getattr(pair, reader))
-                if i == 2:
-                    self.assertFalse(homes[0].exists())
-                    self.assertTrue(homes[1].exists())
+        @contextmanager
+        def client(current, *, reader):
+            i = len(homes)
+            self.assertEqual(reader, ["anna", "boris", "anna", "anna"][i])
+            self.assertIs(current, restored if i == 3 else getattr(pair, reader))
+            if i == 2:
+                self.assertFalse(homes[0].exists())
+                self.assertTrue(homes[1].exists())
 
-                def rpc(method, params):
-                    if method == "thread/start":
-                        self.assertIn(i, (2, 3))
-                        current.methods.extend(paired.DISCOVERY)
-                        current.first_list_sent.set()
-                        return {"thread": {"id": "fresh"}}
-                    self.assertEqual(i, 2)
-                    self.assertEqual(method, "mcpServerStatus/list")
-                    self.assertEqual(params["threadId"], "fresh")
+            def rpc(method, params):
+                if method == "thread/start":
+                    self.assertIn(i, (2, 3))
+                    current.methods.extend(paired.DISCOVERY)
+                    current.first_list_sent.set()
+                    return {"thread": {"id": "fresh"}}
+                self.assertEqual(i, 2)
+                self.assertEqual(method, "mcpServerStatus/list")
+                self.assertEqual(params["threadId"], "fresh")
+                current.methods.append("tools/list")
+                current.last_empty_title = "fresh"
+                info = {"name": "synthetic-runbooks", "version": "1",
+                        "title": "old" if fault == "cached" else "fresh"}
+                return {"data": [{"name": check.SERVER, "authStatus": "unsupported",
+                                  "serverInfo": info, "tools": {}}]}
+
+            if i == 3 and fault == "retained-restored-home":
+                retained = TemporaryDirectory()
+                self.addCleanup(retained.cleanup)
+                directory = nullcontext(retained.name)
+            else:
+                directory = TemporaryDirectory()
+            with directory as tmp:
+                homes.append(Path(tmp))
+                pid = 1 if i == 2 and fault == "same-process" else i + 1
+                if i == 3 and fault == "reuse-empty-process":
+                    pid = 3
+                home = homes[1] if i == 3 and fault == "reuse-peer-home" else homes[i]
+                yield SimpleNamespace(process=SimpleNamespace(pid=pid), rpc=rpc), home
+                if (i == 0 and fault == "late-old") or (i == 2 and fault == "late-fresh"):
                     current.methods.append("tools/list")
-                    current.last_empty_title = "fresh"
-                    info = {"name": "synthetic-runbooks", "version": "1",
-                            "title": "old" if fault == "cached" else "fresh"}
-                    return {"data": [{"name": check.SERVER, "authStatus": "unsupported",
-                                      "serverInfo": info, "tools": {}}]}
+                if i == 1 and fault == "late-restored":
+                    restored.methods.append("tools/list")
 
-                with TemporaryDirectory() as tmp:
-                    homes.append(Path(tmp))
-                    pid = 1 if i == 2 and fault == "same-process" else i + 1
-                    if i == 3 and fault == "reuse-empty-process":
-                        pid = 3
-                    home = homes[1] if i == 3 and fault == "reuse-peer-home" else homes[i]
-                    yield SimpleNamespace(process=SimpleNamespace(pid=pid), rpc=rpc), home
-                    if (i == 0 and fault == "late-old") or (i == 2 and fault == "late-fresh"):
-                        current.methods.append("tools/list")
-                    if i == 1 and fault == "late-restored":
-                        restored.methods.append("tools/list")
-
-            def scenario(current, *args, reconnect, restore, **kwargs):
-                if fault != "not-reopened":
-                    reconnect()
-                if restore and fault != "missing-restore":
-                    with restore() as (source_after, _, thread):
-                        self.assertEqual(thread, "fresh")
-                        self.assertIs(source_after, restored)
-                        self.assertEqual([p.exists() for p in homes], [False, True, False, True])
+        def scenario(current, *args, reconnect, restore, **kwargs):
+            if fault != "not-reopened":
+                reconnect()
+            if restore and fault != "missing-restore":
+                with restore() as (source_after, _, thread):
+                    self.assertEqual(thread, "fresh")
+                    self.assertIs(source_after, restored)
+                    self.assertEqual([p.exists() for p in homes], [False, True, False, True])
+                if fault != "retained-restored-home":
                     self.assertFalse(homes[3].exists())
-                current.boris.calls = current.boris.reads = 3
-                current.boris.call_tags.append(2)
-                if fault != "same-receipt":
-                    current.boris.receipt = "boris-3"
-                return paired.initializations(current), {"annaHttpCalls": 3, "outcome": "sourceUnavailable",
-                                                         "sourceRefusalConfirmed": True}
+            current.boris.calls = current.boris.reads = 3
+            current.boris.call_tags.append(2)
+            if fault != "same-receipt":
+                current.boris.receipt = "boris-3"
+            return paired.initializations(current), {"annaHttpCalls": 3, "outcome": "sourceUnavailable",
+                                                     "sourceRefusalConfirmed": True}
 
-            with patch.object(runbooks_http, "paired_fixture", return_value=nullcontext(pair)), \
-                    patch.object(check, "isolated_client", client), patch.object(paired, "exercise", scenario):
-                report = paired.run(empty_held_reply=True, post_failure_call=True, reconnect=True, restore=restore_tool)
-            self.assertTrue(report["freshProfileRelistedEmpty"] and report["peerReadAfterReconnect"])
-            self.assertIs(report.get("peerReadAfterRestore", False), restore_tool)
+        with patch.object(runbooks_http, "paired_fixture", return_value=nullcontext(pair)), \
+                patch.object(check, "isolated_client", client), patch.object(paired, "exercise", scenario):
+            report = paired.run(empty_held_reply=True, post_failure_call=True, reconnect=True, restore=restore_tool)
+        self.assertTrue(report["freshProfileRelistedEmpty"] and report["peerReadAfterReconnect"])
+        self.assertIs(report.get("peerReadAfterRestore", False), restore_tool)
+        if fault != "retained-restored-home":
             self.assertFalse(any(home.exists() for home in homes))
 
-        trial(None)
-        trial(None, restore_tool=True)
+    def test_reconnect_replaces_only_anna_and_requires_a_later_peer_receipt(self):
+        self.reconnect_trial(None)
+        self.reconnect_trial(None, restore_tool=True)
         for fault in ("reuse-empty-process", "reuse-peer-home", "missing-restore", "late-restored"):
             with self.subTest(fault=fault), self.assertRaises(check.CheckFailed):
-                trial(fault, restore_tool=True)
+                self.reconnect_trial(fault, restore_tool=True)
         for fault in ("cached", "same-process", "late-old", "late-fresh", "not-reopened", "same-receipt"):
             with self.subTest(fault=fault), self.assertRaises(check.CheckFailed):
-                trial(fault)
+                self.reconnect_trial(fault)
+
+    def test_restored_profile_must_be_removed(self):
+        self.reconnect_trial(None, restore_tool=True)
+        with self.assertRaisesRegex(check.CheckFailed, "restored client's temporary profile remains"):
+            self.reconnect_trial("retained-restored-home", restore_tool=True)
 
     def test_distinct_processes_and_profiles_are_required_before_discovery(self):
         source = SimpleNamespace(url="same")

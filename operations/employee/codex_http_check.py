@@ -254,8 +254,8 @@ class Client:
 
 
 @contextmanager
-def isolated_client(source, *, reader=None, same_profile=False):
-    """One installed client, limited to the temporary fixture's loopback port."""
+def isolated_profile(source, *, reader=None, same_profile=False):
+    """Keep one local profile for the lifetime of its temporary HTTP fixture."""
     binary = shutil.which("codex")
     require(sys.platform == "darwin" and binary and Path("/usr/bin/sandbox-exec").is_file(),
             "The isolated client check needs macOS, sandbox-exec and Codex CLI 0.144.5.")
@@ -290,24 +290,35 @@ def isolated_client(source, *, reader=None, same_profile=False):
             'check_for_update_on_startup = false\n[analytics]\nenabled = false\n'
             + servers, encoding="utf-8")
 
-        with subprocess.Popen(program + ["app-server", "--listen", "stdio://"], cwd=root, env=env,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, bufsize=0) as process:
-            try:
-                client = Client(process)
-                client.rpc("initialize", {"clientInfo": {"name": "direct_read", "version": "1"},
-                                          "capabilities": {"experimentalApi": True}})
-                process.stdin.write(b'{"method":"initialized","params":{}}\n')
-                yield client, profile
-                client.finish()
-            finally:
-                process.stdin.close()
+        @contextmanager
+        def start():
+            with subprocess.Popen(program + ["app-server", "--listen", "stdio://"], cwd=root, env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, bufsize=0) as process:
                 try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    raise CheckFailed("Client did not stop after the check.") from None
-            require(process.returncode == 0, "Client did not exit normally.")
+                    client = Client(process)
+                    client.rpc("initialize", {"clientInfo": {"name": "direct_read", "version": "1"},
+                                              "capabilities": {"experimentalApi": True}})
+                    process.stdin.write(b'{"method":"initialized","params":{}}\n')
+                    yield client, profile
+                    client.finish()
+                finally:
+                    process.stdin.close()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        raise CheckFailed("Client did not stop after the check.") from None
+                require(process.returncode == 0, "Client did not exit normally.")
+
+        yield start, profile
+
+
+@contextmanager
+def isolated_client(source, *, reader=None, same_profile=False):
+    with isolated_profile(source, reader=reader, same_profile=same_profile) as (start, _):
+        with start() as instance:
+            yield instance
 
 
 def run():
