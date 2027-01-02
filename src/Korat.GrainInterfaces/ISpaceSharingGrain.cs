@@ -19,7 +19,9 @@ public enum SpaceSharingStatus { Unavailable, Applied, Replayed, Invalid, Unauth
 [GenerateSerializer]
 public sealed record SpaceSharingResult(
     [property: Id(0)] SpaceSharingStatus Status,
-    [property: Id(1)] Guid BindingId = default);
+    [property: Id(1)] Guid BindingId = default,
+    [property: Id(2)] Guid? InvitationId = null,
+    [property: Id(3)] string? SpaceId = null);
 
 // The Space already exists when the first command creates an organization.
 // Both attachment and detachment must use the exact same Space key.
@@ -30,4 +32,16 @@ public interface ISpaceSharingGrain : IGrainWithStringKey
 
     Task<SpaceSharingResult> DisableAsync(SpaceSharingCaller caller, Guid operationId,
         Guid organizationId, Guid bindingId, CancellationToken cancellationToken);
+
+    Task<SpaceSharingResult> InviteAsync(SpaceSharingCaller caller, Guid operationId,
+        Guid organizationId, Guid bindingId, Guid recipientId, CancellationToken cancellationToken);
+}
+
+public interface ISharingInvitationGrain : IGrainWithGuidKey
+{
+    Task<SpaceSharingResult> AnswerAsync(SpaceSharingCaller caller, Guid operationId, bool accept,
+        CancellationToken cancellationToken);
+
+    Task<SpaceSharingResult> RevokeAsync(SpaceSharingCaller caller, Guid operationId,
+        CancellationToken cancellationToken);
 }

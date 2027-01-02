@@ -37,17 +37,18 @@ public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbConte
         {
             EnableSharing enable => enable.SpaceId,
             DisableSharing disable => disable.SpaceId,
+            InviteAccount invite => invite.SpaceId,
             _ => throw new SharingRejected(Invalid)
         };
         if (expected is null || expected.SpaceId != key) throw new SharingRejected(Invalid);
-        return ApplyCoreAsync(caller, operation, expected, ct);
+        return ApplyCoreAsync(caller, operation, expected, null, ct);
     }
 
     public Task<SharingReceipt> ApplyAsync(SharingActor caller, SharingOperation operation, CancellationToken ct = default) =>
-        ApplyCoreAsync(caller, operation, null, ct);
+        ApplyCoreAsync(caller, operation, null, null, ct);
 
     private async Task<SharingReceipt> ApplyCoreAsync(SharingActor caller, SharingOperation operation,
-        SpaceBindingVersion? expected, CancellationToken ct)
+        SpaceBindingVersion? expectedBinding, SharingInvitationVersion? expectedInvitation, CancellationToken ct)
     {
         if (operation.OperationId == Guid.Empty) throw new SharingRejected(Invalid);
         var actor = caller.Identity.User.Value;
@@ -77,11 +78,13 @@ public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbConte
 
                 var (binding, invitation) = operation switch
                 {
-                    EnableSharing enable => (await EnableAsync(db, caller, enable, expected, ct), null),
-                    DisableSharing disable => (await DisableAsync(db, caller, disable, expected, ct), null),
-                    InviteAccount invite => await InviteAsync(db, caller, invite, ct),
-                    AnswerInvitation answer => await RespondAsync(db, caller, answer.InvitationId, answer.Accept, ct),
-                    RevokeInvitation revoke => await RespondAsync(db, caller, revoke.InvitationId, null, ct),
+                    EnableSharing enable => (await EnableAsync(db, caller, enable, expectedBinding, ct), null),
+                    DisableSharing disable => (await DisableAsync(db, caller, disable, expectedBinding, ct), null),
+                    InviteAccount invite => await InviteAsync(db, caller, invite, expectedBinding, ct),
+                    AnswerInvitation answer => await RespondAsync(db, caller, answer.InvitationId, answer.Accept,
+                        expectedInvitation, ct),
+                    RevokeInvitation revoke => await RespondAsync(db, caller, revoke.InvitationId, null,
+                        expectedInvitation, ct),
                     _ => throw new SharingRejected(Invalid)
                 };
                 db.Add(new SharingChange

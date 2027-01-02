@@ -119,6 +119,13 @@ class AuthPlanTests(unittest.TestCase):
             "SpaceSharingActorRollsBackFailedBindingWrites",
             "SpaceSharingActorReconcilesCommittedBindingAfterLostReply",
             "SpaceSharingActorRetriesAnUnavailableFirstLoadWithoutDirectWrite",
+            "SharingInvitationActorRejectsBlankSpaceKeysBeforeDispatch",
+            "SharingInvitationActorRoutesCommandsAndRestoresAcceptedInvitation",
+            "SharingInvitationActorRevokesOnlyTheSelectedAssignment",
+            "SharingInvitationActorRetriesAnIncompleteInvitationReceipt",
+            "SharingInvitationActorKeepsAssignmentClosedWhenAcceptanceRacesWithdrawal",
+            "SharingInvitationActorRollsBackFailedAnswer",
+            "SharingInvitationActorReconcilesCommittedAnswerAfterLostReply",
         ))
         rows = [r for r in self.rows if r["DisplayName"] in expected]
         self.assertCountEqual([r["DisplayName"] for r in rows], expected)
