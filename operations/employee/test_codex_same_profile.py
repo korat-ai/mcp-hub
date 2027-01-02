@@ -16,7 +16,7 @@ import runbooks_http
 
 
 class SameProfileTests(unittest.TestCase):
-    def scenario(self, fault=None, *, reverse=False, delayed=(), shutdown=None):
+    def scenario(self, fault=None, *, reverse=False, delayed=(), shutdown=None, overlap=False):
         contract = runbooks_http.load_contract()
         tool = dict(contract["tool"], name=runbooks_http.TOOL)
         document = contract["result"]
@@ -45,7 +45,7 @@ class SameProfileTests(unittest.TestCase):
             }
             return status
 
-        def rpc(method, params):
+        def rpc(method, params, *, while_pending=None):
             nonlocal discoveries
             if method == "thread/start":
                 order.append("thread")
@@ -192,11 +192,30 @@ class SameProfileTests(unittest.TestCase):
                 current.receipt = previous
             if held:
                 pair.held.set()
+                if fault == "premature-release":
+                    injected.set()
+                    pair.release.set()
+                if fault == "no-hold-check":
+                    injected.set()
+                    pair.empty_reply_sent.set()
+                    return paired.EMPTY_404
+                with while_pending():
+                    self.assertFalse(pair.release.is_set())
                 if not pair.release.wait(3):
                     raise check.CheckFailed("The simulated source was never released.")
                 pair.empty_reply_sent.set()
                 return paired.EMPTY_404
 
+            if peer_second and overlap:
+                self.assertTrue(pair.held.is_set())
+                self.assertFalse(pair.release.is_set())
+                self.assertFalse(pair.empty_reply_sent.is_set())
+                if fault == "released-during-read":
+                    injected.set()
+                    pair.release.set()
+                if fault == "first-finished":
+                    injected.set()
+                    pair.empty_reply_sent.set()
             payload = dict(document, sourceReceipt=current.receipt)
             result = {"content": [{"type": "text", "text": json.dumps(payload)}],
                       "structuredContent": payload, "_meta": {"sourceReceipt": current.receipt}}
@@ -219,12 +238,16 @@ class SameProfileTests(unittest.TestCase):
 
             with patch.object(same, "verify_pair", extra_discovery):
                 with self.assertRaisesRegex(check.CheckFailed, "complete connection history"):
-                    same.exercise(pair, rpc)
+                    same.exercise(pair, rpc, overlap=overlap)
             self.assertTrue(injected.is_set())
             return
 
         if fault:
             expected = {
+                "premature-release": "Expected a held response",
+                "no-hold-check": "Expected a confirmed empty HTTP 404",
+                "released-during-read": "Second document arrived outside the hold",
+                "first-finished": "Second document arrived outside the hold",
                 "document-on-start": "Document returned during discovery",
                 "document-on-refresh": "Document returned during discovery",
                 "swapped-first-status": "Expected a fresh listing for this connection",
@@ -254,12 +277,12 @@ class SameProfileTests(unittest.TestCase):
                 "refusal-read": "Expected a new refusal without another read",
             }
             with self.assertRaisesRegex(check.CheckFailed, expected[fault]):
-                same.exercise(pair, rpc)
+                same.exercise(pair, rpc, overlap=overlap)
             self.assertTrue(injected.is_set(), f"Fault {fault} was not exercised")
             return
 
         if shutdown is None:
-            report = same.exercise(pair, rpc)
+            report = same.exercise(pair, rpc, overlap=overlap)
         else:
             # Keep the real exercise and both run() checks. The process and fixture
             # are in-memory doubles; the profile is a real temporary directory.
@@ -277,7 +300,8 @@ class SameProfileTests(unittest.TestCase):
                 self.assertIs(source, pair.anna)
                 self.assertTrue(same_profile)
                 with TemporaryDirectory() as path:
-                    yield SimpleNamespace(rpc=lambda method, params, **_: rpc(method, params)), Path(path)
+                    yield SimpleNamespace(rpc=lambda method, params, while_pending=None, **_: rpc(
+                        method, params, while_pending=while_pending)), Path(path)
                     if shutdown == "after-snapshot":
                         # Late source evidence from a completed read changes the
                         # activity snapshot without changing the method sequence.
@@ -288,8 +312,13 @@ class SameProfileTests(unittest.TestCase):
                     patch.object(same, "exercise", finish_exercise):
                 report = same.run()
             self.assertTrue(report["sameProfile"] and report["sameThread"])
+        middle = ["boris-2", "anna-3"] if overlap else ["anna-3", "boris-2"]
         self.assertEqual(order, ["thread", "discover", "anna-1", "boris-1", "anna-2",
-                                 "anna-3", "boris-2", "refresh", "boris-3"])
+                                 *middle, "refresh", "boris-3"])
+        if overlap:
+            self.assertIs(report["secondReadWhileHeld"], True)
+        else:
+            self.assertNotIn("secondReadWhileHeld", report)
         self.assertEqual(report["documentsReceived"], 4)
         self.assertEqual(report["distinctSourceReads"], 5)
         self.assertEqual(pair.anna.call_tags, issued[check.SERVER])
@@ -303,6 +332,17 @@ class SameProfileTests(unittest.TestCase):
                                   ("after-snapshot", "Unexpected activity during shutdown")):
             with self.subTest(fault=fault), self.assertRaisesRegex(check.CheckFailed, diagnostic):
                 self.scenario(shutdown=fault)
+
+    def test_second_document_is_verified_before_releasing_the_first(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.scenario(reverse=reverse, overlap=True)
+
+    def test_incomplete_hold_and_late_or_unverified_second_document_fail(self):
+        for fault in ("no-hold-check", "premature-release", "released-during-read", "first-finished",
+                      "stale-text", "stale-source-receipt", "wrong-source", "extra-http", "extra-reconnect"):
+            with self.subTest(fault=fault):
+                self.scenario(fault, overlap=True)
 
     def test_one_thread_and_both_listing_orders(self):
         for reverse in (False, True):

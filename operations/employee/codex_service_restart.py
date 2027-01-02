@@ -118,7 +118,7 @@ def restart(pair, rpc, before, receipts, *, previous_titles):
     return title, marker
 
 
-def run():
+def run(*, overlap=False):
     receipts, titles = set(), set()
     with runbooks_http.service_fixture() as pair:
         with check.isolated_profile(pair.anna, same_profile=True) as (start, profile):
@@ -128,7 +128,8 @@ def run():
             with start() as (first, path):
                 require(profile == path, "Unexpected temporary profile.")
                 result = same.exercise(pair, partial(first.rpc, tool_reply=paired.read_or_empty_404),
-                                       verify_second=verify_checklist, receipts=receipts, discovery_titles=titles)
+                                       verify_second=verify_checklist, receipts=receipts, discovery_titles=titles,
+                                       overlap=overlap)
                 before = same.activity(pair)
             require(first.process.poll() == 0 and same.activity(pair) == before,
                     "Unexpected activity as the original process stopped.")
@@ -154,10 +155,10 @@ def run():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 1:
-        sys.exit("This local client check accepts no arguments.")
+    if sys.argv[1:] not in ([], ["--read-while-held"]):
+        sys.exit("Usage: codex_service_restart.py [--read-while-held]")
     try:
-        print(json.dumps(run(), indent=2))
+        print(json.dumps(run(overlap=bool(sys.argv[1:])), indent=2))
     except check.CheckFailed as failure:
         sys.exit(str(failure))
     except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError, RuntimeError):

@@ -210,3 +210,61 @@ eight HTTP calls, six source reads and five received documents.
 The labels select two synthetic services. Neither process signs in. This
 does not establish user permissions, renewal, automatic tool refresh or
 what a conversation in the desktop app would choose.
+
+### Read the checklist while the rollback reply is held
+
+```sh
+python3 -IB operations/employee/codex_service_restart.py --read-while-held
+```
+
+This variant moves the second checklist read into the hold. After the
+source accepts the second rollback call, the driver asks for the checklist
+in the same CLI thread. It must match the second HTTP request, the new
+receipt, the full text and the structured result before releasing the
+rollback response. The CLI must return the checklist reply first with
+its own request ID. Immediately before release the driver samples buffered
+and readable CLI output. If even the start of the first RPC reply is
+visible, the check fails. A notification alone is allowed. This samples
+the local output stream, with no timing guarantee between that observation
+and the release itself. The driver then releases the first request, checks
+its empty HTTP 404 and makes a separate call that must be refused without
+a new read. The checklist must work after the list refresh and again
+after restart. Require `firstProcess.secondReadWhileHeld` true and the
+same totals as in the serial run. Run both variants to cover the read
+after refusal but before refresh as well.
+
+The fixture delays the first response. This does not measure two live
+grants, a real withdrawal, a second Hub node or scheduling by a model.
+
+## Two reader profiles and an unaffected owner
+
+From the repository root, run the following with the same prerequisites.
+
+```sh
+python3 -IB operations/employee/codex_two_profiles.py
+```
+
+The script uses three temporary profiles on one loopback URL. The
+`X-Runbooks-Reader` header selects a synthetic role. It provides no
+authentication. The first reader can discover and read the rollback
+instructions. The second reader sees an empty list and receives an explicit
+refusal when calling the known tool. The fixture then lists the tool for
+the second reader and both must read the full document.
+
+One fixture switch hides the tool for both readers. Each reader must get
+a fresh refusal before a manual refresh and after a fresh empty listing.
+The script restarts each reader in its own original temporary directory,
+one at a time, then calls the tool from both readers after each restart.
+The owner reads from the original thread at eight checkpoints, including
+while each reader is stopped. The script repeats with the restart order
+reversed.
+
+Expect two records with different `firstRestart` values. Each must contain
+20 attempts, 11 documents and 9 refusals. The CLI result and the fixture
+must agree for every call. Refused requests reach this fixture and never
+increment its document read count. A disconnected client, an empty list
+alone or a replayed response cannot stand in for a refusal.
+
+This checks installed CLI behavior at specific checkpoints. It cannot
+establish continuous availability, real employee identity, separate OAuth
+registrations, membership removal or enforcement by a Hub before forwarding.

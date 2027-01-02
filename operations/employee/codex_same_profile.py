@@ -1,6 +1,6 @@
 """Check two Runbooks connections at the same local URL in one installed Codex profile."""
 
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from functools import partial
 import json
 from pathlib import Path
@@ -64,7 +64,7 @@ def activity(pair):
                   tuple(m for m in s.methods if m != "ping")) for s in (pair.anna, pair.boris))
 
 
-def exercise(pair, rpc, *, verify_second=None, receipts=None, discovery_titles=None):
+def exercise(pair, rpc, *, verify_second=None, receipts=None, discovery_titles=None, overlap=False):
     # These are two synthetic source slots. Both calls use the same installed
     # process, thread and tool. Only the locally configured server name differs.
     a, b = pair.anna, pair.boris
@@ -110,18 +110,26 @@ def exercise(pair, rpc, *, verify_second=None, receipts=None, discovery_titles=N
     read(b, 1, second())
     require(not pair.held.is_set() and not pair.release.is_set(), "Unexpected early hold.")
 
-    # The app-server transport is serial. Do not issue another RPC until this one returns.
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(first)
+    held = None
+
+    @contextmanager
+    def while_pending():
+        nonlocal held
         try:
-            require(pair.held.wait(10) and not pending.done() and not pair.empty_reply_sent.is_set(),
-                    "Expected a held response on the first connection.")
+            require(pair.held.wait(10) and not pair.release.is_set() and not pair.empty_reply_sent.is_set()
+                    and a.call_tags == sent_a, "Expected a held response on the first connection.")
             record(a, 2)
             held = a.receipt
+            if overlap:
+                read(b, 2, second())
+                require(a.valid and pair.held.is_set() and not pair.release.is_set()
+                        and not pair.empty_reply_sent.is_set(), "Second document arrived outside the hold.")
+            yield
         finally:
             pair.release.set()
-        require(pending.result(timeout=30) is paired.EMPTY_404 and pair.empty_reply_sent.wait(1),
-                "Expected a confirmed empty HTTP 404.")
+
+    require(first(while_pending=while_pending) is paired.EMPTY_404 and held and pair.empty_reply_sent.wait(1),
+            "Expected a confirmed empty HTTP 404.")
     require(not pair.unavailable_reply_sent.is_set(), "Premature source refusal.")
     refusal = first()
     require(isinstance(refusal, dict) and refusal.get("isError") is True and refusal == {
@@ -130,7 +138,8 @@ def exercise(pair, rpc, *, verify_second=None, receipts=None, discovery_titles=N
         "Expected a new refusal without another read.")
 
     # Prove continuity before explicitly updating the tool lists.
-    read(b, 2, second())
+    if not overlap:
+        read(b, 2, second())
     for s, count in ((a, 3), (b, 2)):
         methods = [m for m in s.methods if m != "ping"]
         require(methods == paired.DISCOVERY * 2 + ["tools/call"] * count and not s.empty_listings,
@@ -158,7 +167,8 @@ def exercise(pair, rpc, *, verify_second=None, receipts=None, discovery_titles=N
         discovery_titles.update((*previous, a.last_empty_title, b.last_visible_title))
     return {"documentTitle": title, "documentsReceived": 4, "distinctSourceReads": len(receipts),
             "distinctHttpCalls": len(sent_a + sent_b), "firstRefused": True, "onlyFirstRelistedEmpty": True,
-            "secondReadBeforeRefresh": True, "secondReadAfterRefresh": True}
+            "secondReadBeforeRefresh": True, "secondReadAfterRefresh": True,
+            **({"secondReadWhileHeld": True} if overlap else {})}
 
 
 def run():
