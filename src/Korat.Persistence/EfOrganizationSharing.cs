@@ -103,7 +103,12 @@ public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbConte
             catch (Exception ex) when (ex is DbUpdateConcurrencyException || ex.GetBaseException() is PostgresException
                 { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.UniqueViolation })
             {
-                if (attempt >= 3) throw new SharingRejected(Conflict);
+                // Joining writes the shared directory, so colleagues accepting together
+                // can exhaust these attempts. Their invitations are still valid.
+                if (attempt >= 3) throw new SharingRejected(operation is AnswerInvitation { Accept: true } &&
+                    ex.GetBaseException() is PostgresException
+                    { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected }
+                    ? Busy : Conflict);
                 await Task.Delay(Random.Shared.Next(5, 30) * (attempt + 1), ct);
             }
         }
