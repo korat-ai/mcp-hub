@@ -23,15 +23,17 @@ people should need no restart, file change or help from the operator.
 
 ### Four separate decisions
 
-An employee gets access only after all four, in this order. Each one is
-recorded separately and none of them implies the next.
+An employee gets access only after four decisions, in this order, and one
+automatic step by the app. Each decision is recorded separately and none of
+them implies the next.
 
-| Decision | Who | Where | What it leaves open |
+| Step | Who | Where | What it leaves open |
 | --- | --- | --- | --- |
 | Approve the publication | Reviewer | **Account → Team sharing → Services** | Lists one service version for one employee. Nobody has asked for access yet. |
 | Request access | Employee | Consent form opened from the registered app | Waits for the owner. The app receives no code. |
 | Approve the request | Space owner | **Access → Permissions → Service access requests** | Allows this request to be confirmed. The app still has no access. |
-| Confirm | The same employee | A new attempt from the same app | Issues access. A successful read needs its own check. |
+| Confirm | The same employee | A new attempt from the same app | Records the confirmation and sends the app a one-time code. The app cannot read yet. |
+| Exchange the code | The app, automatically | In the app, right after the confirmation | Gives the app access. Hub's confirmation record does not show that this succeeded. A read needs its own check. |
 
 Each employee has a separate publication, request and confirmation. A
 request lasts 24 hours from its own submission. Neither the owner's approval
@@ -60,8 +62,9 @@ reviewer. The steps are the same.
 5. **Each employee** opens the service in **Catalog → Shared with you**,
    follows **How to request access** and sends a request from the app.
 6. **The owner** checks and approves each request separately.
-7. **Each employee** returns to the same app with the same settings, confirms
-   their own request and checks a read.
+7. **Each employee** returns to the same app with the same settings and
+   confirms their own request. Once the app reports that it is connected,
+   they check a read.
 
 Steps 1 to 6 work in the current build on a running Hub. Step 7 works only
 for the one service version named in the
@@ -97,7 +100,9 @@ own request, deadline and connection.
 This is a requirement for the version that includes
 [#630](https://github.com/korat-ai/mcp-hub/issues/630). The current build
 cannot pass it, because the second team stops at step 7. Use synthetic
-accounts and one Hub process for the whole check.
+accounts and one Hub process for the whole check. Give each organization its
+own owner, reviewer and employees, with nobody in both. An employee who
+belongs to both would correctly see the services offered to them in each.
 
 1. Record when the Hub process started. Connect the owner and two employees
    of the first team. Each reads the
@@ -544,7 +549,9 @@ and tokens.
 
 If the employee already has an approved request from
 [the preparation](#collect-the-requests-while-entry-is-off), match its
-reference and deadline and continue with step 3.
+reference and deadline and continue with step 3. Once the pilot is on, every
+further employee of the same service follows these steps on the running Hub.
+None of them needs a restart.
 
 Before step 1, sign in as the employee and open **Catalog → Shared with
 you**. Select the approved service with no previous request. On the
@@ -581,9 +588,9 @@ again under the same name must require a new selection.
    matches. In separate cases, change the registration or return a listing
    address different from the approved resource. Each must hide the copy
    action for that approval. Keep the original registration for step 3.
-3. Restart the host with the same registration, database and keys. Start a new
-   attempt from the same app with the exact callback, resource and scopes, and
-   fresh state and S256 again. In **Your active requests**, compare the full
+3. On the running Hub, start a new attempt from the same app with the same
+   registration, the exact callback, resource and scopes, and fresh state and
+   S256 again. In **Your active requests**, compare the full
    **Request reference** and deadline with **View request** in the catalog.
    Choose **Connect** on the approved service only if both match.
    Verify that confirmation commits before the callback. Both accounts should
@@ -749,6 +756,22 @@ Record the build, app, discovery and read result separately without cookies,
 authorization URLs, callback parameters or tokens. The web tests use
 in-process hosts and synthetic routing. Evidence from the specific app and
 an isolated installation requires a separate run.
+
+### Optional: check that an approval survives a restart
+
+This is a separate exercise for the installation operator, for example before
+a service upgrade. Connecting an employee does not need it.
+
+Use a separate test employee with an approved, unconfirmed request. Restart
+the host with the same registration, database and keys. Both inboxes should
+still show the same request reference, approval and deadline. The employee
+can then confirm from the same app. Colleagues who were already connected
+should read again without a new request or approval, possibly after their app
+reconnects.
+
+The [registration test](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ClientRestart.cs)
+covers the approval with an unchanged and a changed app registration. Record
+the result from the installed apps separately.
 
 ### Submit an open form after its host stops
 
