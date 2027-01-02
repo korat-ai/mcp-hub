@@ -1,4 +1,4 @@
-"""Check two independent installed clients on the same local Runbooks fixture."""
+"""Check independent installed clients on the same local Runbooks fixture."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -66,13 +66,25 @@ def read_or_client_error(message, expected):
     return check.ToolCallError(error["code"])
 
 
+def original_readers(pair):
+    if getattr(pair, "marina", None) is not None:
+        return pair.anna, pair.boris, pair.marina
+    return pair.anna, pair.boris
+
+
 def initializations(pair):
     # Starting a thread and listing its tools may each trigger discovery.
-    return tuple(s.methods.count("initialize") for s in (pair.anna, pair.boris))
+    return tuple(s.methods.count("initialize") for s in original_readers(pair))
 
 
 def listings(pair):
-    return tuple(s.methods.count("tools/list") for s in (pair.anna, pair.boris))
+    return tuple(s.methods.count("tools/list") for s in original_readers(pair))
+
+
+def activity(readers):
+    """Snapshot the evidence before a later read can overwrite the previous receipt."""
+    return tuple((s.valid, s.calls, s.reads, tuple(s.call_tags), s.receipt,
+                  tuple(m for m in s.methods if m != "ping")) for s in readers)
 
 
 def rediscover_anna(pair, reopen, starts, discoveries):
@@ -81,6 +93,7 @@ def rediscover_anna(pair, reopen, starts, discoveries):
             and not reader.empty_listings, "Unexpected discovery before reconnecting.")
     previous, receipt = reader.last_empty_title, reader.receipt
     offset = len(reader.methods)
+    peers = activity(original_readers(pair)[1:])
     reopen()
     current, listed = initializations(pair), listings(pair)
     # The CLI can discover at startup and again on status. A final empty
@@ -89,7 +102,7 @@ def rediscover_anna(pair, reopen, starts, discoveries):
     require(reader.valid and reader.last_empty_title and reader.last_empty_title != previous
             and observed in (DISCOVERY, DISCOVERY * 2)
             and reader.empty_listings == listed[0] - discoveries[0]
-            and current[1] == starts[1] and listed[1] == discoveries[1]
+            and peers == activity(original_readers(pair)[1:])
             and reader.calls == 3 and reader.reads == 2 and reader.receipt == receipt,
             "Only the new profile may rediscover, with every list empty and no new read.")
     return current, listed
@@ -113,17 +126,28 @@ def verify_restored(source, outcome, tags, receipt):
 
 
 def exercise(pair, anna_rpc, boris_rpc, *, empty_held_reply=False, post_failure_call=False,
-             reconnect=None, restore=None):
+             reconnect=None, restore=None, owner_rpc=None):
+    owner = getattr(pair, "marina", None)
+    require((owner_rpc is None) == (owner is None) and (owner is None or restore is not None),
+            "The owner check requires three readers and restoration.")
     require(restore is None or reconnect is not None, "Expected empty discovery before restoration.")
     require(reconnect is None or post_failure_call, "Expected a new request before reconnecting.")
     require(not post_failure_call or empty_held_reply, "Expected the empty held reply.")
     first, peer = pair.anna, pair.boris
-    first_requests, peer_requests = [], []
+    first_requests, peer_requests, owner_requests = [], [], []
     read_first = check.open_reader(anna_rpc, first, sent=first_requests)
+    ready = activity((first,))
     read_peer = check.open_reader(boris_rpc, peer, sent=peer_requests)
+    require(ready == activity((first,)), "The first reader changed during peer discovery.")
+    if owner is not None:
+        require(owner.reader == "marina" and owner.url == peer.url == first.url
+                and owner is not peer and owner is not first, "Expected an independent owner reader.")
+        ready = activity((first, peer))
+        read_owner = check.open_reader(owner_rpc, owner, sent=owner_requests)
+        require(ready == activity((first, peer)), "A reader changed during owner discovery.")
     starts = initializations(pair)
     discoveries = listings(pair)
-    require(all(starts), "Expected both clients to initialize.")
+    require(all(starts), "Expected all clients to initialize.")
     receipts = set()
     steps = []
     restored_requests = []
@@ -142,8 +166,15 @@ def exercise(pair, anna_rpc, boris_rpc, *, empty_held_reply=False, post_failure_
         steps.append(f"{label or source.reader}-{count}:document")
         return title, marker
 
+    def survivors(count):
+        received(peer, count, read_peer())
+        if owner is not None:
+            received(owner, count, read_owner())
+            require(starts[1:] == initializations(pair)[1:] and discoveries[1:] == listings(pair)[1:],
+                    "A surviving client reconnected or refreshed its tool list.")
+
     title, marker = received(first, 1, read_first())
-    received(peer, 1, read_peer())
+    survivors(1)
     require(not pair.held.is_set() and not pair.release.is_set(), "Unexpected early hold.")
 
     # The first client waits in its own RPC. Only the test driver can release
@@ -156,7 +187,7 @@ def exercise(pair, anna_rpc, boris_rpc, *, empty_held_reply=False, post_failure_
             held_receipt = first.receipt
             require(not pending.done() and not pair.release.is_set(), "The read completed too early.")
             steps.append("anna-2:held")
-            received(peer, 2, read_peer())
+            survivors(2)
             require(not pending.done() and not pair.release.is_set() and first.valid,
                     "The peer did not finish during the hold.")
             require(not pair.empty_reply_sent.is_set(), "An empty reply was sent before release.")
@@ -195,11 +226,16 @@ def exercise(pair, anna_rpc, boris_rpc, *, empty_held_reply=False, post_failure_
                     starts, discoveries = rediscover_anna(pair, reconnect, starts, discoveries)
                     outcome["freshDiscoveries"] = first.empty_listings
                     steps.append("anna:freshProfileEmpty")
+                    if owner is not None:
+                        # A later successful read cannot establish availability during the refusal.
+                        survivors(3)
                     if restore is not None:
                         # A new synthetic generation is created only by the driver.
                         # Neither reconnect nor a discovery makes the tool available.
+                        original = activity(original_readers(pair))
                         with restore() as (restored, rpc, thread):
-                            require(restored is not first and restored is not peer and restored.reader == "anna"
+                            require(restored is not first and restored is not peer and restored is not owner
+                                    and restored.reader == "anna"
                                     and restored.url == first.url and restored.port == first.port,
                                     "Expected a new Anna reader on the same fixture.")
                             call = check.open_reader(rpc, restored, thread=thread, sent=restored_requests,
@@ -211,17 +247,25 @@ def exercise(pair, anna_rpc, boris_rpc, *, empty_held_reply=False, post_failure_
                             received(restored, 1, call(), "anna-restored")
                             restored_receipt = restored.receipt
                         verify_restored(restored, outcome, restored_requests, restored_receipt)
-                        require(peer.calls == peer.reads == 2 and initializations(pair) == starts
-                                and listings(pair) == discoveries,
+                        require(original == activity(original_readers(pair)),
                                 "Original clients changed during restoration.")
                         outcome.update(restoredAnnaHttpCalls=restored.calls, restoredAnnaSourceReads=restored.reads)
-            received(peer, 3, read_peer())
+            survivors(4 if owner is not None else 3)
         else:
             received(first, 2, result)
     # Check both app-server attempts and source deliveries, including the
     # additional request in the case where it was rejected before HTTP.
-    sent = first_requests + peer_requests + restored_requests
+    sent = first_requests + peer_requests + restored_requests + owner_requests
     source_tags = first.call_tags + peer.call_tags
+    if owner is not None:
+        source_tags += owner.call_tags
+        for source, requests in ((peer, peer_requests), (owner, owner_requests)):
+            history = [method for method in source.methods if method != "ping"]
+            require(source.valid and source.calls == source.reads == len(requests) == 4
+                    and source.call_tags == requests and not source.empty_listings
+                    and history in (DISCOVERY + ["tools/call"] * 4, DISCOVERY * 2 + ["tools/call"] * 4),
+                    "Expected four uninterrupted reads from each surviving client.")
+        outcome.update(marinaHttpCalls=owner.calls, marinaSourceReads=owner.reads)
     if restore is not None:
         verify_restored(restored, outcome, restored_requests, restored_receipt)
         source_tags += restored.call_tags
@@ -230,10 +274,12 @@ def exercise(pair, anna_rpc, boris_rpc, *, empty_held_reply=False, post_failure_
     require(starts == initializations(pair), "Expected continuous use after discovery.")
     if post_failure_call:
         expected_anna_calls = 3 if outcome["outcome"] == "sourceUnavailable" else 2
-        require(len(first_requests) == len(peer_requests) == 3 and len(receipts) == 5 + len(restored_requests),
+        peer_count = 4 if owner is not None else 3
+        expected_reads = 2 + peer_count + len(restored_requests) + len(owner_requests)
+        require(len(first_requests) == 3 and len(peer_requests) == peer_count and len(receipts) == expected_reads,
                 "Unexpected request or distinct source read count.")
         require(first.valid and peer.valid and first.calls == expected_anna_calls
-                and first.reads == 2 and first.receipt == held_receipt and peer.calls == peer.reads == 3
+                and first.reads == 2 and first.receipt == held_receipt and peer.calls == peer.reads == peer_count
                 and first.call_tags == first_requests[:expected_anna_calls]
                 and peer.call_tags == peer_requests
                 and pair.unavailable_reply_sent.is_set() == (expected_anna_calls == 3)
@@ -242,20 +288,23 @@ def exercise(pair, anna_rpc, boris_rpc, *, empty_held_reply=False, post_failure_
         outcome.update({"annaHttpCalls": first.calls, "annaSourceReads": first.reads,
                         "borisHttpCalls": peer.calls, "borisSourceReads": peer.reads,
                         "distinctRequestTags": len(set(sent)), "distinctHttpTags": len(set(source_tags)),
-                        "distinctSourceReads": len(receipts), "documentsReceived": 4 + len(restored_requests),
+                        "distinctSourceReads": len(receipts), "documentsReceived": len(receipts) - 1,
                         "documentTitle": title, "documentMarker": marker, "verifiedOrder": steps})
         return starts, outcome
     require(len(set(source_tags)) == len(receipts), "Request tags overlapped.")
     return starts
 
 
-def run(*, empty_held_reply=False, post_failure_call=False, reconnect=False, restore=False):
+def run(*, empty_held_reply=False, post_failure_call=False, reconnect=False, restore=False, with_owner=False):
+    require(not with_owner or restore, "The owner check requires restoration.")
     require(not restore or reconnect, "Expected empty discovery before restoration.")
     require(not reconnect or post_failure_call, "Expected a new request before reconnecting.")
     with runbooks_http.paired_fixture(empty_held_reply=empty_held_reply,
                                       post_failure_call=post_failure_call,
-                                      withdraw_after_refusal=reconnect) as pair:
-        require(pair.anna.url == pair.boris.url, "Expected one fixture endpoint.")
+                                      withdraw_after_refusal=reconnect, with_owner=with_owner) as pair:
+        readers = original_readers(pair)
+        require(len(readers) == (3 if with_owner else 2) and all(s.url == pair.anna.url for s in readers),
+                "Expected one fixture endpoint.")
         with ExitStack() as clients:
             original = clients.enter_context(ExitStack())
             anna, first_home = original.enter_context(check.isolated_client(pair.anna, reader="anna"))
@@ -263,14 +312,29 @@ def run(*, empty_held_reply=False, post_failure_call=False, reconnect=False, res
             require(anna.process.pid != boris.process.pid and not first_home.samefile(second_home),
                     "Expected two separate clients and profiles.")
 
-            peer_receipt_at_reconnect = None
+            original_pids = {anna.process.pid, boris.process.pid}
+            surviving_homes = [second_home]
+            if with_owner:
+                marina, owner_home = clients.enter_context(check.isolated_client(pair.marina, reader="marina"))
+                require(marina.process.pid not in original_pids and not owner_home.samefile(first_home)
+                        and not owner_home.samefile(second_home), "Expected a separate owner process and profile.")
+                original_pids.add(marina.process.pid)
+                surviving_homes.append(owner_home)
+
+            def survivor_receipts():
+                return tuple(s.receipt for s in readers[1:])
+
+            def separate_home(home):
+                return all(not home.samefile(other) for other in surviving_homes)
+
+            at_reconnect = None
             previous_home = previous_pid = None
             restored = None
 
             def reopen_anna():
-                nonlocal peer_receipt_at_reconnect, previous_home, previous_pid
-                require(peer_receipt_at_reconnect is None and pair.unavailable_reply_sent.is_set()
-                        and pair.boris.calls == pair.boris.reads == 2,
+                nonlocal at_reconnect, previous_home, previous_pid
+                require(at_reconnect is None and pair.unavailable_reply_sent.is_set()
+                        and all(s.calls == s.reads == 2 for s in readers[1:]),
                         "Expected one reconnect after the refusal, before the peer's last read.")
                 # A late discovery by the retiring profile cannot certify its replacement.
                 before = initializations(pair), listings(pair)
@@ -278,37 +342,37 @@ def run(*, empty_held_reply=False, post_failure_call=False, reconnect=False, res
                 require(not first_home.exists() and before == (initializations(pair), listings(pair)),
                         "Unexpected activity while closing the first client.")
                 with check.isolated_client(pair.anna, reader="anna") as (fresh, home):
-                    require(fresh.process.pid not in (anna.process.pid, boris.process.pid)
-                            and home != first_home and not home.samefile(second_home),
+                    require(fresh.process.pid not in original_pids and home != first_home and separate_home(home),
                             "Expected a fresh client and profile for the same reader.")
                     thread = check.start_replacement(fresh.rpc, pair.anna)
                     check.check_empty_status(fresh.rpc, pair.anna, thread,
                                              expected_calls=3, expected_reads=2)
                     after = initializations(pair), listings(pair)
                 require(not home.exists() and after == (initializations(pair), listings(pair))
-                        and pair.boris.calls == pair.boris.reads == 2,
+                        and all(s.calls == s.reads == 2 for s in readers[1:]),
                         "Unexpected activity while closing the fresh client.")
-                peer_receipt_at_reconnect = pair.boris.receipt
+                at_reconnect = survivor_receipts()
                 previous_home, previous_pid = home, fresh.process.pid
 
             @contextmanager
             def restore_anna():
                 nonlocal restored
                 require(previous_home is not None and not previous_home.exists() and not first_home.exists()
-                        and second_home.exists() and peer_receipt_at_reconnect == pair.boris.receipt,
-                        "Expected only the original peer before restoring the fixture.")
+                        and all(path.exists() for path in surviving_homes),
+                        "Expected only the original peers before restoring the fixture.")
+                if with_owner:
+                    require(all(s.calls == s.reads == 3 for s in readers[1:])
+                            and set(at_reconnect).isdisjoint(survivor_receipts()),
+                            "Both surviving clients must read while Anna's tool is absent.")
+                else:
+                    require(at_reconnect == survivor_receipts(), "Unexpected read before restoring the fixture.")
                 restored = pair.restore_anna()
                 with check.isolated_client(restored, reader="anna") as (new, home):
-                    require(new.process.pid not in (anna.process.pid, boris.process.pid, previous_pid)
-                            and home not in (first_home, previous_home) and not home.samefile(second_home),
+                    require(new.process.pid not in original_pids and new.process.pid != previous_pid
+                            and home not in (first_home, previous_home) and separate_home(home),
                             "Expected a separate profile for the restored reader.")
                     yield restored, new.rpc, check.start_replacement(new.rpc, restored)
                 require(not home.exists(), "The restored client's temporary profile remains.")
-
-            def activity():
-                readers = (pair.anna, pair.boris) if restored is None else (pair.anna, pair.boris, restored)
-                return tuple((s.valid, tuple(s.call_tags), s.receipt, tuple(m for m in s.methods if m != "ping"))
-                             for s in readers)
 
             first_rpc = partial(anna.rpc, tool_reply=read_or_empty_404) if empty_held_reply else anna.rpc
             if post_failure_call:
@@ -319,32 +383,39 @@ def run(*, empty_held_reply=False, post_failure_call=False, reconnect=False, res
 
                 starts, outcome = exercise(pair, first_rpc, boris.rpc, empty_held_reply=empty_held_reply,
                                            post_failure_call=True, reconnect=reopen_anna if reconnect else None,
-                                           restore=restore_anna if restore else None)
-                source_activity = activity()
+                                           restore=restore_anna if restore else None,
+                                           owner_rpc=marina.rpc if with_owner else None)
+                active = readers if restored is None else (*readers, restored)
+                source_activity = activity(active)
             else:
                 starts = exercise(pair, first_rpc, boris.rpc, empty_held_reply=empty_held_reply)
-    require(not first_home.exists() and not second_home.exists(), "A temporary profile remains.")
+    require(not first_home.exists() and not any(path.exists() for path in surviving_homes),
+            "A temporary profile remains.")
     expected_anna_calls = outcome["annaHttpCalls"] if post_failure_call else 2
-    require(starts == initializations(pair) and pair.anna.valid and pair.boris.valid
+    expected_peer_calls = 4 if with_owner else (3 if empty_held_reply else 2)
+    require(starts == initializations(pair) and pair.anna.valid
             and pair.anna.calls == expected_anna_calls and pair.anna.reads == 2
-            and pair.boris.calls == pair.boris.reads == (3 if empty_held_reply else 2),
+            and all(s.valid and s.calls == s.reads == expected_peer_calls for s in readers[1:]),
             "Unexpected source activity.")
     if post_failure_call:
-        require(source_activity == activity()
+        require(source_activity == activity(active)
                 and pair.unavailable_reply_sent.is_set() == (outcome["outcome"] == "sourceUnavailable"),
                 "Unexpected source activity.")
         continuity = {"originalThreads": True}
         if reconnect:
-            require(peer_receipt_at_reconnect and pair.boris.receipt
-                    and pair.boris.receipt != peer_receipt_at_reconnect,
+            require(at_reconnect and all(at_reconnect) and all(survivor_receipts())
+                    and set(at_reconnect).isdisjoint(survivor_receipts()),
                     "Missing a fresh peer read after reconnecting.")
             continuity = {"freshProfileRelistedEmpty": True, "peerReadAfterReconnect": True,
                           "peerOriginalThread": True}
         if restore:
             require(restored is not None and restored.valid and restored.calls == restored.reads == 1,
                     "Missing read on the restored fixture.")
-            starts = (starts[0] + restored.methods.count("initialize"), starts[1])
+            starts = (starts[0] + restored.methods.count("initialize"), *starts[1:])
             continuity.update(fixtureRestoredByDriver=True, restoredProfileRead=True, peerReadAfterRestore=True)
+        if with_owner:
+            continuity.update(ownerOriginalThread=True, ownerReadWhileHeld=True, ownerReadAfterRestore=True,
+                              bothReadWhileToolAbsent=True)
         return {"client": check.VERSION, "transport": "direct loopback HTTP",
                 "tool": runbooks_http.TOOL, "separateProfiles": True, "sameEndpoint": True,
                 **continuity, "discoveryBeforeRead": True,
@@ -360,11 +431,12 @@ def run(*, empty_held_reply=False, post_failure_call=False, reconnect=False, res
             "signInTested": False, "hubTested": False, "revocationTested": False}
 
 
-def main(*, post_failure_call=False, reconnect=False, restore=False):
+def main(*, post_failure_call=False, reconnect=False, restore=False, with_owner=False):
     try:
-        if post_failure_call or reconnect or restore:
+        if post_failure_call or reconnect or restore or with_owner:
+            restore = restore or with_owner
             report = run(empty_held_reply=True, post_failure_call=True, reconnect=reconnect or restore,
-                         restore=restore)
+                         restore=restore, with_owner=with_owner)
             print(json.dumps(report, indent=2))
             return 0 if report["postFailureCall"]["sourceRefusalConfirmed"] else 1
         report = run()
@@ -374,14 +446,18 @@ def main(*, post_failure_call=False, reconnect=False, restore=False):
         print(str(failure), file=sys.stderr)
         return 1
     except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, AttributeError, RuntimeError):
-        print("Could not verify the two local clients.", file=sys.stderr)
+        print("Could not verify the three local clients." if with_owner else
+              "Could not verify the two local clients.", file=sys.stderr)
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--post-failure-call"], ["--reconnect-after-refusal"], ["--restore-after-refusal"]):
-        sys.exit("Use --post-failure-call, --reconnect-after-refusal or --restore-after-refusal separately.")
+    if sys.argv[1:] not in ([], ["--post-failure-call"], ["--reconnect-after-refusal"],
+                            ["--restore-after-refusal"], ["--restore-with-owner"]):
+        sys.exit("Use one of --post-failure-call, --reconnect-after-refusal, "
+                 "--restore-after-refusal or --restore-with-owner.")
     sys.exit(main(post_failure_call=sys.argv[1:] == ["--post-failure-call"],
                   reconnect=sys.argv[1:] == ["--reconnect-after-refusal"],
-                  restore=sys.argv[1:] == ["--restore-after-refusal"]))
+                  restore=sys.argv[1:] == ["--restore-after-refusal"],
+                  with_owner=sys.argv[1:] == ["--restore-with-owner"]))

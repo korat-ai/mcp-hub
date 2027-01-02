@@ -71,7 +71,7 @@ thread, run this separate scenario.
 python3 -IB operations/employee/codex_paired_read.py --reconnect-after-refusal
 ```
 
-Both replacement-profile checks remove Anna's tool after the source has returned
+The replacement-profile checks remove Anna's tool after the source has returned
 `Synthetic runbook unavailable` on her third call. The earlier 404 alone
 leaves the tool listed. The driver closes Anna's first process, checks that
 its temporary profile is gone and opens another one with the same reader
@@ -111,6 +111,40 @@ Require exit code 0 and `freshProfileRelistedEmpty`, `fixtureRestoredByDriver`,
 Seven tagged calls produce six distinct source reads and five delivered
 documents. The fixture simulates availability. This check cannot establish
 that an owner granted new access or that a previous grant was revoked.
+
+## Check two surviving clients during the same interruption
+
+```sh
+python3 -IB operations/employee/codex_paired_read.py --restore-with-owner
+```
+
+This variant adds a third temporary CLI profile on the same local URL.
+Boris and Marina each read the guide in their original thread at four points.
+
+1. Before Anna's second read.
+2. While the fixture holds that reply.
+3. After the explicit refusal and empty discovery, before restoration.
+4. After Anna reads a fresh copy in a new profile.
+
+The driver checks both complete documents and their individual receipts
+at each point. The two reads in a pair run in sequence. Each client keeps
+its CLI process, profile and thread ID. A closure notice for that thread
+fails the check even if it arrives before the start reply or is already
+buffered or readable after the final read. The last sample is taken just
+before the driver closes stdin. Notices first observed after that sample
+can be part of normal shutdown. The check also rejects new MCP initialization
+or tool discovery after that client's initial status. It cannot detect an
+unreported closure or measure TCP connection lifetime.
+
+Require exit code 0 and `peerOriginalThread`, `ownerOriginalThread`,
+`bothReadWhileToolAbsent`, `peerReadAfterRestore` and `ownerReadAfterRestore`
+all true. In `postFailureCall`, check `verifiedOrder` and four source reads
+each for Boris and Marina. Expect 12 tagged calls, 11 distinct source reads
+and 10 delivered documents. The fixture reads the held document but returns
+an empty HTTP 404. A separate refused call reads nothing.
+
+The names identify local fixture slots. This mode does not sign in, test
+owner permissions, revoke an actual grant or observe a second Hub node.
 
 ## Two connections in one profile
 

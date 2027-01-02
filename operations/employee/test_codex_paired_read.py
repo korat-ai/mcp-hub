@@ -17,7 +17,8 @@ import runbooks_http
 
 class PairedReadTests(unittest.TestCase):
     def run_pair(self, fault=None, *, startup_discovery=False, empty_held_reply=False,
-                 post_failure_call=False, local_error=False, reconnect=False, restore=False):
+                 post_failure_call=False, local_error=False, reconnect=False, restore=False,
+                 with_owner=False):
         contract = runbooks_http.load_contract()
         tool = dict(contract["tool"], name=runbooks_http.TOOL)
         listing = {"data": [{"name": check.SERVER, "authStatus": "unsupported",
@@ -31,6 +32,7 @@ class PairedReadTests(unittest.TestCase):
                                    url="http://127.0.0.1:8080/mcp/test", port=8080)
 
         pair = SimpleNamespace(anna=source("anna"), boris=source("boris"),
+                               marina=source("marina") if with_owner else None,
                                held=threading.Event(), release=threading.Event(),
                                empty_reply_sent=threading.Event(),
                                unavailable_reply_sent=threading.Event())
@@ -57,6 +59,9 @@ class PairedReadTests(unittest.TestCase):
                 self.assertEqual(params["threadId"], thread_id)
                 if method == "mcpServerStatus/list":
                     current.methods.extend(["initialize", "notifications/initialized", "tools/list"])
+                    if current is pair.marina and fault == "peer-reopens-during-owner-startup":
+                        injected.set()
+                        pair.boris.methods.extend(["initialize", "notifications/initialized", "tools/list"])
                     order.append(f"{current.reader}-discovery")
                     return listing
                 self.assertEqual(method, "mcpServer/tool/call")
@@ -71,6 +76,7 @@ class PairedReadTests(unittest.TestCase):
                 receipt = f"{current.reader}-receipt-{len(issued)}"
                 second = len(issued) == 2
                 is_anna = current is pair.anna
+                is_owner = with_owner and current is pair.marina
                 rejected = empty_held_reply and second and is_anna
                 recovery = empty_held_reply and len(issued) == 3 and not is_anna
 
@@ -168,6 +174,9 @@ class PairedReadTests(unittest.TestCase):
                             (recovery and fault == "recovery-cross")):
                         injected.set()
                         receipt = pair.anna.receipt
+                    if is_owner and len(issued) == 3 and fault in ("owner-repeat", "owner-cross"):
+                        injected.set()
+                        receipt = current.receipt if fault == "owner-repeat" else pair.boris.receipt
                     current.receipt = receipt
                     receipts.append(receipt)
                 else:
@@ -192,7 +201,7 @@ class PairedReadTests(unittest.TestCase):
                         injected.set()
                 elif second:
                     overlap.append((pair.held.is_set(), pair.release.is_set(), anna_done.is_set()))
-                    if fault == "early-release":
+                    if fault == "early-release" or (is_owner and fault == "owner-early-release"):
                         injected.set()
                         pair.release.set()
                         self.assertTrue(anna_done.wait(3))
@@ -207,6 +216,27 @@ class PairedReadTests(unittest.TestCase):
                         receipt = None
                 payload = {**document, "sourceReceipt": current.receipt}
                 text, structured = payload, payload
+                if is_owner and len(issued) == 3 and fault in ("owner-old-response", "owner-cross-response"):
+                    injected.set()
+                    receipt = "marina-receipt-2" if fault == "owner-old-response" else pair.boris.receipt
+                if is_owner and len(issued) == 3 and fault in ("owner-old-body", "owner-cross-body"):
+                    injected.set()
+                    stale = "marina-receipt-2" if fault == "owner-old-body" else pair.boris.receipt
+                    text = structured = {**document, "sourceReceipt": stale}
+                if is_owner and second and fault == "owner-reinitialize":
+                    injected.set()
+                    current.methods.extend(["initialize", "notifications/initialized", "tools/list"])
+                if is_owner and len(issued) == 4 and fault == "owner-extra-http":
+                    injected.set()
+                    current.calls += 1
+                    current.methods.append("tools/call")
+                    current.call_tags.append(tag)
+                if is_owner and len(issued) == 4 and fault == "owner-extra-read":
+                    injected.set()
+                    current.reads += 1
+                if is_owner and len(issued) == 4 and fault == "owner-rediscovery":
+                    injected.set()
+                    current.methods.append("tools/list")
                 if second and not is_anna and fault in ("old-text", "old-structured", "old-body"):
                     injected.set()
                     old = {**document, "sourceReceipt": "boris-receipt-1"}
@@ -232,6 +262,9 @@ class PairedReadTests(unittest.TestCase):
             self.assertTrue(pair.unavailable_reply_sent.is_set())
             self.assertEqual((pair.anna.calls, pair.anna.reads), (3, 2))
             self.assertEqual((pair.boris.calls, pair.boris.reads), (2, 2))
+            if with_owner:
+                self.assertEqual((pair.marina.calls, pair.marina.reads), (2, 2))
+                self.assertNotIn("marina-3", order)
             order.append("anna-reconnect")
             methods = ["initialize", "notifications/initialized", "tools/list"]
             if startup_discovery or fault == "fresh-startup-visible":
@@ -271,7 +304,14 @@ class PairedReadTests(unittest.TestCase):
         @contextmanager
         def restore_anna():
             self.assertIn("anna-reconnect", order)
-            self.assertNotIn("boris-3", order)
+            if with_owner:
+                self.assertEqual((pair.boris.calls, pair.boris.reads), (3, 3))
+                self.assertEqual((pair.marina.calls, pair.marina.reads), (3, 3))
+                self.assertIn("marina-3", order)
+                self.assertNotIn("marina-4", order)
+                self.assertNotIn("boris-4", order)
+            else:
+                self.assertNotIn("boris-3", order)
             self.assertEqual((restored.calls, restored.reads, restored.methods), (0, 0, []))
             sequence = ["initialize", "notifications/initialized", "tools/list"]
 
@@ -339,6 +379,12 @@ class PairedReadTests(unittest.TestCase):
                         "structuredContent": payload, "_meta": {"sourceReceipt": receipt}}
 
             yield restored, rpc, check.start_thread(rpc)
+            if with_owner and fault == "owner-changed-receipt-during-restore":
+                injected.set()
+                pair.marina.receipt = "unattributed-receipt"
+            if with_owner and fault == "owner-discovery-during-restore":
+                injected.set()
+                pair.marina.methods.append("tools/list")
             if fault == "restored-teardown-discovery":
                 injected.set()
                 restored.methods.extend(sequence)
@@ -349,12 +395,21 @@ class PairedReadTests(unittest.TestCase):
                                        empty_held_reply=empty_held_reply,
                                        post_failure_call=post_failure_call,
                                        reconnect=renew_anna if reconnect else None,
-                                       restore=restore_anna if restore else None)
+                                       restore=restore_anna if restore else None,
+                                       **({"owner_rpc": client(pair.marina)} if with_owner else {}))
 
             if fault:
                 with self.assertRaises(check.CheckFailed):
                     exercise()
                 self.assertTrue(injected.is_set(), "Check stopped before the intended fault.")
+                if fault in ("owner-reinitialize", "owner-early-release"):
+                    self.assertNotIn("anna-3", order)
+                if fault in ("owner-repeat", "owner-cross", "owner-old-body", "owner-cross-body",
+                             "owner-old-response", "owner-cross-response"):
+                    self.assertNotIn("anna-restored-discovery", order)
+                if fault in ("owner-changed-receipt-during-restore", "owner-discovery-during-restore"):
+                    self.assertNotIn("boris-4", order)
+                    self.assertNotIn("marina-4", order)
                 if fault == "fresh-local-error":
                     self.assertNotIn("anna-reconnect", order)
                     self.assertNotIn("boris-3", order)
@@ -374,12 +429,16 @@ class PairedReadTests(unittest.TestCase):
                                      else "sourceUnavailable")
                     self.assertEqual(outcome["annaHttpCalls"], 2 if local_error else 3)
                     self.assertEqual(outcome["annaSourceReads"], 2)
-                    self.assertEqual(outcome["borisHttpCalls"], 3)
-                    self.assertEqual(outcome["borisSourceReads"], 3)
-                    self.assertEqual(outcome["distinctRequestTags"], 6 + int(restore))
-                    self.assertEqual(outcome["distinctHttpTags"], (5 if local_error else 6) + int(restore))
-                    self.assertEqual(outcome["distinctSourceReads"], 5 + int(restore))
-                    self.assertEqual(outcome["documentsReceived"], 4 + int(restore))
+                    self.assertEqual(outcome["borisHttpCalls"], 4 if with_owner else 3)
+                    self.assertEqual(outcome["borisSourceReads"], 4 if with_owner else 3)
+                    if with_owner:
+                        self.assertEqual(outcome["marinaHttpCalls"], 4)
+                        self.assertEqual(outcome["marinaSourceReads"], 4)
+                    extra = 5 if with_owner else 0
+                    self.assertEqual(outcome["distinctRequestTags"], 6 + int(restore) + extra)
+                    self.assertEqual(outcome["distinctHttpTags"], (5 if local_error else 6) + int(restore) + extra)
+                    self.assertEqual(outcome["distinctSourceReads"], 5 + int(restore) + extra)
+                    self.assertEqual(outcome["documentsReceived"], 4 + int(restore) + extra)
                     self.assertEqual("error" in outcome, local_error)
                     self.assertIs(outcome["sourceRefusalConfirmed"], not local_error)
                     if local_error:
@@ -393,36 +452,54 @@ class PairedReadTests(unittest.TestCase):
                     if reconnect:
                         self.assertEqual(outcome["freshDiscoveries"], 2 if startup_discovery else 1)
                         expected_steps.append("anna:freshProfileEmpty")
+                    if with_owner:
+                        expected_steps.insert(2, "marina-1:document")
+                        expected_steps.insert(5, "marina-2:document")
+                        expected_steps.extend(["boris-3:document", "marina-3:document"])
                     if restore:
                         self.assertEqual(outcome["restoredDiscoveries"], 2 if startup_discovery else 1)
                         self.assertEqual(outcome["restoredAnnaHttpCalls"], 1)
                         self.assertEqual(outcome["restoredAnnaSourceReads"], 1)
                         expected_steps.extend(["anna:restoredProfileVisible", "anna-restored-1:document"])
-                    expected_steps.append("boris-3:document")
+                    expected_steps.extend(["boris-4:document", "marina-4:document"] if with_owner
+                                          else ["boris-3:document"])
                     self.assertEqual(outcome["verifiedOrder"], expected_steps)
                 starts_per_reader = 2 if startup_discovery else 1
-                self.assertEqual(starts, (starts_per_reader * (2 if reconnect else 1), starts_per_reader))
-                self.assertEqual(overlap, [(True, False, False)])
-                self.assertCountEqual(order[:2], ["anna-discovery", "boris-discovery"])
+                expected_starts = (starts_per_reader * (2 if reconnect else 1), starts_per_reader)
+                expected_discovery = ["anna-discovery", "boris-discovery"]
+                if with_owner:
+                    expected_starts += (starts_per_reader,)
+                    expected_discovery.append("marina-discovery")
+                self.assertEqual(starts, expected_starts)
+                self.assertEqual(overlap, [(True, False, False)] * (2 if with_owner else 1))
+                self.assertCountEqual(order[:len(expected_discovery)], expected_discovery)
                 expected_order = ["anna-1", "boris-1", "anna-2", "boris-2"]
+                if with_owner:
+                    expected_order.insert(2, "marina-1")
+                    expected_order.append("marina-2")
                 if empty_held_reply:
                     expected_order.append("anna-refused")
                     if post_failure_call:
                         expected_order.append("anna-3")
                         if reconnect:
                             expected_order.append("anna-reconnect")
+                        if with_owner:
+                            expected_order.extend(["boris-3", "marina-3"])
                         if restore:
                             expected_order.extend(["anna-restored-discovery", "anna-restored-1"])
-                    expected_order.append("boris-3")
-                self.assertEqual(order[2:], expected_order)
-                self.assertEqual(len(receipts), (5 if empty_held_reply else 4) + int(restore))
+                    expected_order.extend(["boris-4", "marina-4"] if with_owner else ["boris-3"])
+                self.assertEqual(order[len(expected_discovery):], expected_order)
+                self.assertEqual(len(receipts), (5 if empty_held_reply else 4) + int(restore)
+                                 + (5 if with_owner else 0))
                 self.assertEqual(len(set(receipts)), len(receipts))
                 self.assertEqual(len(sent_tags), len(receipts) + int(post_failure_call))
                 self.assertEqual(len(set(sent_tags)), len(sent_tags))
                 http_tags = sent_tags[:-2] + sent_tags[-1:] if local_error else sent_tags
-                self.assertCountEqual(pair.anna.call_tags + pair.boris.call_tags + restored.call_tags, http_tags)
+                owner_tags = pair.marina.call_tags if with_owner else []
+                self.assertCountEqual(pair.anna.call_tags + pair.boris.call_tags + restored.call_tags + owner_tags,
+                                      http_tags)
                 self.assertEqual(pair.unavailable_reply_sent.is_set(), post_failure_call and not local_error)
-                self.assertEqual(len(delivered), 4 + int(restore))
+                self.assertEqual(len(delivered), 4 + int(restore) + (5 if with_owner else 0))
                 expected_deliveries = set(receipts)
                 if empty_held_reply:
                     self.assertTrue(pair.empty_reply_sent.is_set())
@@ -430,7 +507,9 @@ class PairedReadTests(unittest.TestCase):
                 self.assertCountEqual(delivered, expected_deliveries)
                 self.assertEqual((pair.anna.calls, pair.anna.reads),
                                  (3 if post_failure_call and not local_error else 2, 2))
-                peer_reads = 3 if empty_held_reply else 2
+                peer_reads = 4 if with_owner else 3 if empty_held_reply else 2
+                if with_owner:
+                    self.assertEqual((pair.marina.calls, pair.marina.reads), (4, 4))
                 self.assertEqual((pair.boris.calls, pair.boris.reads), (peer_reads, peer_reads))
                 self.assertEqual((restored.calls, restored.reads), (int(restore), int(restore)))
             if pair.held.is_set():
@@ -498,6 +577,36 @@ class PairedReadTests(unittest.TestCase):
                 self.run_pair(fault, empty_held_reply=True, post_failure_call=True, reconnect=True,
                               restore=True, local_error=fault == "fresh-local-error")
 
+    def test_owner_and_peer_read_during_hold_and_on_both_sides_of_restore(self):
+        for startup_discovery in (False, True):
+            with self.subTest(startup_discovery=startup_discovery):
+                self.run_pair(empty_held_reply=True, post_failure_call=True, reconnect=True,
+                              restore=True, with_owner=True, startup_discovery=startup_discovery)
+
+    def test_owner_evidence_cannot_be_stale_or_cross_reader_or_include_extra_activity(self):
+        for fault in ("peer-reopens-during-owner-startup", "owner-early-release", "owner-reinitialize",
+                      "owner-repeat", "owner-cross",
+                      "owner-old-body", "owner-cross-body", "owner-old-response", "owner-cross-response",
+                      "owner-changed-receipt-during-restore", "owner-discovery-during-restore",
+                      "owner-extra-http", "owner-extra-read", "owner-rediscovery"):
+            with self.subTest(fault=fault):
+                self.run_pair(fault, empty_held_reply=True, post_failure_call=True, reconnect=True,
+                              restore=True, with_owner=True)
+
+    def test_owner_mode_requires_every_restore_step_before_starting_client(self):
+        def unexpected(*args, **kwargs):
+            self.fail("Incomplete owner mode must be rejected before starting a client.")
+
+        required = {"empty_held_reply": True, "post_failure_call": True,
+                    "reconnect": unexpected, "restore": unexpected}
+        for parameter in required:
+            with self.subTest(parameter=parameter), self.assertRaises(check.CheckFailed):
+                paired.exercise(SimpleNamespace(marina=object()), unexpected, unexpected, owner_rpc=unexpected,
+                                **{name: value for name, value in required.items() if name != parameter})
+        with patch.object(runbooks_http, "paired_fixture", unexpected), \
+                patch.object(check, "isolated_client", unexpected), self.assertRaises(check.CheckFailed):
+            paired.run(with_owner=True)
+
     def test_restore_requires_reconnect_after_refusal(self):
         def unexpected(*args):
             self.fail("Restore without reconnect must be rejected before starting a client.")
@@ -554,8 +663,87 @@ class PairedReadTests(unittest.TestCase):
                     redirect_stdout(output):
                 self.assertEqual(paired.main(post_failure_call=True), 0 if confirmed else 1)
                 run.assert_called_once_with(empty_held_reply=True, post_failure_call=True, reconnect=False,
-                                            restore=False)
+                                            restore=False, with_owner=False)
                 self.assertEqual(json.loads(output.getvalue()), report)
+
+    def test_owner_opt_in_reports_only_full_restore_check(self):
+        report = {"postFailureCall": {"sourceRefusalConfirmed": True}}
+        output = io.StringIO()
+        with patch.object(paired, "run", return_value=report) as run, redirect_stdout(output):
+            self.assertEqual(paired.main(with_owner=True), 0)
+            run.assert_called_once_with(empty_held_reply=True, post_failure_call=True,
+                                        reconnect=True, restore=True, with_owner=True)
+            self.assertEqual(json.loads(output.getvalue()), report)
+
+    def test_client_rejects_thread_close_before_its_reply_but_ignores_other_threads(self):
+        def client(closed):
+            process = SimpleNamespace(stdin=io.BytesIO())
+            value = check.Client(process)
+            notice = {"method": "thread/closed", "params": {"threadId": closed}}
+            value.pending = (json.dumps(notice) + '\n{"id":1,"result":{"ok":true}}\n').encode()
+            return value
+
+        for method in ("mcpServerStatus/list", "mcpServer/tool/call"):
+            with self.subTest(method=method):
+                self.assertEqual(client("other").rpc(method, {"threadId": "reader"}), {"ok": True})
+                with self.assertRaises(check.CheckFailed):
+                    client("reader").rpc(method, {"threadId": "reader"})
+
+    def test_thread_start_rejects_an_already_closed_reader(self):
+        for closed in ("reader", "other"):
+            with self.subTest(closed=closed):
+                client = check.Client(SimpleNamespace(stdin=io.BytesIO()))
+                notice = {"method": "thread/closed", "params": {"threadId": closed}}
+                client.pending = (json.dumps(notice) + '\n{"id":1,"result":{"thread":{"id":"reader"}}}\n').encode()
+                if closed == "reader":
+                    with self.assertRaises(check.CheckFailed):
+                        check.start_thread(client.rpc)
+                else:
+                    self.assertEqual(check.start_thread(client.rpc), "reader")
+
+    def test_another_thread_cannot_take_over_the_readers_calls(self):
+        client = check.Client(SimpleNamespace(stdin=io.BytesIO()))
+        client.pending = b'{"id":1,"result":{"thread":{"id":"reader"}}}\n{"id":2,"result":{}}\n'
+        self.assertEqual(check.start_thread(client.rpc), "reader")
+        with self.assertRaises(check.CheckFailed):
+            client.rpc("mcpServer/tool/call", {"threadId": "replacement"})
+        self.assertEqual(len(client.process.stdin.getvalue().splitlines()), 1)
+
+    def finish_reader(self, *, buffered=b"", ready=b"", shutdown=b""):
+        process = SimpleNamespace(stdin=io.BytesIO(), stdout=SimpleNamespace(fileno=lambda: 12), poll=lambda: None)
+        client = check.Client(process)
+        client.pending = (b'{"id":1,"result":{"thread":{"id":"reader"}}}\n'
+                          b'{"id":2,"result":{"ok":true}}\n' + buffered)
+        thread = check.start_thread(client.rpc)
+        self.assertEqual(client.rpc("mcpServer/tool/call", {"threadId": thread}), {"ok": True})
+        before = io.BytesIO(ready)
+        after = io.BytesIO(shutdown)
+
+        def readable(*_):
+            return ([12] if process.stdin.closed or before.tell() < len(ready) else [], [], [])
+
+        def read(fd, size):
+            return before.read(size) or (after.read(size) if process.stdin.closed else b"")
+
+        with patch.object(check.select, "select", side_effect=readable), \
+                patch.object(check.os, "read", side_effect=read):
+            client.finish()
+        self.assertTrue(process.stdin.closed)
+
+    def test_thread_closed_after_final_reply_invalidates_continuity(self):
+        notice = b'{"method":"thread/closed","params":{"threadId":"reader"}}\n'
+        for split in (0, 17, len(notice)):
+            with self.subTest(split=split), self.assertRaises(check.CheckFailed):
+                self.finish_reader(buffered=notice[:split], ready=notice[split:])
+
+    def test_thread_closure_started_before_shutdown_cannot_be_hidden_by_chunking(self):
+        self.assertRaises(check.CheckFailed, self.finish_reader,
+                          buffered=b'{"method":"thread/closed",', shutdown=b'"params":{"threadId":"reader"}}\n')
+
+    def test_other_threads_and_normal_shutdown_do_not_invalidate_continuity(self):
+        self.finish_reader(buffered=b'{"method":"thread/closed","params":{"threadId":"other"}}\n',
+                           ready=b'{"method":"thread/status/changed"}\n',
+                           shutdown=b'{"method":"thread/closed","params":{"threadId":"reader"}}\n')
 
     def test_no_additional_result_before_exit_or_premature_client_exit(self):
         source = SimpleNamespace(url="http://127.0.0.1:8080/mcp/test", port=8080)
@@ -589,7 +777,7 @@ class PairedReadTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(err.getvalue(), "Could not verify the two local clients.\n")
 
-    def reconnect_trial(self, fault, *, restore_tool=False):
+    def reconnect_trial(self, fault, *, restore_tool=False, with_owner=False):
         # Isolate the process and profile boundary. run_pair covers the RPC order.
         def source(reader, count):
             return SimpleNamespace(url="same", reader=reader, methods=["initialize", "tools/list"],
@@ -598,15 +786,21 @@ class PairedReadTests(unittest.TestCase):
                                    first_list_sent=threading.Event())
 
         pair = SimpleNamespace(anna=source("anna", 3), boris=source("boris", 2),
+                               marina=source("marina", 2) if with_owner else None,
                                unavailable_reply_sent=threading.Event())
         pair.unavailable_reply_sent.set()
         homes = []
         restored = source("anna", 1)
         restored.reads = 1
+        fresh_index = 3 if with_owner else 2
+        restored_index = fresh_index + 1
+        original_homes = [False, True, True] if with_owner else [False, True]
 
         def restore_fixture():
-            self.assertEqual([p.exists() for p in homes], [False, True, False])
-            self.assertEqual(pair.boris.receipt, "boris-2")
+            self.assertEqual([p.exists() for p in homes], original_homes + [False])
+            self.assertEqual(pair.boris.receipt, "boris-3" if with_owner else "boris-2")
+            if with_owner:
+                self.assertEqual(pair.marina.receipt, "marina-3")
             return restored
 
         pair.restore_anna = restore_fixture
@@ -614,19 +808,19 @@ class PairedReadTests(unittest.TestCase):
         @contextmanager
         def client(current, *, reader):
             i = len(homes)
-            self.assertEqual(reader, ["anna", "boris", "anna", "anna"][i])
-            self.assertIs(current, restored if i == 3 else getattr(pair, reader))
-            if i == 2:
-                self.assertFalse(homes[0].exists())
-                self.assertTrue(homes[1].exists())
+            readers = ["anna", "boris"] + (["marina"] if with_owner else []) + ["anna", "anna"]
+            self.assertEqual(reader, readers[i])
+            self.assertIs(current, restored if i == restored_index else getattr(pair, reader))
+            if i == fresh_index:
+                self.assertEqual([p.exists() for p in homes], original_homes)
 
             def rpc(method, params):
                 if method == "thread/start":
-                    self.assertIn(i, (2, 3))
+                    self.assertIn(i, (fresh_index, restored_index))
                     current.methods.extend(paired.DISCOVERY)
                     current.first_list_sent.set()
                     return {"thread": {"id": "fresh"}}
-                self.assertEqual(i, 2)
+                self.assertEqual(i, fresh_index)
                 self.assertEqual(method, "mcpServerStatus/list")
                 self.assertEqual(params["threadId"], "fresh")
                 current.methods.append("tools/list")
@@ -636,7 +830,7 @@ class PairedReadTests(unittest.TestCase):
                 return {"data": [{"name": check.SERVER, "authStatus": "unsupported",
                                   "serverInfo": info, "tools": {}}]}
 
-            if i == 3 and fault == "retained-restored-home":
+            if i == restored_index and fault == "retained-restored-home":
                 retained = TemporaryDirectory()
                 self.addCleanup(retained.cleanup)
                 directory = nullcontext(retained.name)
@@ -644,44 +838,81 @@ class PairedReadTests(unittest.TestCase):
                 directory = TemporaryDirectory()
             with directory as tmp:
                 homes.append(Path(tmp))
-                pid = 1 if i == 2 and fault == "same-process" else i + 1
-                if i == 3 and fault == "reuse-empty-process":
-                    pid = 3
-                home = homes[1] if i == 3 and fault == "reuse-peer-home" else homes[i]
+                pid = 1 if i == fresh_index and fault == "same-process" else i + 1
+                if i == restored_index and fault == "reuse-empty-process":
+                    pid = fresh_index + 1
+                if with_owner and ((i == 2 and fault == "owner-same-process") or
+                                   (i == fresh_index and fault == "fresh-owner-process") or
+                                   (i == restored_index and fault == "restored-owner-process")):
+                    pid = 2 if i == 2 else 3
+                if i == restored_index and fault == "reuse-peer-home":
+                    home = homes[1]
+                elif with_owner and ((i == 2 and fault == "owner-same-home") or
+                                     (i == fresh_index and fault == "fresh-owner-home") or
+                                     (i == restored_index and fault == "restored-owner-home")):
+                    home = homes[1 if i == 2 else 2]
+                else:
+                    home = homes[i]
                 yield SimpleNamespace(process=SimpleNamespace(pid=pid), rpc=rpc), home
-                if (i == 0 and fault == "late-old") or (i == 2 and fault == "late-fresh"):
+                if (i == 0 and fault == "late-old") or (i == fresh_index and fault == "late-fresh"):
                     current.methods.append("tools/list")
                 if i == 1 and fault == "late-restored":
                     restored.methods.append("tools/list")
+                if with_owner and i == 2 and fault == "late-owner":
+                    current.methods.append("tools/list")
 
         def scenario(current, *args, reconnect, restore, **kwargs):
             if fault != "not-reopened":
                 reconnect()
+            if with_owner:
+                current.boris.calls = current.boris.reads = 3
+                current.boris.call_tags.append(2)
+                current.boris.receipt = "boris-3"
+                current.marina.calls = current.marina.reads = 3
+                current.marina.call_tags.append(2)
+                current.marina.receipt = "marina-3"
             if restore and fault != "missing-restore":
                 with restore() as (source_after, _, thread):
                     self.assertEqual(thread, "fresh")
                     self.assertIs(source_after, restored)
-                    self.assertEqual([p.exists() for p in homes], [False, True, False, True])
+                    self.assertEqual([p.exists() for p in homes], original_homes + [False, True])
                 if fault != "retained-restored-home":
-                    self.assertFalse(homes[3].exists())
-            current.boris.calls = current.boris.reads = 3
-            current.boris.call_tags.append(2)
+                    self.assertFalse(homes[restored_index].exists())
+            current.boris.calls = current.boris.reads = 4 if with_owner else 3
+            current.boris.call_tags.append(3 if with_owner else 2)
             if fault != "same-receipt":
-                current.boris.receipt = "boris-3"
-            return paired.initializations(current), {"annaHttpCalls": 3, "outcome": "sourceUnavailable",
-                                                     "sourceRefusalConfirmed": True}
+                current.boris.receipt = "boris-4" if with_owner else "boris-3"
+            outcome = {"annaHttpCalls": 3, "outcome": "sourceUnavailable",
+                       "sourceRefusalConfirmed": True}
+            if with_owner:
+                current.marina.calls = current.marina.reads = 4
+                current.marina.call_tags.append(3)
+                current.marina.receipt = "marina-4"
+                outcome.update(marinaHttpCalls=4, marinaSourceReads=4)
+            return paired.initializations(current), outcome
 
         with patch.object(runbooks_http, "paired_fixture", return_value=nullcontext(pair)), \
                 patch.object(check, "isolated_client", client), patch.object(paired, "exercise", scenario):
-            report = paired.run(empty_held_reply=True, post_failure_call=True, reconnect=True, restore=restore_tool)
+            report = paired.run(empty_held_reply=True, post_failure_call=True, reconnect=True,
+                                restore=restore_tool, **({"with_owner": True} if with_owner else {}))
         self.assertTrue(report["freshProfileRelistedEmpty"] and report["peerReadAfterReconnect"])
         self.assertIs(report.get("peerReadAfterRestore", False), restore_tool)
+        if with_owner:
+            for field in ("ownerOriginalThread", "ownerReadWhileHeld", "ownerReadAfterRestore",
+                          "bothReadWhileToolAbsent"):
+                self.assertIs(report[field], True)
+            self.assertEqual(len(report["initializations"]), 3)
         if fault != "retained-restored-home":
             self.assertFalse(any(home.exists() for home in homes))
 
     def test_reconnect_replaces_only_anna_and_requires_a_later_peer_receipt(self):
         self.reconnect_trial(None)
         self.reconnect_trial(None, restore_tool=True)
+        self.reconnect_trial(None, restore_tool=True, with_owner=True)
+        for fault in ("owner-same-process", "owner-same-home", "fresh-owner-process", "fresh-owner-home",
+                      "restored-owner-process", "restored-owner-home", "late-owner"):
+            with self.subTest(fault=fault), self.assertRaises(check.CheckFailed):
+                self.reconnect_trial(fault, restore_tool=True, with_owner=True)
         for fault in ("reuse-empty-process", "reuse-peer-home", "missing-restore", "late-restored"):
             with self.subTest(fault=fault), self.assertRaises(check.CheckFailed):
                 self.reconnect_trial(fault, restore_tool=True)
