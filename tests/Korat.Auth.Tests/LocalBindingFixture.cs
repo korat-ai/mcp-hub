@@ -1,6 +1,7 @@
 using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Korat.Auth.Tests;
@@ -51,5 +52,8 @@ internal static class LocalBindingFixture
                     ?? throw new SharingRejected(SharingFailure.Busy);
             };
         });
+        services.AddScoped<MemberConfirmationCommands>(sp =>
+            new MemberConfirmationDecision(sp.GetRequiredService<IDbContextFactory<KoratDbContext>>(),
+                sp.GetRequiredService<TimeProvider>()).PrepareAsync);
     }
 }

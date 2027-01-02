@@ -30,13 +30,17 @@ internal sealed partial class OrganizationPublications
     // On any failure (including commit), discard the entire unit. Never replay
     // the approval or return a result from a transaction of uncertain outcome.
     internal async Task<StagedMemberActivation> StageMemberActivationAsync(KoratDbContext db,
-        SharingActor caller, MemberActivationCommand command, CancellationToken ct)
+        SharingActor caller, MemberActivationCommand command, MemberConfirmationPlan plan, CancellationToken ct)
     {
         if (!db.Database.IsNpgsql() || db.Database.CurrentTransaction is not { } tx ||
             tx.GetDbTransaction().IsolationLevel != IsolationLevel.Serializable || audit is not ITransactionalAuditLog chain)
             throw new InvalidOperationException("Member activation requires serializable PostgreSQL and transactional audit.");
 
         var consent = command.Consent;
+        if (plan.RequestId != command.RequestId || plan.ApprovedVersion != command.ApprovedVersion ||
+            plan.AttemptId != consent.AttemptId || plan.DecisionRevision == Guid.Empty || plan.ActivationId == Guid.Empty)
+            throw new SharingRejected(Conflict);
+
         if (command.RequestId == Guid.Empty || command.ApprovedVersion == Guid.Empty ||
             consent.AttemptId == Guid.Empty || consent.Proof == null ||
             consent.PublicationId is not { } publicationId || publicationId == Guid.Empty ||
@@ -56,6 +60,7 @@ internal sealed partial class OrganizationPublications
         await PinRegistrationAsync(db, consent.ApplicationId, consent.ClientId, consent.ApplicationVersion, ct);
         var authority = await PinPublicationAsync(db, caller, publicationId, caller.Identity.User.Value, ct);
         var request = await LockApprovalAsync(db, command, caller, ct);
+        if (request.ConsentRevision != plan.RequestConsentRevision) throw new SharingRejected(Conflict);
         if (pilot != null && !pilot.Includes(request)) throw new SharingRejected(Unavailable);
         var registrations = await RegistrationsAsync(db, [consent.ApplicationId], ct);
         if (!registrations.TryGetValue(consent.ApplicationId, out var registration) ||
@@ -102,7 +107,7 @@ internal sealed partial class OrganizationPublications
         var issued = new DateTimeOffset(CheckApproval(request).UtcTicks / 10 * 10, TimeSpan.Zero);
         var decision = new MemberConsentDecision
         {
-            AttemptId = consent.AttemptId, Revision = Guid.NewGuid(), Approved = true,
+            AttemptId = consent.AttemptId, Revision = plan.DecisionRevision, Approved = true,
             DecidedAt = issued, ExpiresAt = deadline, RequestDigest = consent.RequestDigest,
             AccountId = request.EmployeeId, LoginId = request.EmployeeLoginId,
             ApplicationId = request.ApplicationId, ApplicationVersion = request.ApplicationVersion,
@@ -114,6 +119,7 @@ internal sealed partial class OrganizationPublications
             new ClientConsent(client, decision.Revision, MemberActivation.UntilRevoked), ct);
         var activation = new MemberActivation
         {
+            Id = plan.ActivationId,
             RequestId = request.Id, ApprovedVersion = request.Version, ConsentRevision = decision.Revision,
             GrantId = grant.Id.Value, AuthorizationId = Guid.NewGuid().ToString(),
             AssignmentId = path.Id, MemberGeneration = path.Generation, AccountId = client.Session.User.Value,
