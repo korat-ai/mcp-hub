@@ -19,6 +19,12 @@ public sealed record OrganizationMemberAccess(Guid AccountId, Guid OrganizationI
     public MemberPublicationImpact? PublicationImpact { get; init; }
 }
 
+// Scope and optimistic state only. Never cache administrative authority, login
+// continuity or the browser's comparison value in the activation.
+public sealed record MemberAccessVersion(Guid OrganizationId, Guid MemberId, long? Generation, bool Paused);
+
+public sealed record MemberAccessReceipt(MemberAccessVersion Current, bool Replayed);
+
 public sealed partial class EfOrganizationSharing
 {
     private sealed record MemberReview(OrganizationRecord Row, OrganizationDirectory Directory,
@@ -132,15 +138,30 @@ public sealed partial class EfOrganizationSharing
         return review.View with { PublicationImpact = impact };
     }
 
-    public async Task SetMemberPauseAsync(SharingActor caller, Guid organizationId, Guid memberId,
+    public async Task<MemberAccessVersion> ReadMemberVersionAsync(Guid organizationId, Guid memberId, CancellationToken ct)
+    {
+        var target = new UserId(memberId);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var row = await db.Set<OrganizationRecord>().AsNoTracking()
+            .Include(o => o.Members.Where(m => m.UserId == target))
+            .AsSingleQuery().SingleOrDefaultAsync(o => o.Id == organizationId && o.DisplayName != null, ct);
+        var member = row is null ? null : EfOrganizationDirectory.Restore(row).Members.GetValueOrDefault(target);
+        return new(organizationId, memberId, member?.Generation, member?.LocallySuspended ?? false);
+    }
+
+    // A null result is an out-of-date activation, before staging any write.
+    // The caller must reload and repeat all checks, including the card version.
+    public async Task<MemberAccessReceipt?> SetMemberPauseAsync(SharingActor caller, MemberAccessVersion expected,
         Guid operationId, string? version, bool pause, Func<KoratDbContext, CancellationToken, Task<Action>> stageAudit,
         CancellationToken ct)
     {
+        var (organizationId, memberId, _, _) = expected;
         if (operationId == Guid.Empty || version is not { Length: 64 } || !version.All(char.IsAsciiHexDigitUpper))
             throw new SharingRejected(Invalid);
         var actor = caller.Identity.User.Value;
         var intent = DirectoryIntent.Digest(new { organizationId, actor, caller.LoginId, memberId, version, pause });
         Action mirror;
+        MemberAccessVersion committed;
         for (var attempt = 0; ; attempt++)
         {
             try
@@ -149,6 +170,8 @@ public sealed partial class EfOrganizationSharing
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 await db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '3s'", ct);
                 var review = await ReviewMemberAsync(db, caller, organizationId, memberId, true, ct);
+                var (row, directory, administrator, member, view) = review;
+                var current = new MemberAccessVersion(organizationId, memberId, member.Generation, member.LocallySuspended);
                 var previous = await db.Set<DirectoryReceipt>().FindAsync([organizationId, operationId], ct);
                 if (previous != null)
                 {
@@ -156,19 +179,21 @@ public sealed partial class EfOrganizationSharing
                     // read the current state even after a successful retry.
                     if (previous.IntentDigest != intent) throw new SharingRejected(Conflict);
                     await ValidateCallerAsync(db, caller, false, ct);
-                    return;
+                    return new(current, Replayed: true);
                 }
-                var (row, directory, administrator, member, view) = review;
                 if (view.Version != version || view.Paused == pause ||
                     (!pause && view.DirectoryState is not ("local" or "current")))
                     throw new SharingRejected(Conflict);
+                if (expected != current) return null;
 
                 var now = clock.GetUtcNow();
                 var target = member.Identity.User;
                 var next = directory.Apply(new SetLocalSuspension(administrator, target, member.Generation, pause), now);
                 row.PolicyRevision = next.PolicyRevision;
                 row.StateJson = JsonSerializer.Serialize(next.State);
-                row.Members.Single(m => m.UserId == target).MemberJson = JsonSerializer.Serialize(next.Members[target]);
+                var updated = next.Members[target];
+                row.Members.Single(m => m.UserId == target).MemberJson = JsonSerializer.Serialize(updated);
+                committed = new(organizationId, memberId, updated.Generation, updated.LocallySuspended);
                 db.Add(new DirectoryReceipt
                 {
                     OrganizationId = organizationId, OperationId = operationId, PolicyRevision = next.PolicyRevision,
@@ -197,5 +222,6 @@ public sealed partial class EfOrganizationSharing
             }
         }
         mirror();
+        return new(committed, Replayed: false);
     }
 }

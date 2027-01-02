@@ -38,17 +38,15 @@ internal static partial class OrganizationSharingEndpoints
         MemberAccessDecision body, bool pause)
     {
         var actor = MemberAccessCaller(ctx, body.AccountId);
-        var store = ctx.RequestServices.GetRequiredService<EfOrganizationSharing>();
+        if (organizationId == Guid.Empty || memberId == Guid.Empty || body.OperationId == Guid.Empty ||
+            body.Version is not { Length: 64 } || !body.Version.All(char.IsAsciiHexDigitUpper))
+            throw new SharingRejected(SharingFailure.Invalid);
         if (ctx.RequestServices.GetRequiredService<IAuditLog>() is not ITransactionalAuditLog audit)
             throw new SharingRejected(SharingFailure.Busy);
-
-        var change = new AuditEvent(
-            Action: AuditActions.OrganizationMemberAccess, TargetType: "organization",
-            TargetId: organizationId.ToString("N"), ActorType: AuditActorTypes.User,
-            ActorId: actor.Identity.User.ToString(), AuthKind: "sso",
-            DetailsJson: AuditDetails.Json(new { action = pause ? "pause" : "resume", memberId, operationId = body.OperationId }));
-        await store.SetMemberPauseAsync(actor, organizationId, memberId, body.OperationId, body.Version, pause,
-            (db, ct) => audit.StageAsync(db, change, ct), ctx.RequestAborted);
+        var origin = audit.CaptureRequest(ctx);
+        var apply = ctx.RequestServices.GetRequiredService<MemberAccessCommands>();
+        await apply(actor, organizationId, memberId,
+            new(body.OperationId, body.Version, pause, origin.TraceId, origin.SourceIp), ctx.RequestAborted);
         return Results.NoContent();
     }
 }

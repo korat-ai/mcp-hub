@@ -80,10 +80,13 @@ public sealed class AuditLogger : IAuditLog, ITransactionalAuditLog
 
     // ── Internals ──────────────────────────────────────────────────────────────
 
+    (string TraceId, string SourceIp) ITransactionalAuditLog.CaptureRequest(HttpContext ctx) =>
+        (ctx.TraceIdentifier, RateLimiterRegistration.ResolveClientIp(ctx, _trustForwardedIp));
+
     // The caller owns the PostgreSQL transaction and retries the entire mutation
     // on concurrency conflicts. No external mirror is written before it commits.
     async Task<Action> ITransactionalAuditLog.StageAsync(
-        KoratDbContext db, AuditEvent auditEvent, CancellationToken ct)
+        KoratDbContext db, AuditEvent auditEvent, CancellationToken ct, (string TraceId, string SourceIp)? origin)
     {
         if (!db.Database.IsNpgsql() || db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Transactional audit requires a PostgreSQL transaction.");
@@ -91,6 +94,8 @@ public sealed class AuditLogger : IAuditLog, ITransactionalAuditLog
             .FromSqlRaw("""SELECT * FROM "AuditChainHead" WHERE "Id" = 1 FOR UPDATE""")
             .ToListAsync(ct)).SingleOrDefault() ?? CreateGenesisHead(db);
         var record = BuildRecord(auditEvent);
+        // The silo need not have the web request's HttpContext.
+        if (origin is { } source) (record.TraceId, record.SourceIp) = source;
         Chain(record, head);
         db.AuditEvents.Add(record);
         return () => MirrorToLog(record);
@@ -290,5 +295,7 @@ public sealed class AuditWriteException(string message, Exception inner) : Inval
 
 internal interface ITransactionalAuditLog
 {
-    Task<Action> StageAsync(KoratDbContext db, AuditEvent auditEvent, CancellationToken ct);
+    (string TraceId, string SourceIp) CaptureRequest(HttpContext ctx);
+    Task<Action> StageAsync(KoratDbContext db, AuditEvent auditEvent, CancellationToken ct,
+        (string TraceId, string SourceIp)? origin = null);
 }

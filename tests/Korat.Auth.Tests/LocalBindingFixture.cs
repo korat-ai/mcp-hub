@@ -1,3 +1,4 @@
+using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Spaces;
 using Korat.Persistence;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,6 +10,20 @@ internal static class LocalBindingFixture
     // These isolated HTTP fixtures have no sharing silo. Some supply a
     // deliberately narrow transport double that must still reject stray calls.
     // SpaceActor tests exercise the production registration and real grain.
-    internal static void AddLocalBindingFixture(this IServiceCollection services) =>
+    internal static void AddLocalBindingFixture(this IServiceCollection services)
+    {
         services.AddScoped<SpaceBindingCommands>(sp => sp.GetRequiredService<EfOrganizationSharing>().ApplyAsync);
+        services.AddScoped<MemberAccessCommands>(sp =>
+        {
+            var store = sp.GetRequiredService<EfOrganizationSharing>();
+            var stage = MemberAccessRegistration.Audit(sp.GetRequiredService<IAuditLog>());
+            return async (caller, org, member, change, ct) =>
+            {
+                var current = await store.ReadMemberVersionAsync(org, member, ct);
+                _ = await store.SetMemberPauseAsync(caller, current, change.OperationId, change.Version,
+                    change.Pause, (db, token) => stage(db, caller.Identity.User.Value, org, member, change, token), ct)
+                    ?? throw new SharingRejected(SharingFailure.Busy);
+            };
+        });
+    }
 }
