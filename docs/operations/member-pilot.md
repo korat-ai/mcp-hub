@@ -6,6 +6,61 @@ read-only runbook.
 Keep the pilot disabled elsewhere. Use one public test app and separate
 browser profiles for the Space owner, reviewer and each employee.
 
+## Four separate decisions
+
+An employee gets access only after all four, in this order. Each one is
+recorded separately and none of them implies the next.
+
+| Decision | Who | Where | What it leaves open |
+| --- | --- | --- | --- |
+| Approve the publication | Reviewer | **Account → Team sharing → Services** | Lists one service version for one employee. Nobody has asked for access yet. |
+| Request access | Employee | Consent form opened from the registered app | Waits for the owner. The app receives no code. |
+| Approve the request | Space owner | **Access → Permissions → Service access requests** | Allows this request to be confirmed. The app still has no access. |
+| Confirm | The same employee | A new attempt from the same app | Issues access. A successful read needs its own check. |
+
+Each employee has a separate publication, request and confirmation. A
+request lasts 24 hours from its own submission. Neither the owner's approval
+nor the confirmation extends it, and access issued from the request ends no
+later than that deadline. Two requests sent at different times have
+different deadlines.
+
+### What works without a restart today
+
+On a running installation with team sharing and requests enabled, an owner
+can create an organization on their Space, invite colleagues, and have a
+service reviewed and requested. The owner can approve those requests too.
+The service must be an anonymous HTTPS source. A local server also needs a
+record from the installation operator. See [source identity](reviewed-services.md#source-identity).
+
+Confirmation is narrower. It is available only for the one service version
+named in the [pilot settings](#check-the-proposed-settings-before-enabling-entry),
+which are read at startup. Another employee can join that same service
+without a restart. A request for a different service or organization can be
+approved, but the app cannot confirm it.
+
+Do not move the pilot settings to another team while the first one is
+connected. That ends the first team's access. Connecting several teams on
+one running Hub is tracked in
+[#630](https://github.com/korat-ai/mcp-hub/issues/630).
+
+### If a request expired or was withdrawn
+
+An expired, withdrawn or denied request cannot be reopened. This does not
+change the approved publication, so no second review is needed while it is
+listed in the employee's catalog. If it is no longer listed, it needs a new
+review first.
+
+1. In **Catalog → Your service requests**, match the request reference and
+   check its status. After a withdrawal, also read **Check after withdrawal**.
+2. Start again from the same app with the same address, callback and scopes.
+   Select the same publication and submit a new request.
+3. The owner compares the new reference and approves the new request. An
+   earlier approval does not carry over.
+4. Return to the app and confirm within 24 hours of the new submission.
+
+Only the affected employee repeats these steps. The colleague keeps their
+own request, deadline and connection.
+
 ## Prepare and enable
 
 ### Prepare the installation with employee entry off
@@ -41,8 +96,9 @@ browser profiles for the Space owner, reviewer and each employee.
    list skips registration even on a regular start.
 4. Verify work sign-in. The owner and a separate reviewer can now
    [prepare an approved publication](reviewed-services.md#trial-with-three-separate-accounts)
-   for each employee. Stop before requesting access. No placeholder IDs are
-   needed for employee entry while it is off.
+   for each employee. No placeholder IDs are needed for employee entry while
+   it is off. Check the settings below before anyone requests access. The
+   24 hours of a request would otherwise pass while the setup is corrected.
 
 ### Check the proposed settings before enabling entry
 
@@ -63,7 +119,7 @@ until the following checks pass.
 | `Organizations:MemberPilot:Enabled` | `true` only after preparing the isolated installation. Defaults to off. |
 
 Match the approved publication to its source before enabling the pilot.
-The owner can do this before anyone requests access.
+The owner should do this before anyone requests access.
 
 1. In **Account → Team sharing**, find the intended Space by its Space ID.
    As the Space owner, open **Services** and choose **Refresh services**.
@@ -171,15 +227,44 @@ review the inputs. The command checks the database OID before reading the
 two approvals and the app registration in one snapshot. It does not change
 settings, prove that the profile is loaded or establish a working sign-in.
 
+### Collect the requests while entry is off
+
+Requests and owner approvals work before the pilot is enabled. Confirmation
+does not. For the two-employee check, collect both approvals first. For a
+single employee, either follow the same steps once or enable the pilot and
+start with [Verify both roles](#verify-both-roles-and-the-mcp-result).
+
+1. Finish the publication, source and app registration checks above.
+   Agree when the pilot will be enabled. Each employee must be able to
+   confirm before their own deadline.
+2. Each employee opens their own registered app, selects the reviewed service
+   and requests access. Keep that app and its settings for the confirmation.
+3. In **Service access requests**, the owner matches the employee, app,
+   publication reference and deadline of each request and approves both
+   separately. Each employee should see **Approved** with no instruction to
+   return to the app.
+4. Right before enabling, check that both requests are still approved and
+   that both deadlines leave enough time. If one has
+   [expired or was withdrawn](#if-a-request-expired-or-was-withdrawn),
+   replace only that request.
+
 ### Enable on the prepared installation
+
+These steps enable the pilot for its one configured service. They are not a
+way to add another team.
 
 Use the approved restart procedure for the **same image and database**.
 If the release process only offers a fresh install, stop. Repeating it
 would lose the reviewed setup. Keep the app registration, issuer and keys
 unchanged. Apply the checked settings with `Organizations:MemberPilot:Enabled=true`
 across serving nodes. Verify the expiry and recovery workers start and can
-record completion. Check the owner's publications again before anyone signs
-in from the app.
+record completion. Check the owner's publications and any approved requests
+again before anyone signs in from the app.
+
+Enabling the pilot approves nothing, gives no app access and does not show
+that a read works. Employees with an approved request now see the instruction
+to return to the app. Each one goes back to the same app with the same
+settings and confirms their own request. Nothing needs to be installed again.
 
 Use double underscores in environment variable names, for example
 `Organizations__MemberPilot__Enabled`. Startup checks the pilot settings,
@@ -401,6 +486,10 @@ the build, app version, fixture labels and outcome. Omit links, session data
 and tokens.
 
 ## Verify both roles and the MCP result
+
+If the employee already has an approved request from
+[the preparation](#collect-the-requests-while-entry-is-off), match its
+reference and deadline and continue with step 3.
 
 Before step 1, sign in as the employee and open **Catalog → Shared with
 you**. Select the approved service with no previous request. On the
