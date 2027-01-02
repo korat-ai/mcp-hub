@@ -174,6 +174,64 @@ describe('Account → Team sharing → Services', () => {
     expect(screen.queryByText(source.serverId)).toBeNull();
   });
 
+  it('hides the approved server on work cards during a withdrawal and its unresolved retry', async () => {
+    enableCsrf();
+    const source = { serverId: 'synthetic/reviewed', sourceRevision, name: summary.name, mode: summary.mode };
+    const first = work({ status: 'approved', canWithdraw: true });
+    const second = { ...first, id: 'ff000002-1111-4111-f111-111111111111', recipientId: 'cc000002-1111-4111-c111-111111111111' };
+    const state = overview(owner, {
+      managed: [{ bindingId, spaceName: summary.spaceName, members: [], sources: [source] }],
+      work: [first, second],
+    });
+    let release!: () => void;
+    const withdrawal = new Promise<void>(resolve => { release = resolve; });
+    const commands: unknown[] = [];
+    server.use(
+      http.get(path, () => HttpResponse.json(state)),
+      http.post(`${path}/${first.id}/withdraw`, async ({ request }) => {
+        await recordCommand(request, commands);
+        if (commands.length === 1) {
+          await withdrawal;
+          return new HttpResponse(null, { status: 503 });
+        }
+        state.work = [second];
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const { user } = renderServices();
+    const workflow = () => within(screen.getByRole('region', { name: 'Review workflow' }));
+    const expectBothHidden = () => {
+      const cards = workflow();
+      expect(cards.getByText(first.id)).toBeVisible();
+      expect(cards.getByText(second.id)).toBeVisible();
+      expect(cards.queryAllByText(source.serverId)).toHaveLength(0);
+      expect(cards.queryAllByText('Server ID')).toHaveLength(0);
+    };
+    await screen.findByText(second.id);
+    expect(workflow().getAllByText(source.serverId)).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: `Withdraw ${summary.name}. Publication ID ${first.id}` }));
+    try {
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Withdraw' }));
+      expect(await screen.findByText('Updating services…')).toBeVisible();
+      expectBothHidden();
+    } finally {
+      release();
+      await screen.findByRole('button', { name: 'Retry action' });
+    }
+
+    const retry = screen.getByRole('button', { name: 'Retry action' });
+    expectBothHidden();
+    await user.click(retry);
+    await waitFor(() => {
+      const cards = workflow();
+      expect(cards.queryByText(first.id)).toBeNull();
+      expect(cards.getByText(second.id)).toBeVisible();
+      expect(cards.getByText(source.serverId)).toBeVisible();
+    });
+    expect(commands).toHaveLength(2);
+    expect(commands[1]).toEqual(commands[0]);
+  });
+
   it('opens Services and assigns a pinned version to three explicitly chosen people', async () => {
     enableCsrf();
     const commands: unknown[] = [];

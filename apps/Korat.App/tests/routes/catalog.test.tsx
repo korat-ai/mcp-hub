@@ -1496,7 +1496,7 @@ describe('MCP Catalog', () => {
     data.shared.services = [selectedPublication, namesake];
     const readListing = vi.fn((id: string) => HttpResponse.json(listing(sameId, { id })));
     server.use(http.get(path, () => HttpResponse.json(data)), http.get(listingPath(':id'), ({ params }) => readListing(String(params.id))));
-    const { user } = renderCatalog({ mobile });
+    const { user, client } = renderCatalog({ mobile });
     const ref = (id: string) => new RegExp(id.replaceAll('-', ''));
     const notice = catalogReturnMessages.en.unavailable;
     const shared = () => within(screen.getByRole('region', { name: catalogText.shared }));
@@ -1518,6 +1518,23 @@ describe('MCP Catalog', () => {
     expect(screen.queryByRole('region', { name: catalogText.details })).toBeNull();
     expect(readListing).toHaveBeenCalledTimes(1);
 
+    if (mobile) {
+      const account = deferred();
+      server.use(http.get('/api/auth/me', async () => {
+        await account.promise;
+        return HttpResponse.json({ userId: owner, displayName: 'Synthetic User', primaryEmail: 'synthetic@example.test' });
+      }));
+      const checkingAccount = client.invalidateQueries({ queryKey: queryKeys.auth.me() });
+      try {
+        expect(await screen.findByText(catalogText.refreshing)).toBeVisible();
+        expect(screen.getByRole('searchbox')).toHaveValue('Rollback');
+        expect(screen.queryByRole('region', { name: catalogText.shared })).toBeNull();
+      } finally {
+        account.resolve();
+        await act(async () => { await checkingAccount; });
+      }
+    }
+
     data.shared.services = [selectedPublication, namesake];
     await user.click(screen.getByRole('button', { name: catalogText.refresh }));
     expect(await screen.findByText('3 services found')).toBeVisible();
@@ -1534,6 +1551,31 @@ describe('MCP Catalog', () => {
     expect(details().getByText(sameId.replaceAll('-', ''))).toBeVisible();
     expect(screen.queryByText(notice)).toBeNull();
     expect(readListing.mock.calls).toEqual([[sameId], [sameId]]);
+  });
+
+  it.each(['signIn', 'disabled'] as const)('preserves mobile selection through shared catalog status %s', async status => {
+    const data = fullCatalog();
+    const ready = data.shared;
+    const readListing = vi.fn(() => HttpResponse.json(listing()));
+    server.use(http.get(path, () => HttpResponse.json(data)), http.get(listingPath(sameId), readListing));
+    const { user } = renderCatalog({ mobile: true });
+    await user.click(await sharedRow());
+    expect(await within(await screen.findByRole('region', { name: catalogText.details })).findByText(organizationName)).toBeVisible();
+
+    data.shared = { status, services: [] };
+    await user.click(screen.getByRole('button', { name: catalogText.refresh }));
+    expect(await screen.findByText('2 services')).toBeVisible();
+    expect(screen.queryByRole('region', { name: catalogText.shared })).toBeNull();
+    expect(screen.queryByRole('region', { name: catalogText.details })).toBeNull();
+    expect(screen.queryByText(catalogReturnMessages.en.unavailable)).toBeNull();
+    expect(readListing).toHaveBeenCalledTimes(1);
+
+    data.shared = ready;
+    await user.click(screen.getByRole('button', { name: catalogText.refresh }));
+    expect(await within(await screen.findByRole('region', { name: catalogText.details })).findByText(organizationName)).toBeVisible();
+    expect(details().getByRole('heading', { name: ownName })).toBeVisible();
+    expect(readListing).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(catalogReturnMessages.en.unavailable)).toBeNull();
   });
 
   it('remembers a missing selection while the account check hides two catalog reads', async () => {
