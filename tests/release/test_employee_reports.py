@@ -204,6 +204,19 @@ ASSIGNMENT_EXPECTED = {
     ),
     "OwnerRegistersHttpsServiceAndSubmitsItForIndependentReviewOnRunningHub": ("",),
     "RestoringOldSourceAndReinvitingTheSameRecipientCannotRestorePriorApproval": ("",),
+    "RequestActor_HttpOwnerDecisionsAndRevoke": ("",),
+    "RequestActor_HttpEmployeeWithdrawalSurvivesApprovalRace": ("",),
+    "RequestActor_HttpAuditFailureAndReactivation": ("",),
+    "RequestActor_HttpLostCommitConfirmation": ("",),
+    "RequestActor_ExpiryDuringApprovalAndReplacementKeepTheOriginalClosed": ("",),
+    "RequestActor_HttpUnavailableBeforeWrite": ("",),
+    "RequestActorChecksVersionAndOwnerOnEveryDecision": ("",),
+    "RequestActorChecksCurrentSourceAfterActivation": ("",),
+    "RequestActorChecksCurrentRecipientMembershipAfterActivation": ("",),
+    "RequestActorChecksBrowserSessionAfterHttpAuthentication": ("",),
+    "RequestActor_RevocationStopsOnlyTheTargetEmployeeRead": (
+        "(ownerRevokes: False)", "(ownerRevokes: True)",
+    ),
 }
 ASSIGNMENT_ROWS = tuple(method + suffix for method, suffixes in ASSIGNMENT_EXPECTED.items() for suffix in suffixes)
 OWNER_REVOCATION_EXPECTED = {

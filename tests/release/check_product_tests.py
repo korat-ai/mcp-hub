@@ -52,6 +52,20 @@ OWNER_RECOVERY_CASES = (
     *(("OwnerRecoveryRequiresUnchangedValidSource", f'change: "{change}"')
       for change in ("definition", "replacement", "profile", "invalidated")),
 )
+REQUEST_DECISION_CASES = (
+    "RequestActor_HttpOwnerDecisionsAndRevoke",
+    "RequestActor_HttpEmployeeWithdrawalSurvivesApprovalRace",
+    "RequestActor_HttpAuditFailureAndReactivation",
+    "RequestActor_HttpLostCommitConfirmation",
+    "RequestActor_ExpiryDuringApprovalAndReplacementKeepTheOriginalClosed",
+    "RequestActor_HttpUnavailableBeforeWrite",
+    "RequestActorChecksVersionAndOwnerOnEveryDecision",
+    "RequestActorChecksCurrentSourceAfterActivation",
+    "RequestActorChecksCurrentRecipientMembershipAfterActivation",
+    "RequestActorChecksBrowserSessionAfterHttpAuthentication",
+    *(("RequestActor_RevocationStopsOnlyTheTargetEmployeeRead", f"ownerRevokes: {owner}")
+      for owner in (False, True)),
+)
 LASTING_ACCESS_CASES = (
     *(("ConfirmedAccessOutlivesItsRequestButALateConfirmationIsRefused", f"inTime: {in_time}")
       for in_time in (True, False)),
@@ -244,6 +258,7 @@ PRODUCT_CASES = {
         *ASSIGNMENT_REMOVAL_CASES,
         *MEMBER_IMPACT_CASES,
         *OWNER_RECOVERY_CASES,
+        *REQUEST_DECISION_CASES,
         *LASTING_ACCESS_CASES,
         *MEMBER_PILOT_CASES,
         "MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions",
