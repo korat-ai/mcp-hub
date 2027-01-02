@@ -290,6 +290,7 @@ public sealed partial class OrganizationPublicationWebTests
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddSingleton<IAuditLog, AuditLogger>();
         builder.Services.AddScoped<EfOrganizationSharing>();
+        builder.Services.AddLocalBindingFixture();
         builder.Services.AddScoped<OrganizationPublications>();
         if (catalog is not null)
         {

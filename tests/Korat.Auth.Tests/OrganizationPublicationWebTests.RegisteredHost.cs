@@ -59,7 +59,7 @@ public sealed partial class OrganizationPublicationWebTests
     private static Task WithRegisteredDeploymentAsync(Func<StartRegisteredHost, ReviewClock, Task> run,
         bool dcr = true, bool memberHttpCoverage = false, bool useHttps = false,
         Action<IConfiguration>? configureStartup = null, bool maintenance = false, bool budget = false,
-        bool capacity = false, Action<IServiceCollection>? configureServices = null) =>
+        bool capacity = false, Action<IServiceCollection>? configureServices = null, bool useSpaceSharingGrain = false) =>
         WithFreshDatabaseAsync(async connection =>
         {
             // Both registered hosts belong to this disposable installation only.
@@ -123,6 +123,7 @@ public sealed partial class OrganizationPublicationWebTests
                     MemberInvalidationService.Register(services, builder.Configuration);
                 }
                 OrganizationSsoHost.UseSyntheticProvider(builder);
+                if (!useSpaceSharingGrain) services.AddLocalBindingFixture();
                 services.Configure<OpenIddictServerOptions>(o => o.TimeProvider = clock);
                 configureServices?.Invoke(services);
 

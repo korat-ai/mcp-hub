@@ -9,6 +9,10 @@ using static Korat.Persistence.SharingFailure;
 
 namespace Korat.Persistence;
 
+// A null binding is a known detached Space. Never use this snapshot as proof
+// of membership, ownership or the caller's right to change it.
+public sealed record SpaceBindingVersion(string SpaceId, Guid? BindingId);
+
 /// <summary>
 /// Local organization sharing. Keep the personal owner and all client grants untouched.
 /// The transaction covers authority reads, the mutation and the durable audit intent.
@@ -17,7 +21,33 @@ namespace Korat.Persistence;
 public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbContext> factory, TimeProvider clock,
     DirectoryAutomationMonitor? monitor = null)
 {
-    public async Task<SharingReceipt> ApplyAsync(SharingActor caller, SharingOperation operation, CancellationToken ct = default)
+    public async Task<SpaceBindingVersion> ReadBindingVersionAsync(string spaceId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var active = await db.Set<SharingBinding>().AsNoTracking()
+            .Where(b => b.SpaceId == spaceId && b.DetachedAt == null)
+            .Select(b => (Guid?)b.Id).SingleOrDefaultAsync(ct);
+        return new(spaceId, active);
+    }
+
+    public Task<SharingReceipt> ApplyBindingAsync(SharingActor caller, SharingOperation operation,
+        SpaceBindingVersion expected, CancellationToken ct)
+    {
+        var key = operation switch
+        {
+            EnableSharing enable => enable.SpaceId,
+            DisableSharing disable => disable.SpaceId,
+            _ => throw new SharingRejected(Invalid)
+        };
+        if (expected is null || expected.SpaceId != key) throw new SharingRejected(Invalid);
+        return ApplyCoreAsync(caller, operation, expected, ct);
+    }
+
+    public Task<SharingReceipt> ApplyAsync(SharingActor caller, SharingOperation operation, CancellationToken ct = default) =>
+        ApplyCoreAsync(caller, operation, null, ct);
+
+    private async Task<SharingReceipt> ApplyCoreAsync(SharingActor caller, SharingOperation operation,
+        SpaceBindingVersion? expected, CancellationToken ct)
     {
         if (operation.OperationId == Guid.Empty) throw new SharingRejected(Invalid);
         var actor = caller.Identity.User.Value;
@@ -47,8 +77,8 @@ public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbConte
 
                 var (binding, invitation) = operation switch
                 {
-                    EnableSharing enable => (await EnableAsync(db, caller, enable, ct), null),
-                    DisableSharing disable => (await DisableAsync(db, caller, disable, ct), null),
+                    EnableSharing enable => (await EnableAsync(db, caller, enable, expected, ct), null),
+                    DisableSharing disable => (await DisableAsync(db, caller, disable, expected, ct), null),
                     InviteAccount invite => await InviteAsync(db, caller, invite, ct),
                     AnswerInvitation answer => await RespondAsync(db, caller, answer.InvitationId, answer.Accept, ct),
                     RevokeInvitation revoke => await RespondAsync(db, caller, revoke.InvitationId, null, ct),
@@ -154,11 +184,12 @@ public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbConte
     }
 
     private async Task<SharingBinding> EnableAsync(KoratDbContext db, SharingActor caller, EnableSharing request,
-        CancellationToken ct)
+        SpaceBindingVersion? expected, CancellationToken ct)
     {
         await CheckOwnerAsync(db, caller.Identity.User.Value, request.SpaceId, ct);
         if (await db.Set<SharingBinding>().AnyAsync(b => b.SpaceId == request.SpaceId && b.DetachedAt == null, ct))
             throw new SharingRejected(Conflict);
+        if (expected?.BindingId is not null) throw new SharingRejected(Busy);
         OrganizationDirectory directory;
         if (request.OrganizationId is { } id)
         {
@@ -231,11 +262,12 @@ public sealed partial class EfOrganizationSharing(IDbContextFactory<KoratDbConte
     }
 
     private async Task<SharingBinding> DisableAsync(KoratDbContext db, SharingActor caller, DisableSharing command,
-        CancellationToken ct)
+        SpaceBindingVersion? expected, CancellationToken ct)
     {
         var (binding, _, _) = await LoadAsync(db, command.BindingId, caller, ct, retireOnly: true);
         if (binding.SpaceId != command.SpaceId || binding.OrganizationId != command.OrganizationId)
             throw new SharingRejected(Unavailable);
+        if (expected is not null && expected.BindingId != binding.Id) throw new SharingRejected(Busy);
         var now = clock.GetUtcNow();
         if (await db.Set<SharingInvitation>().AnyAsync(i => i.BindingId == binding.Id && i.ClosedAt == null
             && (i.AcceptedAt != null || i.ExpiresAt > now), ct))

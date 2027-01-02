@@ -31,7 +31,8 @@ public sealed partial class OrganizationSharingWebTests
     private static string Spaces(string id) => $"{Api}/spaces/{id}";
     private static string Invite(Guid id) => $"{Api}/invitations/{id}";
 
-    private static async Task<WebApplication> Host(string connection, bool migrate = true, TimeProvider? time = null)
+    private static async Task<WebApplication> Host(string connection, bool migrate = true, TimeProvider? time = null,
+        Orleans.IClusterClient? bindingCluster = null)
     {
         var builder = OrganizationSsoHost.CreateBuilder();
         if (time != null) builder.Services.AddSingleton(time);
@@ -39,6 +40,12 @@ public sealed partial class OrganizationSharingWebTests
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddSingleton<IAuditLog, AuditLogger>();
         builder.Services.AddScoped<EfOrganizationSharing>();
+        if (bindingCluster is null) builder.Services.AddLocalBindingFixture();
+        else
+        {
+            builder.Services.AddSingleton(bindingCluster);
+            builder.Services.AddSpaceBindingCommands();
+        }
         builder.Services.AddAntiforgery(opts => opts.HeaderName = "X-XSRF-TOKEN");
         var app = builder.Build();
         OrganizationSsoHost.Map(app);

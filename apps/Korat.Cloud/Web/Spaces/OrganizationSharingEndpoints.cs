@@ -98,9 +98,11 @@ internal static partial class OrganizationSharingEndpoints
     {
         var actor = Caller(ctx);
         if (actor.Identity.User.Value != expected) return Results.Conflict();
-        var store = ctx.RequestServices.GetRequiredService<EfOrganizationSharing>();
         var audit = ctx.RequestServices.GetRequiredService<IAuditLog>();
-        var receipt = await store.ApplyAsync(actor, operation, ctx.RequestAborted);
+        var receipt = operation is EnableSharing or DisableSharing
+            ? await ctx.RequestServices.GetRequiredService<SpaceBindingCommands>()(actor, operation, ctx.RequestAborted)
+            : await ctx.RequestServices.GetRequiredService<EfOrganizationSharing>()
+                .ApplyAsync(actor, operation, ctx.RequestAborted);
         // Record each confirmed request, including an idempotent retry after an audit outage.
         // The immutable change in the same transaction is the source of mutation counts.
         await audit.RecordAsync(new AuditEvent(

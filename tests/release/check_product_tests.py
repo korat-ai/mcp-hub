@@ -157,6 +157,11 @@ PRODUCT_CASES = {
     ),
     f"{AUTH_PROJECT}.OrganizationSharingWebTests": (
         "OwnerAndRecipientKeepPrivateAccountsAndRevokePrecisely",
+        "SpaceSharingActorSerializesOwnerCommandsAndRestoresBinding",
+        "SpaceSharingActorReadsCurrentOwnerAndInvitations",
+        "SpaceSharingActorRollsBackFailedBindingWrites",
+        "SpaceSharingActorReconcilesCommittedBindingAfterLostReply",
+        "SpaceSharingActorRetriesAnUnavailableFirstLoadWithoutDirectWrite",
         "MemberPauseIsScopedAndResumeRequiresFreshAssignments",
         "MemberPauseRollsBackWithItsReceiptWhenAuditFails",
         "MemberAccessRequiresCurrentAdminAndBrowserProof",

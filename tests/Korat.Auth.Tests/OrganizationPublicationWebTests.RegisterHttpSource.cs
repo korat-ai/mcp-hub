@@ -8,6 +8,7 @@ using Korat.Domain;
 using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans;
 using Orleans.Core.Internal;
@@ -22,11 +23,12 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task OwnerRegistersHttpsServiceAndSubmitsItForIndependentReviewOnRunningHub() =>
-        WithRegisteredDeploymentAsync(async (start, _) =>
+        WithRegisteredDeploymentAsync(async (start, clock) =>
         {
             // Use the same PostgreSQL repository for the web app and its grains.
             // The first space call occurs only after the web host has started.
             IMetadataRepository? repository = null;
+            IDbContextFactory<KoratDbContext>? database = null;
             var activations = new SourceActivationProbe();
             var builder = new InProcessTestClusterBuilder(1);
             builder.Options.ConfigureFileLogging = false;
@@ -34,6 +36,9 @@ public sealed partial class OrganizationPublicationWebTests
                 serializers.AddJsonSerializer(isSupported: t => t.Namespace?.StartsWith("Korat") == true)));
             builder.ConfigureSilo((_, silo) => silo.ConfigureServices(services => services
                 .AddSingleton<IIncomingGrainCallFilter>(activations)
+                .AddSingleton<TimeProvider>(clock)
+                .AddSingleton(_ => database ?? throw new InvalidOperationException("The web database is not ready."))
+                .AddScoped<EfOrganizationSharing>()
                 .AddSingleton<IMetadataRepository>(_ => repository ??
                     throw new InvalidOperationException("The web repository is not ready."))));
             await using var cluster = builder.Build();
@@ -41,6 +46,7 @@ public sealed partial class OrganizationPublicationWebTests
             await using var app = await start(cluster: cluster.Client, beforeEntry: host =>
             {
                 repository = host.Services.GetRequiredService<IMetadataRepository>();
+                database = host.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
                 host.MapMcpServerEndpoints();
             });
             using var owner = await SignInAsync(app, "owner");
@@ -53,6 +59,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Empty(Assert.Single((await ReadServicesAsync(owner)).Managed).Sources);
 
             var otherTeam = await EnableAsync(otherOwner, "South");
+            Assert.NotEqual(activations.Attachments[team.SpaceId], activations.Attachments[otherTeam.SpaceId]);
             var otherServer = await RegisterAsync(otherOwner, "south");
             var otherManaged = Assert.Single((await ReadServicesAsync(otherOwner)).Managed);
             Assert.Equal(otherTeam.BindingId, otherManaged.BindingId);
@@ -115,7 +122,7 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.False(string.IsNullOrWhiteSpace(serverId));
                 return serverId;
             }
-        }, configureServices: services =>
+        }, useSpaceSharingGrain: true, configureServices: services =>
         {
             // Anonymous registration must not fetch the URL or process credentials.
             services.AddSingleton(InvalidationFake<IOutboundHttpClientFactory>((m, _) =>
@@ -130,9 +137,13 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed class SourceActivationProbe : IIncomingGrainCallFilter
     {
         public ConcurrentDictionary<string, ActivationId> Reads { get; } = new();
+        public ConcurrentDictionary<string, ActivationId> Attachments { get; } = new();
 
         public Task Invoke(IIncomingGrainCallContext context)
         {
+            if (context.Grain is ISpaceSharingGrain space &&
+                context.InterfaceMethod?.Name == nameof(ISpaceSharingGrain.EnableAsync))
+                Attachments[space.GetPrimaryKeyString()] = context.TargetContext.ActivationId;
             if (context.Grain is IMcpServerGrain server &&
                 context.InterfaceMethod?.Name == nameof(IMcpServerGrain.GetAsync))
                 Reads[server.GetPrimaryKeyString()] = context.TargetContext.ActivationId;
