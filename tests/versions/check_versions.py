@@ -596,14 +596,19 @@ def publication(stage: Stage, checkout: Path, report: Report) -> None:
 def renewal(stage: Stage, checkout: Path, report: Report) -> None:
     def renewed() -> None:
         renewing = Computer("renewing-publisher", checkout, stage)
-        stage.provider.cli_token_seconds = 30
+        first_lifetime = 30
+        stage.provider.cli_token_seconds = stage.provider.cli_token_expires = first_lifetime
         renewing.sign_in()
         renewing.add("recipes")
         program = renewing.publish("recipes")
-        # The first check comes with the connection, the next ones every 30 seconds.
+        # Publication has completed, so the original credential was issued no
+        # later than now. A refresh at the provider alone proves nothing about
+        # the live stream. Make the call beyond the Hub's 30 s clock tolerance.
+        cutoff = time.monotonic() + first_lifetime + 30 + 2
+        stage.provider.cli_token_seconds = stage.provider.cli_token_expires = 3600
         before = stage.provider.renewals
         wait_for("a renewal while the publisher is connected", lambda: stage.provider.renewals > before or None)
-        stage.provider.cli_token_seconds = 3600
+        wait_for("the original sign-in to expire", lambda: time.monotonic() >= cutoff or None, 70)
         expect_call(use_without_encryption(stage.owner, "recipes"))
         expect("Could not renew" not in program.text, f"The hub did not take the new sign-in:\n{program.text}")
         expect(program.text.count(" online -> ") == 1, f"The publisher connected again:\n{program.text}")
