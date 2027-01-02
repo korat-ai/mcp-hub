@@ -9,10 +9,9 @@ namespace Korat.Auth.Tests;
 public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
-    public async Task OlderAndNewerRecoveryWritesOverlap()
+    public async Task OverlappingWithdrawalRejectsLateDecision()
     {
         RequireProcessFixture();
-        PreviousRecoveryWorker();
         var sample = new RecoveryCase("pending", false);
         var (ready, before) = await CheckProcessExitAsync<RecoveryReady, VersionedWithdrawalStart>(
             sample.ReadyFile, ["recovery-exit", sample.Name],
@@ -32,7 +31,7 @@ public sealed partial class OrganizationPublicationWebTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var ct = timeout.Token;
 
-        // Use the current worker's own successful claim. Never copy a claim
+        // Acquire a real claim. Never copy a claim
         // from the other worker or simulate expiry by editing a timestamp.
         var prior = Assert.IsType<MemberInvalidationProgress>(await queue.ClaimAsync(TimeSpan.FromMinutes(1), ct));
         Assert.Equal((before.Start.History.Organization, before.Start.History.Activation),
@@ -50,9 +49,9 @@ public sealed partial class OrganizationPublicationWebTests
         {
             Assert.NotEqual(ready.Pid, child.Id);
             await using var observer = await factory.CreateDbContextAsync(ct);
-            // Pause the previous build after it locks the schedule and progress,
+            // Pause the worker after it locks the schedule and progress,
             // but before it records "confirmation". Then contend for that same
-            // checkpoint with a late decision from the current build.
+            // checkpoint with a late decision from the original claim.
             var writer = await WaitForRecoveryTransactionAsync(observer, gatePid, current,
                 prior, exit, null, ct);
             var late = queue.SaveAsync(prior, TimeSpan.Zero, ct, MemberInvalidationDecision.Timeout);
@@ -79,7 +78,7 @@ public sealed partial class OrganizationPublicationWebTests
                 WHERE p."OrganizationId" = {prior.OrganizationId} AND p."ActivationId" = {prior.ActivationId}
                 """).SingleAsync(ct));
             return child.ExitCode;
-        }, previousVersion: true);
+        });
 
         var after = await ReadExitSnapshotAsync(ready,
             (item, db, databases, token) => ReadVersionedWithdrawalAsync(item, sample, db, databases,

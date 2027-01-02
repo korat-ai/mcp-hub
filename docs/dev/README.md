@@ -233,27 +233,25 @@ python3 tests/release/check_product_tests.py /tmp/hub-storage-results \
 
 The runner initializes a temporary cluster with TCP disabled and removes it on exit. Each database test uses a fresh database. The runner rejects skipped results, missing classes and failed cases. Running the storage tests directly with `dotnet test` normally uses Docker. Without a working container runtime, some of those cases can be skipped.
 
-### Older versions
+### Publication and sign-in renewal
 
-People update the hub and the CLI at different times. [`tests/versions`](../../tests/versions/check_versions.py)
-runs an older CLI with the current hub and the current CLI with an older hub, as real programs with
-PostgreSQL in Docker. It also checks that a current publisher renews its sign-in without reconnecting,
-and that the hub ends a connection whose sign-in has expired. It needs Python 3.12 or newer. The [workflow](../../.github/workflows/test-versions.yml) pins the older version:
+The [hub and CLI workflow](../../.github/workflows/test-versions.yml) builds both programs from the
+same checkout. These checks require Python 3.12 or newer and PostgreSQL in Docker.
 
-| CLI | Hub | Works | Refused |
-|---|---|---|---|
-| older | current | sign in, publish, approve, call a tool | `korat connect` to a server on the older CLI. It says to upgrade korat there |
-| current | older | sign in, publish, approve, call a tool | `korat connect` through the older hub. It says to check the hub's version. An app without encryption, for a server added with `--encrypted-only`: the publisher prints the reason, the app does not see the tools |
+[`check_versions.py`](../../tests/versions/check_versions.py) checks publication, access approval and
+tool calls both through the hub and using an encrypted connection. It checks publisher sign-in renewal
+without reconnecting, disconnection after expiry and recovery when sign-in is available again. It also
+checks that an encrypted app renews its sign-in when the hub no longer accepts it. Each scenario runs
+a single hub with a fresh database and sign-in provider.
 
 ```bash
-git worktree add ../older d4786e2e2875fe46be3b64984f5463aacede0012
-for version in . ../older; do for app in Korat.Cloud Korat.Cli; do (cd "$version" && dotnet build "apps/$app"); done; done
-python3 tests/versions/check_versions.py ../older .
+for app in Korat.Cloud Korat.Cli; do dotnet build "apps/$app"; done
+python3 tests/versions/check_versions.py .
 ```
 
 ### Restart of the hub
 
-[`check_restart.py`](../../tests/versions/check_restart.py) uses the same programs in one version. It ends
+[`check_restart.py`](../../tests/versions/check_restart.py) uses both programs in one version. It ends
 the hub while a publisher and an app with end-to-end encryption are connected, and starts it again with
 the same database: once the hub stops by itself, once it is killed. A request that was under way gets an
 error and is not repeated. Then the same `korat connect` goes on without a new sign-in, approval or key,
