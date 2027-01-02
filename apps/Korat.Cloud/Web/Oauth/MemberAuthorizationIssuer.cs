@@ -75,6 +75,7 @@ internal sealed class MemberAuthorizationIssuer(
     private async Task ExecuteAsync(HttpContext http, SharingActor caller, MemberActivationCommand command)
     {
         var ct = http.RequestAborted;
+        string? operation = null;
         try
         {
             if (pending != null || http.RequestServices.GetRequiredService<MemberAuthorizationIssuer>() != this ||
@@ -86,8 +87,10 @@ internal sealed class MemberAuthorizationIssuer(
 
             // Never hold a database lock across a silo call. A concurrent withdrawal
             // or confirmation can still win, so pin the decision again in this scope.
+            operation = "confirmation";
             var plan = await confirm(MemberConfirmation.From(caller, command), ct)
                 ?? throw new SharingRejected(SharingFailure.Conflict);
+            operation = "issuance";
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var stage = await publications.StageMemberActivationAsync(db, caller, command, plan, ct);
             await db.SaveChangesAsync(ct);
@@ -95,7 +98,7 @@ internal sealed class MemberAuthorizationIssuer(
             await http.SignInAsync(OpenIddictServerAspNetCoreDefaults.AuthenticationScheme, stage.Principal);
             if (!pending.ResponseChecked) throw new SharingRejected(SharingFailure.Conflict);
         }
-        catch (Exception)
+        catch (Exception error)
         {
             // Dispose the transaction before looking for an ambiguous commit.
             // Never forward an exception, protocol error or prepared redirect.
@@ -103,6 +106,10 @@ internal sealed class MemberAuthorizationIssuer(
                 logger.LogWarning("Member authorization committed but callback delivery failed.");
             else if (pending is { AttemptedTokenId: not null } work)
                 await ObserveOutcomeAsync(work);
+            else if (operation is not null && error is not SharingRejected &&
+                     !ct.IsCancellationRequested && !http.RequestAborted.IsCancellationRequested)
+                logger.LogWarning("Member authorization failed before commit during {Operation} ({FailureType}).",
+                    operation, error.GetType().Name);
             db.ChangeTracker.Clear();
             if (http.Response.HasStarted)
             {

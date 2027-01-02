@@ -3,6 +3,7 @@ using Korat.Persistence;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using OpenIddict.EntityFrameworkCore.Models;
 using static System.Net.HttpStatusCode;
 
@@ -26,6 +27,8 @@ public sealed partial class OrganizationPublicationWebTests
             var request = await before.Set<MemberServiceRequest>().AsNoTracking().SingleAsync();
             var head = await before.AuditChainHead.Select(h => h.LastSeq).SingleAsync();
             var proofs = await before.Set<MemberConsentProof>().CountAsync();
+            var log = new ConsentLog();
+            app.Services.GetRequiredService<ILoggerFactory>().AddProvider(log);
 
             // Lose the first reply, deliver it on another attempt, then return
             // a plan for a different consent revision. Check outside the issuer,
@@ -37,6 +40,8 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(Conflict, denied.StatusCode);
                 Assert.Null(denied.Headers.Location);
                 Assert.Equal(attempt, plans.Count);
+                log.AssertOnlyIssuerWarning("confirmation", nameof(TimeoutException));
+                Assert.False(log.Includes("Synthetic loss of confirmation decision."));
                 var plan = Assert.IsType<MemberConfirmationPlan>(plans[^1]);
                 Assert.Equal(request.Id, plan.RequestId);
                 Assert.Equal(request.ConsentRevision, plan.RequestConsentRevision);
@@ -52,6 +57,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(4, plans.Count);
             var code = QueryHelpers.ParseQuery(issued.Headers.Location!.Query)["code"].ToString();
             await AssertConfirmationCommittedAsync(app.Services, approval, code);
+            log.AssertOnlyIssuerWarning("confirmation", nameof(TimeoutException));
             AssertNoClusterCalls(app);
         }, configureServices: services => services.AddScoped<MemberConfirmationCommands>(sp =>
         {

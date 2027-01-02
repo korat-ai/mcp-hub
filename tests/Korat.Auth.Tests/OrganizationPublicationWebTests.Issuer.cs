@@ -19,6 +19,7 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Theory]
     [InlineData("NoCommit")]
+    [InlineData("PrepareFailed")]
     [InlineData("Reject")]
     [InlineData("Expired")]
     [InlineData("CodeExpiredBeforeCommit")]
@@ -97,6 +98,7 @@ public sealed partial class OrganizationPublicationWebTests
                             prepared++;
                             switch (fault)
                             {
+                                case "PrepareFailed": throw new IOException("Synthetic failure while preparing issuance.");
                                 case "Reject": context.Reject(OpenIddictConstants.Errors.AccessDenied); break;
                                 case "Expired": clock.Now += TimeSpan.FromMinutes(6); break;
                                 case "Cancelled": http.RequestAborted = new CancellationToken(true); break;
@@ -193,6 +195,13 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.True(log.Includes(fault == "Unacknowledged" ? "Independent read: visible" : "Independent read: unknown"));
             }
             if (fault == "Deferred") Assert.True(log.Includes("Independent read: not observed"));
+            if (fault == "PrepareFailed")
+            {
+                log.AssertOnlyIssuerWarning("issuance", nameof(IOException));
+                Assert.False(log.Includes("Synthetic failure while preparing issuance."));
+            }
+            else if (fault is "Cancelled" or "Reject" or "Deferred" or "Lost" or "Unacknowledged" or "ReadFailed")
+                Assert.False(log.Includes("Member authorization failed before commit"));
             if (fault is "Lost" or "ChangedRedirect" or "CodeExpiredBeforeResponse") Assert.True(log.Includes("callback delivery failed"));
             await using var after = Database(app);
             Assert.Equal(sessions, await after.AuthSessions.CountAsync());
