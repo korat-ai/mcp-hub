@@ -1,6 +1,6 @@
 """Rehearse one or both installed Codex clients losing a synthetic tool."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -12,7 +12,7 @@ if __name__ == "__main__":
 
 import codex_http_check as check
 from codex_http_check import require
-from codex_paired_read import DISCOVERY
+from codex_paired_read import DISCOVERY, EMPTY_404, read_or_empty_404
 import runbooks_http as fixture
 
 
@@ -53,12 +53,15 @@ class Profile:
         self.verify()
         return title
 
+    def verify_home(self, path):
+        require(path == self.path and os.path.samestat(self.directory, path.stat()) and self.marker.is_file()
+                and self.marker.read_text(encoding="ascii") == self.identity, "Unexpected profile change.")
+
     def open(self, visible):
         self.verify()
         self.slot.first_list_sent.clear()
         self.client, path = self.process.enter_context(self.start())
-        require(path == self.path and os.path.samestat(self.directory, path.stat()) and self.marker.is_file()
-                and self.marker.read_text(encoding="ascii") == self.identity, "Unexpected profile change.")
+        self.verify_home(path)
         self.thread = self.remember(check.start_thread(self.client.rpc))
         require(self.slot.first_list_sent.wait(10), "Missing startup discovery.")
         self.discovery(visible)
@@ -73,15 +76,18 @@ class Profile:
         require(isinstance(info, dict) and info.get("name") == "synthetic-runbooks"
                 and info.get("version") == "1" and info.get("title") == title, "Stale discovery.")
 
-    def call(self, available):
+    def request(self, **options):
         self.verify()
         tag = self.remember(secrets.token_hex(16))
-        response = self.client.rpc("mcpServer/tool/call", {
-            "threadId": self.thread, "server": check.SERVER, "tool": fixture.TOOL,
-            "arguments": {"runbook_id": "release-rollback"}, "_meta": {fixture.REQUEST_TAG: tag},
-        })
         self.tags.append(tag)
         self.history.append("tools/call")
+        return self.client.rpc("mcpServer/tool/call", {
+            "threadId": self.thread, "server": check.SERVER, "tool": fixture.TOOL,
+            "arguments": {"runbook_id": "release-rollback"}, "_meta": {fixture.REQUEST_TAG: tag},
+        }, **options)
+
+    def call(self, available, **options):
+        response = self.request(**options)
         if available:
             self.reads += 1
             self.receipt = self.remember(self.slot.receipt)
@@ -258,12 +264,103 @@ def run_replacement(decide):
             "title": fixture.load_contract()["result"]["title"], "attempts": rows}
 
 
+def run_overlap():
+    """Read from the next profile before the previous profile's call has finished."""
+    rows, seen, readers = [], set(), []
+    original = {}
+    with fixture.overlap_fixture() as plan, ExitStack() as stack:
+        slots = plan.profiles
+
+        def connect(slot, name):
+            require(slot.reader == name and slot.url == slots.first.url, "Unexpected fixture slot.")
+            reader = Profile(slot, stack, seen)
+            reader.open(True)
+            require(all(reader.client.process.pid != prior.client.process.pid
+                        and not reader.path.samefile(prior.path) for prior in readers),
+                    "Expected a separate profile and client for every reader.")
+            readers.append(reader)
+            original[reader] = (reader.client, reader.client.process, reader.thread, name)
+            return reader
+
+        def check_all():
+            for reader in readers:
+                client, process, thread, name = original[reader]
+                require(reader.client is client and reader.client.process is process
+                        and reader.thread == thread and reader.slot.reader == name,
+                        "Unexpected reconnection.")
+                reader.verify_home(reader.path)
+                reader.verify()
+                require(reader.client.process.poll() is None, "A client stopped during the check.")
+
+        def read(phase, *clients):
+            for reader in clients:
+                reader.call(True)
+                check_all()
+                rows.append([phase, reader.slot.reader, "document"])
+
+        old = connect(slots.first, "first")
+        peer = connect(plan.peer, "boris")
+        owner = connect(slots.owner, "marina")
+        read("before", old, peer, owner)
+        require(not plan.held.is_set() and not plan.release.is_set(), "Unexpected early hold.")
+        replacement = None
+
+        @contextmanager
+        def during_hold():
+            nonlocal replacement
+            try:
+                require(plan.held.wait(10) and not plan.release.is_set() and not plan.empty_reply_sent.is_set(),
+                        "Expected a held source read.")
+                # Reserve this receipt before any of the other readers can supply a document.
+                old.reads += 1
+                old.receipt = old.remember(old.slot.receipt)
+                check_all()
+                plan.activate_next()
+                replacement = connect(slots.second, "second")
+                read("held", replacement, peer, owner)
+                require(not plan.release.is_set() and not plan.empty_reply_sent.is_set(),
+                        "The old reply finished before the other reads.")
+                # Client.rpc samples pending output here. Release immediately afterwards.
+                yield
+                plan.release.set()
+            except BaseException:
+                plan.cancel()
+                raise
+
+        result = old.request(tool_reply=read_or_empty_404, while_pending=during_hold)
+        require(replacement is not None and result is EMPTY_404 and plan.empty_reply_sent.wait(1),
+                "Expected the old client and source to agree on an empty 404.")
+        check_all()
+        rows.append(["released", "first", "emptyHttp404"])
+
+        def refusal_reply(message, expected):
+            require(isinstance(message, dict) and set(message) == {"id", "result"},
+                    "Unexpected refusal reply envelope.")
+            return check.reply(message, expected)
+
+        old.call(False, tool_reply=refusal_reply)
+        check_all()
+        rows.append(["released", "first", "unavailable"])
+        old.refresh(False)
+        check_all()
+        read("after", replacement, peer, owner)
+
+    for reader in readers:
+        reader.verify()
+        require(not reader.path.exists(), "Temporary profile still present.")
+    require([(len(r.tags), r.reads) for r in readers] == [(3, 2), (3, 3), (3, 3), (2, 2)]
+            and old.empty == 1, "Incomplete overlap check.")
+    return {"version": check.VERSION, "directFixture": True, "signIn": False, "hubTested": False,
+            "firstRelistedEmpty": True, "title": fixture.load_contract()["result"]["title"], "attempts": rows}
+
 def main(argv=()):
     args = tuple(argv)
-    if args not in ((), ("--withdraw-one",), ("--replace-approval",)):
+    if args not in ((), ("--withdraw-one",), ("--replace-approval",), ("--replace-while-held",)):
         return 2
     try:
-        if args == ("--replace-approval",):
+        if args == ("--replace-while-held",):
+            print(json.dumps(run_overlap()))
+        elif args == ("--replace-approval",):
             choices = {"revoke": "first", "approve": "second", "activate": "second"}
             print(json.dumps(run_replacement(choices.__getitem__)))
         elif args == ("--withdraw-one",):
