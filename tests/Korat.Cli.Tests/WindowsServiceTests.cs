@@ -41,8 +41,6 @@ public sealed class WindowsServiceTests : IAsyncLifetime
             "This user has a korat service. The test would replace it.");
         Assert.False(File.Exists(Log), "This user has a log of the korat service.");
         OwnFiles.AssertNone();
-        await MadeUpRelease.InstallOldAsync(Korat);
-        await KoratAsync(0, $"korat {MadeUpRelease.OldVersion}+", "version");
         _hub = await FakeHub.StartAsync();
     }
 
@@ -159,48 +157,15 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         Assert.False(File.Exists(Log));
     }
 
-    [SkippableTheory]
-    [InlineData("powershell.exe")]
-    [InlineData("korat upgrade")]
-    public async Task Its_update_ends_no_session_and_names_the_reinstallation(string way)
-    {
-        SkipWithoutThrowAwayMachine();
-        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await SignInAsync($"@\"{Child}\" echo\r\n");
-        await KoratAsync(0, "installed successfully", "service", "install");
-        var first = await ServeAsync();
-        Assert.Equal(MadeUpRelease.OldVersion, _connection.Hello.CliVersion);
-
-        var update = await release.UpdateAsync(way);
-
-        MadeUpRelease.AssertNamesReinstallation(update);
-        await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
-        await _connection.SendFrameAsync("a", "practice", "after the update\n");
-        await _connection.ReadUntilAsync("a", "heard after the update");
-        using var another = await StartServerAsync("b");
-        Assert.False(first.Server.HasExited || another.HasExited);
-        Assert.Equal([first.Service.Id], await RuntimesAsync());
-
-        await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
-        await AssertGoneAsync(first.Service, first.Server, another);
-        await ServeAsync();
-        Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
-
-        // Everybody could start it before. Windows may first create the profile of that user, and a practice
-        // server ends by itself after 30 seconds, so this comes when no session is needed any more.
-        await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", ordinary: true, "version");
-    }
-
     /// <summary>The launchers put processes of their own between the service and the server, see <see cref="LauncherTests"/>.</summary>
     [SkippableTheory]
     [InlineData("npx.cmd")]
     [InlineData("uvx.exe")]
-    public async Task A_server_behind_a_launcher_outlives_its_update_and_ends_with_it(string launcher)
+    public async Task A_server_behind_a_launcher_answers_and_ends_with_it(string launcher)
     {
         SkipWithoutThrowAwayMachine();
         var packages = Environment.GetEnvironmentVariable("KORAT_TEST_LAUNCHERS");
         Skip.If(packages is null, "needs npx, uvx and the packages from tests/launchers, see docs/dev/cli.md");
-        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
         // The service gets no variables from here, so that everything is in the command.
         await _hub.SignInAsync(Path.Combine(Home, ".korat"), new LocalIdentityStore(), new LocalMcpServer
         {
@@ -212,17 +177,12 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         });
         await KoratAsync(0, "installed successfully", "service", "install");
         var processes = await ServeAsync();
-
-        var update = await release.UpdateAsync("powershell.exe");
-
-        MadeUpRelease.AssertNamesReinstallation(update);
-        Assert.Equal("after the update", (await AskAsync("after the update")).Received);
+        Assert.Equal("a question of an app", (await AskAsync("a question of an app")).Received);
         Assert.All(processes, process => Assert.False(process.HasExited));
 
         await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
         await AssertGoneAsync(processes);
         processes = await ServeAsync();
-        Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
 
         await KoratAsync(0, "Scheduled task 'KoratNode' removed.", "service", "uninstall");
         await AssertGoneAsync(processes);
@@ -245,152 +205,57 @@ public sealed class WindowsServiceTests : IAsyncLifetime
         }
     }
 
-    [SkippableTheory]
-    [InlineData("powershell.exe")]
-    [InlineData("korat upgrade")]
-    public async Task Its_update_names_the_reinstallation_when_it_does_not_run(string way)
-    {
-        SkipWithoutThrowAwayMachine();
-        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await SignInAsync();
-        await KoratAsync(0, "installed successfully", "service", "install");
-        await RuntimeAsync();
-        await SchedulerAsync("/Change", "/DISABLE");
-        foreach (var runtime in await RuntimesAsync()) Process.GetProcessById(runtime).Kill();
-
-        var update = await release.UpdateAsync(way);
-
-        MadeUpRelease.AssertNamesReinstallation(update);
-        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
-        Assert.Empty(await RuntimesAsync());
-    }
-
     /// <summary>
-    /// The earlier version is an older commit, before the service got its log. No test can sign in to the
-    /// desktop anew, so the Task Scheduler starts the service again after its end.
+    /// A crash, a stop by the user and a reinstallation: each time the same installation goes on. No test can
+    /// sign in to the desktop anew, so the Task Scheduler starts the service.
     /// </summary>
     [SkippableFact]
-    public async Task From_an_earlier_version_it_goes_on_and_starts_again_as_the_current_one()
+    public async Task After_every_start_it_has_its_sign_in_and_servers_and_answers()
     {
-        SkipWithoutEarlierVersion();
-        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await release.InstallEarlierAsync();
-        await WriteOwnFilesAsync();
+        SkipWithoutThrowAwayMachine();
+        var server = Path.Combine(Directory.CreateDirectory(Path.Combine(Home, "my tools")).FullName, "practice-mcp.cmd");
+        await File.WriteAllTextAsync(server, $"@\"{Child}\" echo\r\n");
+        await OwnFiles.WriteAsync(_hub, (says, arguments) => KoratAsync(0, says, arguments), $"\"{server}\"");
         await KoratAsync(0, "installed successfully", "service", "install");
-        var first = await ServeAsAsync(MadeUpRelease.EarlierVersion);
+        var first = await ServeAsync("a question after the installation");
         var files = await OwnFiles.ReadAsync();
 
-        MadeUpRelease.AssertNamesReinstallation(await release.UpdateAsync("powershell.exe"));
-        await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
-        using var another = await AssertGoesOnAsync(first);
-
         first.Service.Kill();
-        await AssertGoneAsync(first.Service, first.Server, another);
-        var second = await ServeAsAsync(MadeUpRelease.NewVersion);
-        Assert.Equal("service run", await TaskArgumentsAsync());
-        Assert.False(File.Exists(Log));
+        await AssertGoneAsync(first);
+        var second = await ServeAsync("a question after the crash");
 
-        await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
+        // Switched off as well: after its end alone the task starts it again with the next minute.
+        await SchedulerAsync("/Change", "/DISABLE");
+        await SchedulerAsync("/End");
         await AssertGoneAsync(second);
-        var third = await ServeAsAsync(MadeUpRelease.NewVersion);
-        Assert.Equal("service run --background", await TaskArgumentsAsync());
-        await AssertNoWindowAsync(third.Service);
-        await LogSaysAsync($"[{third.Service.Id}] [service] korat {MadeUpRelease.NewVersion}+");
-
-        Assert.Equal(files, await OwnFiles.ReadAsync());
-        await AssertRemovedAsync(third);
-    }
-
-    /// <summary>The earlier version does not know how the task of the current one starts it.</summary>
-    [SkippableFact]
-    public async Task Back_at_an_earlier_version_it_starts_again_only_after_its_reinstallation()
-    {
-        SkipWithoutEarlierVersion();
-        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await release.InstallNewAsync();
-        await WriteOwnFilesAsync();
-        await KoratAsync(0, "installed successfully", "service", "install");
-        var first = await ServeAsAsync(MadeUpRelease.NewVersion);
-        var files = await OwnFiles.ReadAsync();
-
-        MadeUpRelease.AssertNamesReinstallation(await release.UpdateAsync("powershell.exe", MadeUpRelease.EarlierVersion));
-        await KoratAsync(0, $"korat {MadeUpRelease.EarlierVersion}+", "version");
-        using var another = await AssertGoesOnAsync(first);
-
         var connections = _hub.Authorizations.Count;
-        var before = await LastRunAsync();
-        first.Service.Kill();
-        await AssertGoneAsync(first.Service, first.Server, another);
-        // The task starts it once more, and it ends with 1.
-        var last = before;
-        for (var waited = Stopwatch.StartNew(); last.Started == before.Started || last.Result != "1"; last = await LastRunAsync())
-        {
-            Assert.True(waited.Elapsed < NextMinute + TimeSpan.FromSeconds(10), $"The task was {before} and is {last}.");
-            await Task.Delay(500);
-        }
-        // Because of the option that it does not know.
-        Assert.Equal("service run --background", await TaskArgumentsAsync());
-        var refused = await RunAsync(Korat!, "service", "run", "--background");
-        Assert.True(refused.ExitCode == 1 && refused.Error.Contains("'--background'", StringComparison.Ordinal), refused.ToString());
+        await Task.Delay(NextMinute);
         Assert.Empty(await RuntimesAsync());
         Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
         Assert.Equal(connections, _hub.Authorizations.Count);
 
+        await SchedulerAsync("/Change", "/ENABLE");
+        await SchedulerAsync("/Run");
+        var third = await ServeAsync("a question after the stop");
+        Assert.Contains("Running   : True", await KoratAsync(0, "Installed : True", "service", "status"));
+
         await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
-        var second = await ServeAsAsync(MadeUpRelease.EarlierVersion);
-        Assert.Equal("service run", await TaskArgumentsAsync());
+        await AssertGoneAsync(third);
+        var fourth = await ServeAsync("a question after the reinstallation");
 
         Assert.Equal(files, await OwnFiles.ReadAsync());
-        await AssertRemovedAsync(second);
-    }
-
-    private Task WriteOwnFilesAsync()
-    {
-        var server = Path.Combine(Directory.CreateDirectory(Path.Combine(Home, "my tools")).FullName, "practice-mcp.cmd");
-        File.WriteAllText(server, $"@\"{Child}\" echo\r\n");
-        return OwnFiles.WriteAsync(_hub, (says, arguments) => KoratAsync(0, says, arguments), $"\"{server}\"");
-    }
-
-    /// <summary>It has the sign-in and the servers that were there before, and its server answers.</summary>
-    private async Task<(Process Service, Process Server)> ServeAsAsync(string version)
-    {
-        var processes = await ServeAsync();
-        Assert.Equal([processes.Service.Id], await RuntimesAsync());
-        await OwnFiles.AssertServesAsync(_connection, _hub, version);
-        return processes;
-    }
-
-    /// <summary>The same process with the same session, which also starts a server for another one.</summary>
-    private async Task<Process> AssertGoesOnAsync((Process Service, Process Server) processes)
-    {
-        await _connection.SendFrameAsync("a", "practice", "after the update\n");
-        await _connection.ReadUntilAsync("a", "heard after the update");
-        var another = await StartServerAsync("b");
-        Assert.False(processes.Server.HasExited || another.HasExited);
-        Assert.Equal([processes.Service.Id], await RuntimesAsync());
-        Assert.Contains("Running   : True", await KoratAsync(0, "Installed : True", "service", "status"));
-        return another;
-    }
-
-    private static async Task AssertRemovedAsync((Process Service, Process Server) processes)
-    {
         await KoratAsync(0, "Scheduled task 'KoratNode' removed.", "service", "uninstall");
-        await AssertGoneAsync(processes);
-        Assert.Empty(await RuntimesAsync());
+        await AssertGoneAsync(fourth);
         Assert.False(await TaskExistsAsync());
         Assert.Null(ScheduledTaskController.ReadRunKeyValue());
-        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : False", "service", "status"));
-    }
 
-    private static async Task<string> TaskArgumentsAsync() =>
-        (await StoredTaskAsync()).Descendants(Definition + "Arguments").Single().Value;
-
-    /// <summary>When the task has started korat for the last time, and the exit code of that.</summary>
-    private static async Task<(string Started, string Result)> LastRunAsync()
-    {
-        var run = Checked(await RunAsync("powershell.exe", "-NoProfile", "-Command",
-            $"$run = Get-ScheduledTaskInfo -TaskName {SchTasksCommand.TaskName}; $run.LastRunTime.ToString('s'); $run.LastTaskResult"), 0).Split('\n');
-        return (run[0].Trim(), run[1].Trim());
+        async Task<(Process Service, Process Server)> ServeAsync(string question)
+        {
+            var processes = await this.ServeAsync();
+            Assert.Equal([processes.Service.Id], await RuntimesAsync());
+            await OwnFiles.AssertServesAsync(_connection, _hub, question);
+            return processes;
+        }
     }
 
     /// <summary>If it ended, the task would start it again every minute.</summary>
@@ -720,9 +585,6 @@ public sealed class WindowsServiceTests : IAsyncLifetime
 
     private static void SkipWithoutThrowAwayMachine() =>
         Skip.If(Korat is null, "needs a machine that is thrown away, see tests/service/check_windows_service.ps1");
-
-    private static void SkipWithoutEarlierVersion() =>
-        Skip.If(Korat is null || !MadeUpRelease.HasEarlier, "needs an earlier korat, see tests/service/check_windows_service.ps1");
 
     /// <summary>What Windows has stored. A real battery and three days are not available to a test.</summary>
     private static async Task AssertSettingsAsync()

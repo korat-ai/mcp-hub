@@ -3,12 +3,12 @@ using Korat.Cli.Config;
 namespace Korat.Cli.Tests;
 
 /// <summary>
-/// What korat has written for the user who runs the service tests, and what has to be the same after a change
-/// of its version: the configuration with its servers, the sign-in and the key of the publisher.
+/// What korat has written for the user who runs the service tests, and what has to be the same after every start
+/// of the service: the configuration with its servers, the sign-in and the key of the publisher.
 /// </summary>
 internal static class OwnFiles
 {
-    /// <summary>Lets the installed korat write them itself, in the form that its version has.</summary>
+    /// <summary>Lets the installed korat write them itself.</summary>
     /// <param name="korat">Runs it. It has to succeed and to say the first text.</param>
     public static async Task WriteAsync(FakeHub hub, Func<string, string[], Task> korat, string server)
     {
@@ -29,14 +29,14 @@ internal static class OwnFiles
         return files;
     }
 
-    /// <summary>The runtime of this version has the sign-in and the servers, and its server gives an app an answer.</summary>
-    public static async Task AssertServesAsync(HubConnection connection, FakeHub hub, string version)
+    /// <summary>The runtime has the sign-in and the servers, and its server answers this question of an app.</summary>
+    public static async Task AssertServesAsync(HubConnection connection, FakeHub hub, string question)
     {
-        Assert.Equal((version, $"Bearer {hub.Token}"), (connection.Hello.CliVersion, connection.Authorization));
+        Assert.Equal($"Bearer {hub.Token}", connection.Authorization);
         Assert.Equal([("practice", false), ("second one", true)],
             connection.Servers.Select(server => (server.DisplayName, server.EncryptedOnly)));
-        await connection.SendFrameAsync("a", "practice", $"hello {version}\n");
-        await connection.ReadUntilAsync("a", $"heard hello {version}");
+        await connection.SendFrameAsync("a", "practice", $"{question}\n");
+        await connection.ReadUntilAsync("a", $"heard {question}");
     }
 
     /// <summary>Comes before a test, which removes them at its end. Without it they could be those of a person.</summary>

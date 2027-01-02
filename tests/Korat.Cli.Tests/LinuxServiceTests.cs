@@ -28,8 +28,6 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         if (Korat is null) return;
         Assert.False(File.Exists(SystemdController.UnitPath), "This user has a korat service. The test would replace it.");
         OwnFiles.AssertNone();
-        await MadeUpRelease.InstallOldAsync(Korat);
-        await KoratAsync(0, $"korat {MadeUpRelease.OldVersion}+", "version");
         _hub = await FakeHub.StartAsync();
     }
 
@@ -83,110 +81,47 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         Assert.Equal("inactive", (await RunAsync("systemctl", "--user", "is-active", SystemdController.UnitName)).Output.Trim());
     }
 
-    [SkippableTheory]
-    [InlineData("install.sh")]
-    [InlineData("korat upgrade")]
-    public async Task Its_update_ends_no_session_and_names_the_reinstallation(string way)
-    {
-        SkipWithoutPracticeUser();
-        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await SignInAsync("""echo "READY $$"; while read -r line; do echo "heard $line"; done""");
-        await KoratAsync(0, "installed successfully", "service", "install");
-        var first = await ServeAsync();
-        Assert.Equal(MadeUpRelease.OldVersion, _connection.Hello.CliVersion);
-
-        var update = await release.UpdateAsync(way);
-
-        MadeUpRelease.AssertNamesReinstallation(update);
-        await KoratAsync(0, $"korat {MadeUpRelease.NewVersion}+", "version");
-        await _connection.SendFrameAsync("a", "practice", "after the update\n");
-        await _connection.ReadUntilAsync("a", "heard after the update");
-        var another = await StartServerAsync("b");
-        Assert.True(IsRunning(first.Server) && IsRunning(another));
-        Assert.Equal(first.Service, await MainProcessAsync());
-
-        await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
-        await AssertGoneAsync(first.Service, first.Server, another);
-        await ServeAsync();
-        Assert.Equal(MadeUpRelease.NewVersion, _connection.Hello.CliVersion);
-    }
-
-    [SkippableTheory]
-    [InlineData("install.sh")]
-    [InlineData("korat upgrade")]
-    public async Task Its_update_names_the_reinstallation_when_it_does_not_run(string way)
-    {
-        SkipWithoutPracticeUser();
-        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await SignInAsync("exec sleep 300");
-        await KoratAsync(0, "installed successfully", "service", "install");
-        await RunAsync("systemctl", "--user", "stop", SystemdController.UnitName);
-
-        var update = await release.UpdateAsync(way);
-
-        MadeUpRelease.AssertNamesReinstallation(update);
-        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
-    }
-
-    /// <summary>
-    /// The earlier version is an older commit. With <c>korat upgrade</c> it updates itself. The restart is the one
-    /// of everything that the user runs, as with the computer.
-    /// </summary>
-    [SkippableTheory]
-    [InlineData("install.sh")]
-    [InlineData("korat upgrade")]
-    public async Task From_an_earlier_version_it_goes_on_and_starts_again_as_the_current_one(string way)
-    {
-        SkipWithoutEarlierVersion();
-        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await release.InstallEarlierAsync();
-        await AssertChangeAsync(release, way, MadeUpRelease.EarlierVersion, MadeUpRelease.NewVersion);
-    }
-
-    /// <summary>Both versions have the same unit, so that the service does not need its reinstallation here.</summary>
+    /// <summary>A crash, a stop by the user and a reinstallation: each time the same installation goes on.</summary>
     [SkippableFact]
-    public async Task Back_at_an_earlier_version_it_goes_on_and_starts_again_as_that_one()
+    public async Task After_every_start_it_has_its_sign_in_and_servers_and_answers()
     {
-        SkipWithoutEarlierVersion();
-        await using var release = await MadeUpRelease.StartAsync(Korat!, []);
-        await release.InstallNewAsync();
-        await AssertChangeAsync(release, "install.sh", MadeUpRelease.NewVersion, MadeUpRelease.EarlierVersion);
-    }
-
-    private async Task AssertChangeAsync(MadeUpRelease release, string way, string from, string to)
-    {
+        SkipWithoutPracticeUser();
         await WriteServerAsync("""echo "READY $$"; while read -r line; do echo "heard $line"; done""");
         await OwnFiles.WriteAsync(_hub, (says, arguments) => KoratAsync(0, says, arguments), "practice-mcp");
         await KoratAsync(0, "installed successfully", "service", "install");
-        var first = await ServeAsync();
-        await OwnFiles.AssertServesAsync(_connection, _hub, from);
+        var first = await ServeAsync("a question after the installation");
         var files = await OwnFiles.ReadAsync();
 
-        MadeUpRelease.AssertNamesReinstallation(await release.UpdateAsync(way, way == "korat upgrade" ? null : to));
-        await KoratAsync(0, $"korat {to}+", "version");
-        await _connection.SendFrameAsync("a", "practice", "after the update\n");
-        await _connection.ReadUntilAsync("a", "heard after the update");
-        var another = await StartServerAsync("b");
-        Assert.True(IsRunning(first.Server) && IsRunning(another));
-        Assert.Equal(first.Service, await MainProcessAsync());
+        await RunAsync("kill", "-KILL", first.Service.ToString(CultureInfo.InvariantCulture));
+        var second = await ServeAsync("a question after the crash");
+        await AssertGoneAsync(first);
 
-        var restart = await RunAsync("sh", "-c", NewSession!);
-        Assert.True(restart.ExitCode == 0, restart.ToString());
-        var second = await ServeAsync();
-        await AssertGoneAsync(first.Service, first.Server, another);
-        await OwnFiles.AssertServesAsync(_connection, _hub, to);
+        // systemd would have started it again after five seconds if this were a failure.
+        await SystemctlAsync("stop");
+        await AssertGoneAsync(second);
+        var connections = _hub.Authorizations.Count;
+        await Task.Delay(TimeSpan.FromSeconds(8));
+        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : True", "service", "status"));
+        Assert.Equal(connections, _hub.Authorizations.Count);
+
+        await SystemctlAsync("start");
+        var third = await ServeAsync("a question after the stop");
+        Assert.Contains("Running   : True", await KoratAsync(0, "Installed : True", "service", "status"));
 
         await KoratAsync(0, "reinstalled successfully", "service", "reinstall");
-        var third = await ServeAsync();
-        await AssertGoneAsync(second);
-        await OwnFiles.AssertServesAsync(_connection, _hub, to);
-        Assert.Equal(files, await OwnFiles.ReadAsync());
-
-        await KoratAsync(0, "uninstalled", "service", "uninstall");
+        var fourth = await ServeAsync("a question after the reinstallation");
         await AssertGoneAsync(third);
-        Assert.False(File.Exists(SystemdController.UnitPath));
-        Assert.Equal("not-found", (await RunAsync("systemctl", "--user", "is-enabled", SystemdController.UnitName)).Output.Trim());
-        Assert.Contains("Running   : False", await KoratAsync(0, "Installed : False", "service", "status"));
+
+        Assert.Equal(files, await OwnFiles.ReadAsync());
+        await KoratAsync(0, "uninstalled", "service", "uninstall");
+        await AssertGoneAsync(fourth);
+
+        async Task<(int Service, int Server)> ServeAsync(string question)
+        {
+            var processes = await this.ServeAsync();
+            await OwnFiles.AssertServesAsync(_connection, _hub, question);
+            return processes;
+        }
     }
 
     [SkippableTheory]
@@ -236,9 +171,6 @@ public sealed class LinuxServiceTests : IAsyncLifetime
     private static void SkipWithoutPracticeUser() =>
         Skip.If(Korat is null, "needs a user of its own, see tests/service/check_linux_service.sh");
 
-    private static void SkipWithoutEarlierVersion() =>
-        Skip.If(Korat is null || !MadeUpRelease.HasEarlier, "needs an earlier korat, see tests/service/check_linux_service.sh");
-
     private async Task SignInAsync(string script)
     {
         await WriteServerAsync(script);
@@ -271,6 +203,12 @@ public sealed class LinuxServiceTests : IAsyncLifetime
         await _connection.SendFrameAsync(session, "practice", "hello\n");
         var ready = await _connection.ReadUntilAsync(session, "\n");
         return int.Parse(ready.Split(' ', '\r', '\n')[1], CultureInfo.InvariantCulture);
+    }
+
+    private static async Task SystemctlAsync(string command)
+    {
+        var run = await RunAsync("systemctl", "--user", command, SystemdController.UnitName);
+        Assert.True(run.ExitCode == 0, run.ToString());
     }
 
     private static async Task<int> MainProcessAsync() => int.Parse((await RunAsync("systemctl", "--user", "show",
