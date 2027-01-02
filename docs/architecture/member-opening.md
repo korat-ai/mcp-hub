@@ -535,3 +535,125 @@ identity or result in Codex. The signed Hub image does not distribute a new
 CLI. Keep the employee entry point disabled pending those trials, a uniform
 gateway rollout, cross-host recovery, final response checks and durable
 evidence of shutdown or enforced expiry.
+
+## Proposed confirmation without an operator
+
+Nothing in this section is implemented ([#632](https://github.com/korat-ai/mcp-hub/issues/632)).
+Until it is, a local service needs the [operator's record](../operations/reviewed-services.md#record-a-local-service-today).
+The goal is that a team confirms its own local service on a running Hub,
+with no database access, file edits, environment variables or restart of
+the Hub or the publisher.
+
+### What is known about the computer and the program
+
+| Question | Evidence today | Missing |
+| --- | --- | --- |
+| Whose publisher is it? | The stream opens with an account token. The node belongs to the default Space of that account | Nothing |
+| Is it the same computer? | The node ID from its configuration, and a host name, system and architecture that the program reports itself | Proof of a key. The computer has a [publisher key](../../protocol/CRYPTO.md), but the Hub does not record it |
+| Which command is declared? | The definition digest and a source revision that PostgreSQL renews on every change | Nothing |
+| Which file will run? | Nothing. `korat` looks the program up at every start | The resolved file and its SHA-256, compared again before each start |
+| Who confirmed it? | A profile row without an author or a time | Author, time and an audit entry |
+
+### Who confirms
+
+Only the Space owner, because a node can connect only to the default Space of
+its own account. An employee can confirm a service on their own computer for
+their own Space. Independent review, the employee's request and the
+employee's consent stay as they are. No new role is needed.
+
+### Proposed order
+
+1. On the publisher's computer the owner starts a `korat` command for one
+   server. It resolves the program the way a real start does and shows the
+   path, arguments and SHA-256 on that screen only.
+2. The Hub issues a single-use challenge for this Space, node, server and
+   source revision. It lasts 10 minutes. `korat` signs it with the computer's
+   key together with the SHA-256, and shows a short code.
+3. In the console the owner compares the service, the computer and the code,
+   and confirms. One transaction stores the profile and its audit entry. The
+   path and arguments are not sent for this step.
+4. The connected publisher receives the profile over its existing stream.
+   Its other sessions continue.
+5. Assignment, independent review, request and consent follow as today.
+
+On every connection the publisher signs a new value from the Hub. Before
+every start for an employee it compares the file again. A different file is
+not started, and the confirmation ends.
+
+The confirmation also ends when the owner withdraws it, the definition
+changes, the node is deleted or moved, or the Space leaves the organization.
+Synchronization and reconnection never bring it back. A new program version
+needs a new confirmation and a new independent review. A withdrawal, a new
+definition or a different file affects only that service.
+
+The key belongs to the computer. A new key ends the confirmation of every
+service on it, and the owner confirms each one again.
+
+### Live connection and saved profile
+
+Having a saved profile does not mean that the publisher is connected. The
+two belong to different Orleans actors, and both must hold for each request.
+
+| | Live connection | Confirmed profile |
+| --- | --- | --- |
+| Actor | [Node actor](../../src/Korat.Grains/NodeGrain.cs), one per node ID | Proposed: [service actor](../../src/Korat.Grains/McpServerGrain.cs), one per server ID |
+| Holds | The current connection and, as proposed, the key proven on it. In memory only | The last confirmed or withdrawn profile. PostgreSQL has the durable copy |
+| After reactivation | Empty. With employee checks enabled, a heartbeat does not restore it. The publisher connects again and, as proposed, proves its key again | Loaded from PostgreSQL. It gives no access until a live connection proves the same key |
+| When a write fails | Not applicable | The actor keeps the earlier state and reports the failure |
+
+The service actor handles start, confirmation and withdrawal one at a time.
+It commits the profile and audit entry before changing its memory. Repeating
+a command with the same operation ID returns the first result. Each dispatch
+still [reads PostgreSQL](../../src/Korat.Persistence/EfMetadataRepository.PublisherDispatch.cs),
+so a stale actor cannot extend access. A withdrawal refuses the next dispatch,
+and an open session ends within the five-second lease.
+
+Today `OrganizationPublisherProfiles` is read straight from PostgreSQL and no
+actor handles it. This concerns one running node. Several nodes are
+[outside this step](https://github.com/korat-ai/mcp-hub/issues/635).
+
+### First supported program
+
+The first version accepts one self-contained executable file. For `npx`,
+`uvx`, `node`, `python` and other loaders, SHA-256 describes the loader and
+not the server's code. An exact version in the command does not prove the
+contents of a package either. The command should explain this and leave the
+service unconfirmed. Such a server stays available to its owner. How
+employees could use these servers needs a separate product decision.
+
+### What a confirmation does not prove
+
+- `korat` computes the SHA-256 itself. This catches an unnoticed
+  replacement or update. It does not stop the computer's owner from
+  deliberately bypassing the check.
+- Libraries, child programs and data files are not checked.
+- The file can still change between the comparison and the start.
+
+### Existing records
+
+Keep existing profile rows unchanged. They do not prove this confirmation and
+must not receive it automatically. The transition, the schema change and
+compatibility with older publishers need agreement before any code.
+
+### Acceptance
+
+Use one running Hub, disposable PostgreSQL 16 and synthetic data.
+
+- Two organizations each confirm their own service. Another organization's
+  challenge, another node and an old, repeated or expired code are refused.
+- Before confirmation the service is absent from the source list. Afterwards
+  an employee still cannot use it without independent review and consent.
+- Change the file and the definition separately. Access to that service
+  ends, while a second service on the same computer and the other
+  organization continue without reconnecting.
+- Replace the computer's key. Access to all its services ends, including
+  after the old definitions are published again. The other organization
+  continues without reconnecting.
+- Deactivate the node and service actors. The profile loads again, and access
+  returns only after the publisher connects and proves its key.
+- Fail the database write. The console and the command report a failure, and
+  the service stays unconfirmed.
+- On Linux and Windows, a real process does not start from a replaced file.
+- Paths, arguments and keys are absent from responses, the audit log and errors.
+
+Test an installed publisher and a real client separately.

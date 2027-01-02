@@ -447,6 +447,12 @@ remote services require a separate binding to their effective principal.
 A stdio source additionally needs a publisher node in the same Space and an
 operator-managed, current execution profile. No command is started here.
 
+### Record a local service today
+
+This is the only working order. It needs an operator with database access, so
+a team cannot complete it alone. The [proposed replacement](../architecture/member-opening.md#proposed-confirmation-without-an-operator)
+is not implemented. A remote service over HTTPS needs none of these steps.
+
 For a controlled local trial, the installation operator first verifies the
 actual execution identity, launch definition and machine through the existing
 inventory process. Obtain the current binding and exact source revision from
@@ -474,6 +480,8 @@ is an internal test path. The installation operator must bind the local
 server entry to the matching profile and service using `MemberProfileId`
 and `MemberServerId`. Each is a nonzero identifier in 32 lowercase hex
 digits. The name, profile and server each identify a single local entry.
+A publisher that is already connected does not pick up these two fields.
+Restart `korat` on that computer, which also ends its other sessions.
 Use the exact reviewed command and arguments that survive tokenization and
 joining with one space. Quoted arguments and Windows command wrappers are
 unsupported. Windows requires a direct executable ending in `.exe`.
