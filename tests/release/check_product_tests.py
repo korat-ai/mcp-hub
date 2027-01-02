@@ -105,6 +105,8 @@ ASSIGNMENT_REMOVAL_CASES = (
     *(("RegisteredEntryOwnerClosureDropsOnlyTheDelayedEmployeeSourceRead", f"fixedUrl: {fixed}")
       for fixed in (False, True)),
     "AssignmentRetirementPreservesColleaguePersonalSpaceAndOtherOrganization",
+    *(("InvalidationCompletionHostedRequiresExplicitOptInAfterOwnerClosesAssignment", f"enabled: {enabled}")
+      for enabled in (False, True)),
     *(("LiveDirectoryExpiryRemovalOrSuspensionAndRejoinNeverRestoreAnOldGeneration", f"suspended: {suspended}")
       for suspended in (False, True)),
     "RestoringOldSourceAndReinvitingTheSameRecipientCannotRestorePriorApproval",
@@ -114,6 +116,8 @@ OWNER_REVOCATION_CASES = (
     "OwnerRevocationRetiresTheConfirmationCommittedWhileItWaited",
     "OwnerRevocationRequiresCurrentOwnerAndApprovedVersion",
     "OwnerRevocationBeforeConfirmationRejectsOldFormAndAllowsFreshApproval",
+    *(("OwnerRevocationCompletionAfterRestartPreservesFreshApproval", f"reapproveBeforeCheckpoint: {before}")
+      for before in (False, True)),
     *(("OwnerRevocationRejectsStaleAuthority", f'changed: "{change}"')
       for change in ("publication", "recipient", "registration")),
     "OwnerRevocationKeepsSecondAppReadingTheSamePublication",

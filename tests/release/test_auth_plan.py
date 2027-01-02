@@ -181,6 +181,14 @@ class AuthPlanTests(unittest.TestCase):
               for change in ("withdraw", "index", "cleanup", "expiry")),
         ))
 
+    def test_hosted_completion_requires_both_reapproval_timings_and_the_opt_in_control(self):
+        self.assert_required_web_scenarios((
+            "OwnerRevocationCompletionAfterRestartPreservesFreshApproval(reapproveBeforeCheckpoint: False)",
+            "OwnerRevocationCompletionAfterRestartPreservesFreshApproval(reapproveBeforeCheckpoint: True)",
+            "InvalidationCompletionHostedRequiresExplicitOptInAfterOwnerClosesAssignment(enabled: False)",
+            "InvalidationCompletionHostedRequiresExplicitOptInAfterOwnerClosesAssignment(enabled: True)",
+        ))
+
     def test_removal_confirmation_scenarios_cannot_be_omitted_or_replaced(self):
         self.assert_required_web_scenarios((
             *(f"PilotWorkerOnlyCompletesRemovalAfterReceiverConfirmationIsStored(failures: {failures})"
