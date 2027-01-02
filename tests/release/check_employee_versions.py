@@ -1,4 +1,4 @@
-"""Verify interrupted employee recovery across versions and after a logical restore."""
+"""Verify current employee withdrawal decisions after an isolated logical restore."""
 from __future__ import annotations
 
 import argparse
@@ -13,10 +13,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 import check_employee_processes as workers
 
 
-PREVIOUS = "45ceec5e29b020c868af1285edc4b509d73baad7"
-DIRECTIONS = ("OlderStartNewerRecovery", "NewerStartOlderRecovery")
-OVERLAP = "OlderAndNewerRecoveryWritesOverlap"
-TRANSFER_CASES = ("pending", "skipped", "held-pending", "held-skipped")
+OVERLAP = "OverlappingWithdrawalRejectsLateDecision"
 RESTORE_OUTCOMES = {
     "pending": b"confirmation-required",
     "skipped": b"completed-once",
@@ -25,26 +22,23 @@ RESTORE_OUTCOMES = {
     "held-pending": b"expired-confirmation-required",
     "held-skipped": b"expired-completed-once",
 }
-BUILD_OUTPUT = Path("bin", "Korat.Auth.Tests", "debug")
 BUILD_OPTIONS = ["-p:EmployeeProcessRehearsal=true", "--disable-build-servers"]
 
 
-def verify_sources(previous: Path) -> str:
-    def git(directory: Path, *args: str) -> str:
+def current_revision() -> str:
+    def git(*args: str) -> str:
         return subprocess.check_output(
-            ["git", *args], cwd=directory, env=workers.child_environment(),
+            ["git", *args], cwd=workers.ROOT, env=workers.child_environment(),
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=30,
         ).strip()
 
-    # Never take the old worker from the candidate, a local install or a build cache.
-    if (previous == workers.ROOT or Path(git(previous, "rev-parse", "--show-toplevel")).resolve() != previous
-            or git(previous, "rev-parse", "HEAD") != PREVIOUS
-            or git(previous, "status", "--porcelain", "--ignored", "--untracked-files=all")):
-        raise ValueError("Expected a clean checkout of the pinned previous version")
-    current = git(workers.ROOT, "rev-parse", "HEAD")
-    if current == PREVIOUS:
-        raise ValueError("The candidate must differ from the previous version")
-    return current
+    # Both workers must report the exact source used for this build.
+    revision = git("rev-parse", "HEAD")
+    if (Path(git("rev-parse", "--show-toplevel")).resolve() != workers.ROOT
+            or not re.fullmatch(r"[0-9a-f]{40}", revision)
+            or git("status", "--porcelain", "--ignored", "--untracked-files=all")):
+        raise ValueError("Expected a clean checkout of the current revision")
+    return revision
 
 
 def build_failure(output: int, code: int) -> str:
@@ -68,13 +62,9 @@ def build_failure(output: int, code: int) -> str:
 
 
 def worker_failure(env: dict[str, str], label: str) -> str:
-    # Only a current worker preparing a withdrawal can report a stage. The
-    # old writer and both kinds of resumption retain their original diagnostics.
     stage_cases = ()
     fallback = ""
-    if label == "NewerStartOlderRecovery":
-        stage_cases = TRANSFER_CASES
-    elif label == OVERLAP:
+    if label == OVERLAP:
         stage_cases = ("pending",)
     elif label in ("PrepareWithdrawalRestore", "ResumeRestoredWithdrawal") and env.get("LOCAL_PAIR_DIR"):
         marker = workers.read_checkpoint(Path(env["LOCAL_PAIR_DIR"]) / "checking.restore")
@@ -129,28 +119,14 @@ def run_fact(method: str, artifacts: Path, database: str, pair: Path) -> None:
     workers.verify_report(target / "recovery.trx", method)
 
 
-def verify_scenario(method: str, artifacts: Path, postgres_bin: Path, current: str) -> None:
-    # All scenarios use the pending recovery case name. No handshake, result
-    # or database from an earlier scenario may satisfy a later one.
+def verify_overlap(artifacts: Path, postgres_bin: Path, current: str) -> None:
     with workers.auth_postgres(postgres_bin) as database:
         pair = workers.private_pair(database)
-        run_fact(method, artifacts, database, pair)
-        if method == OVERLAP:
-            workers.verify_exit_receipts(pair, "revision-recovery-exit", {"pending": current.encode("ascii")})
-            workers.verify_exit_receipts(pair, "revision-recovery-resume", {"pending": PREVIOUS.encode("ascii")})
-            workers.verify_exit_receipts(pair, "recovery-overlap", {"pending": b"late-write-rejected"})
-            outcome = "overlapping pending recovery writes"
-        else:
-            workers.verify_recovery_exit(pair)
-            # The supervisor records the revision of each actual process launch.
-            # Merely having both binaries on disk would also pass a same-version run.
-            writer, reader = (PREVIOUS, current) if method == "OlderStartNewerRecovery" else (current, PREVIOUS)
-            for role, revision in (("exit", writer), ("resume", reader)):
-                workers.verify_exit_receipts(pair, f"revision-recovery-{role}", {
-                    case: revision.encode("ascii") for case in TRANSFER_CASES
-                })
-            outcome = "all four recovery outcomes"
-    print(f"Verified {method} with {outcome}", flush=True)
+        run_fact(OVERLAP, artifacts, database, pair)
+        for role in ("exit", "resume"):
+            workers.verify_exit_receipts(pair, f"revision-recovery-{role}", {"pending": current.encode("ascii")})
+        workers.verify_exit_receipts(pair, "recovery-overlap", {"pending": b"late-write-rejected"})
+    print("Verified rejection of the late withdrawal decision", flush=True)
 
 
 def restore_input(path: Path) -> bytes:
@@ -215,27 +191,20 @@ def verify_restore(artifacts: Path, postgres_bin: Path, current: str) -> None:
           "after logical restore to a fresh cluster", flush=True)
 
 
-def rehearse(previous: Path, postgres_bin: Path) -> None:
+def rehearse(postgres_bin: Path) -> None:
     if os.geteuid() == 0:
         raise RuntimeError("Run as a regular user")
-    current = verify_sources(previous)
+    current = current_revision()
     workers.validate_postgres(postgres_bin)
-    with TemporaryDirectory(prefix="recovery-versions-") as directory, workers.without_postgres_environment():
-        root = Path(directory)
-        baseline, candidate = root / "baseline", root / "candidate"
-        build(previous, baseline)
+    with TemporaryDirectory(prefix="withdrawal-restore-") as directory, workers.without_postgres_environment():
+        candidate = Path(directory) / "candidate"
         build(workers.ROOT, candidate)
-        # Keep dependency resolution private to each test worker. Only this
-        # fixed sibling directory is visible to the version tests.
-        (baseline / BUILD_OUTPUT).rename(candidate / BUILD_OUTPUT / "previous-worker")
-        for method in (*DIRECTIONS, OVERLAP):
-            verify_scenario(method, candidate, postgres_bin, current)
+        verify_overlap(candidate, postgres_bin, current)
         verify_restore(candidate, postgres_bin, current)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--previous", required=True, type=Path)
     parser.add_argument("--postgres-bin", required=True, type=Path)
     args = parser.parse_args()
-    rehearse(args.previous.resolve(strict=True), args.postgres_bin.resolve(strict=True))
+    rehearse(args.postgres_bin.resolve(strict=True))

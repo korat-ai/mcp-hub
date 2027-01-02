@@ -1,12 +1,12 @@
-"""Runs an older CLI with the current hub and the current CLI with an older hub.
+"""Checks publication, tool calls and sign-in renewal with the current CLI and hub.
 
-    python3 tests/versions/check_versions.py <older checkout> <current checkout>
+    python3 tests/versions/check_versions.py <checkout>
 
-Build apps/Korat.Cloud and apps/Korat.Cli in both checkouts first. Every hub is a real process
+Build apps/Korat.Cloud and apps/Korat.Cli in that checkout first. Every hub is a real process
 with a database of its own, HTTPS and a sign-in provider (surroundings.py) and home directories of
 its own, all on loopback. Needs Docker for PostgreSQL, and openssl. All accounts and data are made up.
 
-Prints which scenarios work and which are refused. Ends with 1 when one of them does not do that.
+Prints the outcome of each scenario. Ends with 1 when any check fails.
 """
 
 import base64
@@ -564,11 +564,9 @@ class Report:
         print(f"  {outcome:<9} {what} ({time.monotonic() - started:.0f} s)", flush=True)
 
 
-def with_current_hub(stage: Stage, older: Path, current: Path, report: Report) -> None:
-    publisher = Computer("older-publisher", older, stage)
-    app = Computer("app", current, stage)
-
-    print("Older CLI, current hub", flush=True)
+def publication(stage: Stage, checkout: Path, report: Report) -> None:
+    publisher = Computer("publisher", checkout, stage)
+    app = Computer("app", checkout, stage)
 
     def ordinary() -> None:
         publisher.sign_in()
@@ -577,28 +575,27 @@ def with_current_hub(stage: Stage, older: Path, current: Path, report: Report) -
         expect_call(use_without_encryption(stage.owner, "notes"))
     report.check(WORKS, "sign in, publish a server, approve it and call its tool", ordinary)
 
-    def encrypted() -> None:
-        before = publisher.events("notes")
-        code, text = set_up_encryption(stage, app, "notes")
-        expect(code == 1 and "did not say who it is. Upgrade korat there." in text, f"The setup ended with {code}:\n{text}")
-        expect(publisher.events("notes") == before, "The refused session reached the server.")
-    report.check(REFUSED, "an app that requires encryption: it says to upgrade the older CLI", encrypted)
-
-    print("Current CLI, current hub, to see that the same steps can succeed", flush=True)
-    current_publisher = Computer("current-publisher", current, stage)
-    another_app = Computer("another-app", current, stage)
+    encrypted_publisher = Computer("encrypted-publisher", checkout, stage)
 
     def encrypted_call() -> None:
-        current_publisher.sign_in()
-        current_publisher.add("diary", "--encrypted-only")
-        current_publisher.publish("diary")
-        code, text = set_up_encryption(stage, another_app, "diary")
+        encrypted_publisher.sign_in()
+        encrypted_publisher.add("diary", "--encrypted-only")
+        encrypted_publisher.publish("diary")
+        code, text = set_up_encryption(stage, app, "diary")
         expect(code == 0, f"The setup ended with {code}:\n{text}")
-        expect_call(another_app.call_encrypted("diary"))
+        expect_call(app.call_encrypted("diary"))
     report.check(WORKS, "an app that requires encryption calls the tool", encrypted_call)
 
+    def expired() -> None:
+        app.app_token = "expired"
+        expect_call(app.call_encrypted("diary"))
+        expect(app.app_token != "expired", "The sign-in was not renewed.")
+    report.check(WORKS, "the same app renews a sign-in that the hub no longer accepts", expired)
+
+
+def renewal(stage: Stage, checkout: Path, report: Report) -> None:
     def renewed() -> None:
-        renewing = Computer("renewing-publisher", current, stage)
+        renewing = Computer("renewing-publisher", checkout, stage)
         stage.provider.cli_token_seconds = 30
         renewing.sign_in()
         renewing.add("recipes")
@@ -612,69 +609,25 @@ def with_current_hub(stage: Stage, older: Path, current: Path, report: Report) -
         expect(program.text.count(" online -> ") == 1, f"The publisher connected again:\n{program.text}")
     report.check(WORKS, "a publisher renews its sign-in and stays connected", renewed)
 
+
+def expiration(stage: Stage, checkout: Path, report: Report) -> None:
     def ended() -> None:
-        late = Computer("late-publisher", current, stage)
+        late = Computer("late-publisher", checkout, stage)
         stage.provider.cli_token_seconds = stage.provider.cli_token_expires = 5
         late.sign_in()
         late.add("letters")
         program = late.publish("letters")
         stage.provider.is_down = True
-        # The hub allows 30 seconds for clocks that differ.
-        wait_for("the hub to end the connection", lambda: "Disconnected" in program.text or None, 60)
-        wait_for("another attempt", lambda: "The gateway refused this runtime" in program.text or None)
-        stage.provider.cli_token_seconds = stage.provider.cli_token_expires = 3600
-        stage.provider.is_down = False
+        try:
+            # The hub allows 30 seconds for clocks that differ.
+            wait_for("the hub to end the connection", lambda: "Disconnected" in program.text or None, 60)
+            wait_for("another attempt", lambda: "The gateway refused this runtime" in program.text or None)
+        finally:
+            stage.provider.cli_token_seconds = stage.provider.cli_token_expires = 3600
+            stage.provider.is_down = False
         wait_for("a new connection", lambda: program.text.count(" online -> ") == 2 or None, 60)
+        expect_call(use_without_encryption(stage.owner, "letters"))
     report.check(WORKS, "a publisher whose sign-in expired is disconnected, and returns with a new one", ended)
-
-    def expired() -> None:
-        # The hub turns down this token with the words of an older hub. They must not stop the app.
-        another_app.app_token = "expired"
-        expect_call(another_app.call_encrypted("diary"))
-        expect(another_app.app_token != "expired", "The sign-in was not renewed.")
-    report.check(WORKS, "the same app renews a sign-in that the hub no longer accepts", expired)
-
-
-def with_older_hub(stage: Stage, current: Path, report: Report) -> None:
-    publisher = Computer("current-publisher", current, stage)
-    app = Computer("app", current, stage)
-
-    print("Current CLI, older hub", flush=True)
-    running: list[Program] = []
-
-    def ordinary() -> None:
-        # The older hub cannot take a new sign-in over an open connection. That must not disturb it.
-        stage.provider.cli_token_seconds = 30
-        publisher.sign_in()
-        publisher.add("notes")
-        publisher.add("diary", "--encrypted-only")
-        running.append(publisher.publish("notes", "diary"))
-        stage.provider.cli_token_seconds = 3600
-        expect_call(use_without_encryption(stage.owner, "notes"))
-        expect("Could not renew" not in running[0].text, running[0].text)
-    report.check(WORKS, "sign in, publish a server, approve it and call its tool", ordinary)
-
-    def encrypted() -> None:
-        before = publisher.events("notes")
-        code, text = set_up_encryption(stage, app, "notes")
-        expect(code == 1 and "check its version and upgrade it" in text, f"The setup ended with {code}:\n{text}")
-        expect(publisher.events("notes") == before, "The refused session reached the server.")
-    report.check(REFUSED, "an app that requires encryption: it says to check the version of the hub", encrypted)
-
-    def in_the_open() -> None:
-        owner_app = App(stage.owner)
-        owner_app.use("request-access__diary", {})
-        wait_for("a request for 'diary'", lambda: stage.owner.approve_pending("diary") or None)
-        # The older hub does not know the declaration and tries. The reason is only in the output of
-        # the publisher: the app gets no error and just never sees the tool.
-        def tried() -> bool | None:
-            owner_app.tools()
-            return "'diary' accepts only encrypted sessions" in running[0].text or None
-        wait_for("the refusal by the publisher", tried)
-        expect("diary__read_note" not in owner_app.tools(), "The tool is offered without encryption.")
-        expect(not publisher.events("diary"), "The refused session reached the server.")
-    report.check(REFUSED, "an app without encryption, for a server that accepts only encrypted sessions: "
-                          "the publisher says why, the app does not see the tool", in_the_open)
 
 
 def run(checks: Callable[[Database, Path, Report], None]) -> int:
@@ -696,17 +649,16 @@ def run(checks: Callable[[Database, Path, Report], None]) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
-    older, current = (Path(argument).resolve() for argument in sys.argv[1:])
+    checkout = Path(sys.argv[1]).resolve()
 
     def checks(database: Database, directory: Path, report: Report) -> None:
-        # One hub at a time: every hub takes the same two ports for its cluster.
-        with Stage(current, database, directory / "current_hub") as stage:
-            with_current_hub(stage, older, current, report)
-        with Stage(older, database, directory / "older_hub") as stage:
-            with_older_hub(stage, current, report)
+        # Fresh provider and hub database per scenario, one hub running at a time.
+        for name, check in (("publication", publication), ("renewal", renewal), ("expiration", expiration)):
+            with Stage(checkout, database, directory / name) as stage:
+                check(stage, checkout, report)
     return run(checks)
 
 

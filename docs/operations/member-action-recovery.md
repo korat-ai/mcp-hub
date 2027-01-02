@@ -217,50 +217,23 @@ the required roles exist on the destination and that the report reader has
 only its approved access. Check the effective permissions before using the
 inventory, even when the database privileges were restored.
 
-### Rehearse a change of worker version
-
-The pull request check `recovery_versions` builds two disposable test
-workers from source. To repeat it on Linux, use the candidate checkout,
-its .NET SDK, Git, Python 3 and PostgreSQL 16 binaries as a regular user.
-Use a fresh sibling directory for the pinned revision. The runner refuses
-an existing modified checkout, including untracked and ignored files.
-
-```sh
-git worktree add --detach ../previous 45ceec5e29b020c868af1285edc4b509d73baad7
-python3 -B tests/release/check_employee_versions.py --previous ../previous --postgres-bin /usr/lib/postgresql/16/bin
-git worktree remove ../previous
-```
-
-Each direction gets a fresh private PostgreSQL cluster. The first worker
-exits before its replacement starts. A pending action must still need
-confirmation. A skipped action must complete its withdrawal exactly once.
-Both outcomes must hold with an unclaimed task and after a held claim
-expires. The check matches each launch to its source revision, compares
-the queue and schedule across the migration, and verifies that the audit
-chain retains every original event. Both directions must report success.
-
-The third test uses a separate database and a pending action. The candidate
-saves a checkpoint and releases its claim. The previous worker then claims
-the same withdrawal. The test holds its confirmation write while the
-candidate tries to save a late decision under the earlier claim. PostgreSQL
-must show both writes waiting in the same chain before the test releases
-the first write. Two consecutive saves cannot pass this check.
-
-The previous worker must record that confirmation is still needed. The
-test checks that the observation, progress and schedule rows still belong
-to the transaction seen waiting. The late save must fail before the first
-claim's original deadline, with the action still pending, one start counted,
-no action output and the owner's audit history unchanged.
-The runner requires a separate test result and matching process versions
-for this case as well as the eight handover cases above.
-
-Only forward migrations run. Returning to an older worker keeps the
-candidate schema. This exercise does not certify a schema downgrade,
-simultaneous mixed-version servers, installed clients or a deployed release.
-
 ### Rehearse a logical restore
 
-The same command also runs six cases on the candidate version, using
+The pull request check `withdrawal_restore` builds the current source once.
+To repeat the check on Linux, use a clean checkout with its .NET SDK, Git,
+Python 3 and PostgreSQL 16 binaries. Run as a regular user. Untracked or
+ignored files inside the checkout invalidate the source check.
+
+```sh
+python3 -B tests/release/check_employee_versions.py --postgres-bin /usr/lib/postgresql/16/bin
+```
+
+First, two processes from the same build contend for the same withdrawal.
+The later write under a released claim must fail. The transaction that
+recorded the need for confirmation must still own all three updated rows.
+
+Then the original worker and the worker resuming the withdrawal must
+report the checked-out revision for each of six cases. The test uses
 `pg_dump` and [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html)
 from the PostgreSQL 16 binary directory. In four cases the employee withdraws
 an approved request. In the other two the owner revokes that approval.

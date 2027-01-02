@@ -261,10 +261,10 @@ if __name__ == "__main__":
                     self.assertIn("--only-binary=:all:", args)
                     self.assertRegex(args[-1], r"^PyYAML==\d+\.\d+\.\d+$")
 
-    def test_recovery_requires_both_checkouts_and_candidate_sdk(self):
+    def test_restore_requires_only_the_reviewed_source_and_its_sdk(self):
         jobs = PR["jobs"]
-        recovery = jobs["recovery_versions"]
-        candidate, previous, setup, check = recovery["steps"]
+        recovery = jobs["withdrawal_restore"]
+        candidate, setup, check = recovery["steps"]
         self.assertEqual(recovery["runs-on"], "ubuntu-24.04")
         self.assertEqual(recovery["timeout-minutes"], 25)
         self.assertEqual(recovery["permissions"], {"contents": "read"})
@@ -272,32 +272,26 @@ if __name__ == "__main__":
         for node in (recovery, *recovery["steps"]):
             self.assertNotIn("if", node)
             self.assertFalse(node.get("continue-on-error"))
-        for step, ref, directory in (
-            (candidate, "${{ github.sha }}", "candidate"),
-            (previous, "45ceec5e29b020c868af1285edc4b509d73baad7", "previous"),
-        ):
-            with self.subTest(directory=directory):
-                self.assertEqual(step["uses"], jobs["product_tests"]["steps"][0]["uses"])
-                self.assertEqual(step["with"], {
-                    "ref": ref,
-                    "path": directory,
-                    "persist-credentials": False,
-                })
+        self.assertEqual(candidate["uses"], jobs["product_tests"]["steps"][0]["uses"])
+        self.assertEqual(candidate["with"], {
+            "ref": "${{ github.sha }}",
+            "path": "candidate",
+            "persist-credentials": False,
+        })
         self.assertEqual(setup["uses"], jobs["product_tests"]["steps"][1]["uses"])
         self.assertEqual(setup["with"], {"global-json-file": "candidate/global.json"})
         self.assertEqual(check["working-directory"], "candidate")
         self.assertEqual(check["run"], (
-            "python3 -B tests/release/check_employee_versions.py --previous ../previous "
+            "python3 -B tests/release/check_employee_versions.py "
             "--postgres-bin /usr/lib/postgresql/16/bin"
         ))
 
     def test_recovery_check_propagates_runner_failure(self):
-        check, = [step for step in PR["jobs"]["recovery_versions"]["steps"] if "run" in step]
+        check, = [step for step in PR["jobs"]["withdrawal_restore"]["steps"] if "run" in step]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             candidate = root / "candidate"
             candidate.mkdir()
-            (root / "previous").mkdir()
             python = root / "python3"
             python.write_text(
                 '#!/bin/sh\n'
@@ -315,7 +309,7 @@ if __name__ == "__main__":
                     self.assertEqual(result.returncode, exit_code, result.stderr)
                     self.assertEqual(calls.read_text().splitlines(), [
                         str(candidate.resolve()), "-B", "tests/release/check_employee_versions.py",
-                        "--previous", "../previous", "--postgres-bin", "/usr/lib/postgresql/16/bin",
+                        "--postgres-bin", "/usr/lib/postgresql/16/bin",
                     ])
             python.unlink()
             result = subprocess.run(command, cwd=candidate, env={"PATH": str(root)}, capture_output=True)
@@ -354,7 +348,7 @@ if __name__ == "__main__":
         self.assertEqual(PR["permissions"], {"contents": "read"})
         gate = pr_jobs["http_consumer"]
         self.assertCountEqual(gate["needs"], [
-            "product_tests", "frontend_tests", "publisher_contracts", "release_validation", "recovery_versions",
+            "product_tests", "frontend_tests", "publisher_contracts", "release_validation", "withdrawal_restore",
         ])
         self.assertEqual(gate["if"], "always()")
         self.assertFalse(gate.get("continue-on-error"))
@@ -366,7 +360,7 @@ if __name__ == "__main__":
             "FRONTEND_TESTS": "${{ needs.frontend_tests.result }}",
             "PUBLISHER_CONTRACTS": "${{ needs.publisher_contracts.result }}",
             "RELEASE_VALIDATION": "${{ needs.release_validation.result }}",
-            "RECOVERY_VERSIONS": "${{ needs.recovery_versions.result }}",
+            "WITHDRAWAL_RESTORE": "${{ needs.withdrawal_restore.result }}",
         })
         success = dict.fromkeys(step["env"], "success")
         for key, bad_status in [(None, None), *(

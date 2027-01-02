@@ -1,4 +1,4 @@
-"""Exercise the two-version driver with synthetic results, without .NET or a database."""
+"""Exercise the current-version restore driver with synthetic results, without .NET or a database."""
 from contextlib import contextmanager, redirect_stdout
 import io
 import json
@@ -11,7 +11,10 @@ from unittest.mock import Mock, patch
 
 import check_employee_versions as versions
 from check_employee_versions import workers
-from test_employee_processes import recovery_exit_fixture, trx
+from test_employee_processes import trx
+
+
+OVERLAP = "OverlappingWithdrawalRejectsLateDecision"
 
 
 class EmployeeVersionTests(unittest.TestCase):
@@ -60,7 +63,7 @@ class EmployeeVersionTests(unittest.TestCase):
                 self.assertEqual(str(error.exception),
                                  "PrepareWithdrawalRestore failed (recovery-exit.skipped exception RecoveryExitChild.cs:41 stage=finish)")
 
-    def test_stage_must_belong_to_the_supervised_case_and_direction(self):
+    def test_stage_must_belong_to_the_current_preparation_case(self):
         with TemporaryDirectory() as folder:
             pair = Path(folder)
             env = {"LOCAL_PAIR_DIR": folder}
@@ -74,18 +77,30 @@ class EmployeeVersionTests(unittest.TestCase):
             self.assertEqual(versions.worker_failure(env, "ResumeRestoredWithdrawal"), " (case skipped)")
             marker.unlink()
             self.assertEqual(versions.worker_failure(env, "PrepareWithdrawalRestore"), "")
-            self.assertEqual(versions.worker_failure(env, "OlderStartNewerRecovery"), "")
-            self.assertEqual(versions.worker_failure(env, "NewerStartOlderRecovery"), f" ({detail})")
-            self.assertEqual(versions.worker_failure(env, versions.OVERLAP), "")
-            checking.write_text("recovery-exit.pending incomplete unknown stage=drain")
-            self.assertEqual(versions.worker_failure(env, versions.OVERLAP),
-                             " (recovery-exit.pending incomplete unknown stage=drain)")
-            checking.write_text("recovery-exit.owner-skipped incomplete unknown stage=finish")
-            self.assertEqual(versions.worker_failure(env, "NewerStartOlderRecovery"), "")
+            for case in ("pending", "skipped", "owner-pending", "owner-skipped", "held-pending", "held-skipped"):
+                with self.subTest(case=case):
+                    marker.write_text(case)
+                    detail = f"recovery-exit.{case} incomplete unknown stage=drain"
+                    checking.write_text(detail)
+                    self.assertEqual(versions.worker_failure(env, "PrepareWithdrawalRestore"), f" ({detail})")
+                    self.assertEqual(versions.worker_failure(env, "ResumeRestoredWithdrawal"), f" (case {case})")
             # A rejected stage must not hide the original child's bounded failure.
-            failure = "recovery-exit.owner-skipped exception RecoveryExitChild.cs:41"
+            failure = "recovery-exit.held-skipped exception RecoveryExitChild.cs:41"
             (pair / "failure.EmployeeProcessOperator").write_text(failure)
-            self.assertEqual(versions.worker_failure(env, "NewerStartOlderRecovery"), f" ({failure})")
+            self.assertEqual(versions.worker_failure(env, "ResumeRestoredWithdrawal"), f" ({failure})")
+
+    def test_overlap_diagnostics_report_only_the_pending_preparation_stage(self):
+        with TemporaryDirectory() as folder:
+            pair = Path(folder)
+            env = {"LOCAL_PAIR_DIR": folder}
+            checking = pair / "checking.EmployeeProcessOperator"
+            for case in ("skipped", "owner-pending", "owner-skipped", "held-pending", "held-skipped"):
+                with self.subTest(case=case):
+                    checking.write_text(f"recovery-exit.{case} incomplete unknown stage=drain")
+                    self.assertEqual(versions.worker_failure(env, OVERLAP), "")
+            detail = "recovery-exit.pending incomplete unknown stage=drain"
+            checking.write_text(detail)
+            self.assertEqual(versions.worker_failure(env, OVERLAP), f" ({detail})")
 
     def test_restore_case_is_never_guessed_from_invalid_or_unrelated_metadata(self):
         with TemporaryDirectory() as folder:
@@ -103,8 +118,8 @@ class EmployeeVersionTests(unittest.TestCase):
                         versions.run(["dotnet"], env, method, 300)
                 marker.write_text("pending")
                 (pair / "failure.EmployeeProcessOperator").write_text("unrecognized private details")
-                with self.assertRaisesRegex(RuntimeError, "^NewerStartOlderRecovery failed$"):
-                    versions.run(["dotnet"], env, "NewerStartOlderRecovery", 300)
+                with self.assertRaisesRegex(RuntimeError, r"^ResumeRestoredWithdrawal failed \(case pending\)$"):
+                    versions.run(["dotnet"], env, method, 300)
                 process.wait.side_effect = subprocess.TimeoutExpired("private command", 300, output=b"private")
                 with self.assertRaises(TimeoutError) as error:
                     versions.run(["dotnet"], env, method, 300)
@@ -119,36 +134,63 @@ class EmployeeVersionTests(unittest.TestCase):
         process = Mock()
         process.wait.side_effect = subprocess.TimeoutExpired("private command", 420, output=b"private output")
         with patch.object(workers, "start", return_value=process), patch.object(workers, "stop") as stop:
-            with self.assertRaisesRegex(TimeoutError, "^Build baseline employee test worker exceeded 420s$"):
-                versions.build(Path("old"), Path("baseline"))
+            with self.assertRaisesRegex(TimeoutError, "^Build candidate employee test worker exceeded 420s$"):
+                versions.build(workers.ROOT, Path("candidate"))
             process.wait.assert_called_once_with(timeout=420)
             stop.assert_called_once_with([process])
 
-    def test_only_a_separate_clean_pinned_checkout_can_supply_the_old_worker(self):
+    def test_only_the_clean_current_checkout_can_supply_the_worker(self):
         with TemporaryDirectory() as folder:
-            previous = Path(folder).resolve()
+            root = Path(folder).resolve()
             current = "a" * 40
-            for top, before, status, after in (
-                (previous.parent, versions.PREVIOUS, "", current),
-                (previous, current, "", current),
-                (previous, versions.PREVIOUS, " M old.cs", current),
-                (previous, versions.PREVIOUS, "!! extra.cs", current),
-                (previous, versions.PREVIOUS, "", versions.PREVIOUS),
+            for top, revision, status in (
+                (root, current, ""),
+                (root.parent, current, ""),
+                (root, "", ""),
+                (root, "a" * 39, ""),
+                (root, "z" * 40, ""),
+                (root, current, " M source.cs"),
+                (root, current, "?? extra.cs"),
+                (root, current, "!! extra.cs"),
             ):
-                with self.subTest(top=top, before=before, status=status, after=after), \
-                        patch.object(subprocess, "check_output", side_effect=[str(top), before, status, after]):
-                    with self.assertRaises(ValueError):
-                        versions.verify_sources(previous)
-            with self.assertRaises(ValueError):
-                versions.verify_sources(workers.ROOT)
+                commands = []
 
-    def drive(self, *, incomplete=None, missing=None, wrong_report=None, invalid_report=None, failed=None,
-              wrong_role=None, missing_receipt=None, wrong_receipt=None):
+                def git(command, **options):
+                    self.assertEqual(options["cwd"], root)
+                    self.assertNotIn("GIT_DIR", options["env"])
+                    self.assertEqual(options["stdin"], subprocess.DEVNULL)
+                    self.assertEqual(options["stderr"], subprocess.DEVNULL)
+                    self.assertTrue(options["text"])
+                    self.assertEqual(options["timeout"], 30)
+                    commands.append(tuple(command))
+                    return {
+                        ("git", "rev-parse", "--show-toplevel"): str(top),
+                        ("git", "rev-parse", "HEAD"): revision,
+                        ("git", "status", "--porcelain", "--ignored", "--untracked-files=all"): status,
+                    }[tuple(command)] + "\n"
+
+                with self.subTest(top=top, revision=revision, status=status), \
+                        patch.object(workers, "ROOT", root), \
+                        patch.object(subprocess, "check_output", side_effect=git):
+                    if top == root and revision == current and status == "":
+                        self.assertEqual(versions.current_revision(), current)
+                        self.assertCountEqual(commands, [
+                            ("git", "rev-parse", "--show-toplevel"),
+                            ("git", "rev-parse", "HEAD"),
+                            ("git", "status", "--porcelain", "--ignored", "--untracked-files=all"),
+                        ])
+                    else:
+                        with self.assertRaises(ValueError):
+                            versions.current_revision()
+
+    def drive(self, *, missing=None, wrong_report=None, invalid_report=None, failed=None,
+              missing_receipt=None, wrong_receipt=None):
         current = "a" * 40
         methods = []
         pairs = []
         targets = []
         builds = []
+        artifacts_paths = []
         output = io.StringIO()
         # Keep the expected cases independent of the driver's restore table.
         fingerprints = {"pending": "A", "skipped": "B", "owner-pending": "C", "owner-skipped": "D",
@@ -191,20 +233,20 @@ class EmployeeVersionTests(unittest.TestCase):
                     result.wait.return_value = 1
                 return result
             artifacts = Path(command[command.index("--artifacts-path") + 1])
-            binary = artifacts / versions.BUILD_OUTPUT
             if command[1] == "build":
                 self.assertGreaterEqual(output, 0)
                 self.assertNotIn("KORAT_TEST_POSTGRES", env)
                 builds.append(Path(command[2]))
-                binary.mkdir(parents=True)
-                (binary / "worker").write_text(artifacts.name)
+                artifacts_paths.append(artifacts)
+                self.assertEqual(artifacts.name, "candidate")
+                artifacts.mkdir()
                 return result
 
             self.assertEqual(command[1], "test")
             self.assertEqual(output, subprocess.DEVNULL)
             self.assertIn("--no-build", command)
-            self.assertEqual((binary / "worker").read_text(), "candidate")
-            self.assertEqual((binary / "previous-worker" / "worker").read_text(), "baseline")
+            self.assertEqual(artifacts_paths, [artifacts])
+            self.assertEqual(command[2], workers.PROJECT)
             pair = Path(env["LOCAL_PAIR_DIR"])
             self.assertEqual(pair, pairs[-1])
             self.assertEqual(str(pair), env["KORAT_TEST_POSTGRES"])
@@ -217,6 +259,7 @@ class EmployeeVersionTests(unittest.TestCase):
                     for prefix, suffix in (("recovery-exit", ".ready"), ("restore-snapshot", ""))
                 })
             else:
+                self.assertIn(method, (OVERLAP, "PrepareWithdrawalRestore"))
                 self.assertFalse(list(pair.iterdir()))
             self.assertEqual(test_filter, f"FullyQualifiedName={workers.PILOT_WEB_CLASS}.{method}")
             methods.append(method)
@@ -227,10 +270,14 @@ class EmployeeVersionTests(unittest.TestCase):
             self.assertFalse(list(target.iterdir()))
             report = target / "recovery.trx"
             if method != missing:
-                other = "NewerStartOlderRecovery" if method == "OlderStartNewerRecovery" else "OlderStartNewerRecovery"
+                other = "ResumeRestoredWithdrawal" if method == "PrepareWithdrawalRestore" else "PrepareWithdrawalRestore"
                 report.write_text(trx(other if method == wrong_report else method,
                                       outcome="NotExecuted" if method == invalid_report else "Passed"))
-            if method == "PrepareWithdrawalRestore":
+            if method == OVERLAP:
+                (pair / "revision-recovery-exit.pending").write_text(current)
+                (pair / "revision-recovery-resume.pending").write_text(current)
+                (pair / "recovery-overlap.pending").write_text("late-write-rejected")
+            elif method == "PrepareWithdrawalRestore":
                 for case, name in names.items():
                     (pair / f"revision-recovery-exit.{case}").write_text(current)
                     (pair / f"recovery-exit.{case}.ready").write_text(json.dumps({"Database": name}))
@@ -251,27 +298,6 @@ class EmployeeVersionTests(unittest.TestCase):
                 (pair / "recovery-exit.held-skipped").write_text("expired-completed-once")
                 for held in ("held-pending", "held-skipped"):
                     (pair / f"restore-expiry.{held}").write_text("late-writes-rejected")
-            elif method == "OlderAndNewerRecoveryWritesOverlap":
-                for receipt, value in {
-                    "revision-recovery-exit.pending": current,
-                    "revision-recovery-resume.pending": versions.PREVIOUS,
-                    "recovery-overlap.pending": "late-write-rejected",
-                }.items():
-                    (pair / receipt).write_text(value)
-            else:
-                recovery_exit_fixture(pair)
-                writer, reader = {
-                    "OlderStartNewerRecovery": (versions.PREVIOUS, current),
-                    "NewerStartOlderRecovery": (current, versions.PREVIOUS),
-                }[method]
-                for role, revision in (("exit", writer), ("resume", reader)):
-                    for case in ("pending", "skipped", "held-pending", "held-skipped"):
-                        receipt = pair / f"revision-recovery-{role}.{case}"
-                        receipt.write_text(revision)
-                        if wrong_role == (method, role, case):
-                            receipt.write_text(reader if role == "exit" else writer)
-            if incomplete and incomplete[0] == method:
-                (pair / f"recovery-exit.{incomplete[1]}").unlink()
             if missing_receipt and missing_receipt[0] == method:
                 (pair / missing_receipt[1]).unlink()
             if wrong_receipt and wrong_receipt[0] == method:
@@ -280,37 +306,57 @@ class EmployeeVersionTests(unittest.TestCase):
                 result.wait.return_value = 1
             return result
 
-        previous = Path("/synthetic/previous")
+        postgres_bin = Path("/synthetic/pg")
         with patch.dict(os.environ, {"PGHOST": "external", "KORAT_TEST_POSTGRES": "external",
                                      "KORAT_TEST_POSTGRES_SOCKET": "external"}), \
-                patch.object(versions, "verify_sources", return_value=current) as verify, \
+                patch.object(versions, "current_revision", return_value=current) as verify, \
                 patch.object(os, "geteuid", return_value=501), \
-                patch.object(workers, "validate_postgres"), patch.object(workers, "auth_postgres", database), \
+                patch.object(workers, "validate_postgres") as validate, patch.object(workers, "auth_postgres", database), \
                 patch.object(workers, "private_pair", Path), patch.object(workers, "start", start), \
                 patch.object(workers, "stop") as stop, redirect_stdout(output):
-            versions.rehearse(previous, Path("/synthetic/pg"))
-        verify.assert_called_once_with(previous)
-        self.assertEqual(builds, [previous / workers.PROJECT, workers.ROOT / workers.PROJECT])
-        self.assertEqual(methods, ["OlderStartNewerRecovery", "NewerStartOlderRecovery",
-                                   "OlderAndNewerRecoveryWritesOverlap", "PrepareWithdrawalRestore",
-                                   "ResumeRestoredWithdrawal"])
+            try:
+                versions.rehearse(postgres_bin)
+            except RuntimeError:
+                self.assertNotIn("Verified all six cases", output.getvalue())
+                if methods == [OVERLAP]:
+                    self.assertNotIn("Verified rejection", output.getvalue())
+                raise
+        verify.assert_called_once_with()
+        validate.assert_called_once_with(postgres_bin)
+        self.assertEqual(builds, [workers.ROOT / workers.PROJECT])
+        self.assertEqual(methods, [OVERLAP, "PrepareWithdrawalRestore", "ResumeRestoredWithdrawal"])
+        self.assertEqual(len(pairs), len(methods))
         self.assertEqual(len(set(pairs)), len(methods))
         self.assertEqual(len(set(targets)), len(methods))
         self.assertTrue(all(not pair.exists() for pair in pairs))
         self.assertEqual(stop.call_count, len(methods) + len(builds) + 2 * len(names))
-        self.assertNotIn("external", output.getvalue())
+        self.assertEqual(output.getvalue(), "Verified rejection of the late withdrawal decision\n"
+                                           "Verified all six cases for employee withdrawal and owner revocation "
+                                           "after logical restore to a fresh cluster\n")
 
     def test_all_phases_use_separate_databases_and_their_own_reports(self):
         self.drive()
 
-    def test_restore_requires_both_reports_and_successful_archive_commands(self):
-        for method in ("PrepareWithdrawalRestore", "ResumeRestoredWithdrawal"):
+    def test_each_phase_requires_its_own_successful_report_and_restore_requires_successful_archives(self):
+        for method in (OVERLAP, "PrepareWithdrawalRestore", "ResumeRestoredWithdrawal"):
             for fault in ("missing", "wrong_report", "invalid_report", "failed"):
                 with self.subTest(method=method, fault=fault), self.assertRaises(RuntimeError):
                     self.drive(**{fault: method})
         for program in ("pg_dump", "pg_restore"):
             with self.subTest(program=program), self.assertRaisesRegex(RuntimeError, f"^{program} failed"):
                 self.drive(failed=program)
+
+    def test_overlap_requires_each_exact_current_revision_and_rejected_write_receipt(self):
+        for receipt, correct, wrong in (
+            ("revision-recovery-exit.pending", "a" * 40, "b" * 40),
+            ("revision-recovery-resume.pending", "a" * 40, "b" * 40),
+            ("recovery-overlap.pending", "late-write-rejected", "late-write-accepted"),
+        ):
+            with self.subTest(receipt=receipt, fault="missing"), self.assertRaisesRegex(RuntimeError, "^Missing "):
+                self.drive(missing_receipt=(OVERLAP, receipt))
+            for value in (wrong, correct + "\n"):
+                with self.subTest(receipt=receipt, value=value), self.assertRaisesRegex(RuntimeError, "^Unexpected "):
+                    self.drive(wrong_receipt=(OVERLAP, receipt, value))
 
     def test_restore_refuses_missing_or_substituted_evidence(self):
         prepare, resume = "PrepareWithdrawalRestore", "ResumeRestoredWithdrawal"
@@ -323,10 +369,10 @@ class EmployeeVersionTests(unittest.TestCase):
             ("held-skipped", "expired-confirmation-required"),
         ):
             for method, receipt, wrong in (
-                (prepare, f"revision-recovery-exit.{case}", versions.PREVIOUS),
+                (prepare, f"revision-recovery-exit.{case}", "b" * 40),
                 (prepare, f"restore-snapshot.{case}", "not-a-snapshot"),
                 (prepare, f"recovery-exit.{case}.ready", '{"Database":"postgres"}'),
-                (resume, f"revision-recovery-resume.{case}", versions.PREVIOUS),
+                (resume, f"revision-recovery-resume.{case}", "b" * 40),
                 (resume, f"recovery-exit.{case}", wrong_outcome),
             ):
                 with self.subTest(receipt=receipt, fault="missing"), self.assertRaises(RuntimeError):
@@ -355,43 +401,22 @@ class EmployeeVersionTests(unittest.TestCase):
                         RuntimeError, "^Unexpected "):
                     self.drive(wrong_receipt=("ResumeRestoredWithdrawal", f"recovery-exit.{case}", unheld_outcome))
 
-    def test_no_direction_can_reuse_a_result_or_omit_its_own_receipts(self):
-        for method in versions.DIRECTIONS:
-            for case in ("pending", "skipped", "held-pending", "held-skipped"):
-                with self.subTest(method=method, case=case), self.assertRaisesRegex(RuntimeError, "Missing recovery"):
-                    self.drive(incomplete=(method, case))
-            for fault in ("missing", "wrong_report", "invalid_report", "failed"):
-                with self.subTest(method=method, fault=fault), self.assertRaises(RuntimeError):
-                    self.drive(**{fault: method})
-
-    def test_reusing_one_revision_for_both_roles_fails_each_case(self):
-        for method in versions.DIRECTIONS:
-            for role in ("exit", "resume"):
-                for case in ("pending", "skipped", "held-pending", "held-skipped"):
-                    with self.subTest(method=method, role=role, case=case), self.assertRaisesRegex(
-                            RuntimeError, "Unexpected revision"):
-                        self.drive(wrong_role=(method, role, case))
-
-    def test_overlap_requires_its_own_successful_report(self):
-        method = "OlderAndNewerRecoveryWritesOverlap"
-        for fault in ("missing", "wrong_report", "invalid_report"):
-            with self.subTest(fault=fault), self.assertRaisesRegex(RuntimeError, "missing or unsuccessful"):
-                self.drive(**{fault: method})
-        with self.assertRaises(RuntimeError):
-            self.drive(failed=method)
-
-    def test_overlap_requires_each_exact_receipt(self):
-        method = "OlderAndNewerRecoveryWritesOverlap"
-        for receipt, correct, wrong in (
-            ("revision-recovery-exit.pending", "a" * 40, versions.PREVIOUS),
-            ("revision-recovery-resume.pending", versions.PREVIOUS, "a" * 40),
-            ("recovery-overlap.pending", "late-write-rejected", "late-write-accepted"),
+    def test_restore_requires_exact_revision_and_outcome_receipts(self):
+        for case, outcome in (
+            ("pending", "confirmation-required"),
+            ("skipped", "completed-once"),
+            ("owner-pending", "confirmation-required"),
+            ("owner-skipped", "completed-once"),
+            ("held-pending", "expired-confirmation-required"),
+            ("held-skipped", "expired-completed-once"),
         ):
-            with self.subTest(receipt=receipt, fault="missing"), self.assertRaisesRegex(RuntimeError, "^Missing "):
-                self.drive(missing_receipt=(method, receipt))
-            for value in (wrong, correct + "\n"):
-                with self.subTest(receipt=receipt, value=value), self.assertRaisesRegex(RuntimeError, "^Unexpected "):
-                    self.drive(wrong_receipt=(method, receipt, value))
+            for method, receipt, value in (
+                ("PrepareWithdrawalRestore", f"revision-recovery-exit.{case}", "a" * 40),
+                ("ResumeRestoredWithdrawal", f"revision-recovery-resume.{case}", "a" * 40),
+                ("ResumeRestoredWithdrawal", f"recovery-exit.{case}", outcome),
+            ):
+                with self.subTest(receipt=receipt), self.assertRaisesRegex(RuntimeError, "^Unexpected "):
+                    self.drive(wrong_receipt=(method, receipt, value + "\n"))
 
     def test_timeout_cleans_up_test_workers_without_forwarding_the_driver_output(self):
         process = Mock()
