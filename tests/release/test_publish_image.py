@@ -1142,32 +1142,33 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         report = self.root / "pilot.trx"
         other = "Example.Unrelated"
         required = {PILOT_WEB_CLASS, other}
-        handoff, removal = PILOT_WEB_CASES
-        cases = {
-            "open": (PILOT_WEB_CLASS, handoff), "close": (PILOT_WEB_CLASS, removal),
-            "other": (other, handoff), "ordinary": (PILOT_WEB_CLASS, "AnotherPassingTest"),
-        }
+        pilot = [(PILOT_WEB_CLASS, method) for method in PILOT_WEB_CASES]
+        self.assertIn("PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation", PILOT_WEB_CASES)
+        self.assertIn("PilotWebBothEmployeesConfirmTheirOriginalPages", PILOT_WEB_CASES)
+        extra = [(other, "AnotherPassingTest"), (PILOT_WEB_CLASS, "AnUnrelatedTest")]
 
-        def verify(*keys):
+        def verify(rows):
             root = ET.Element("TestRun")
             definitions = ET.SubElement(root, "TestDefinitions")
             results = ET.SubElement(root, "Results")
-            for index, key in enumerate(keys):
-                owner, method = cases[key]
+            for index, (owner, method) in enumerate(rows):
                 display = f"{owner}.{method}"
                 test = ET.SubElement(definitions, "UnitTest", id=str(index), name=display)
                 ET.SubElement(test, "TestMethod", className=f"{owner}, Example.Tests", name=method)
                 ET.SubElement(results, "UnitTestResult", testId=str(index), testName=display, outcome="Passed")
             summary = ET.SubElement(root, "ResultSummary", outcome="Completed")
-            total = str(len(keys))
+            total = str(len(rows))
             ET.SubElement(summary, "Counters", total=total, executed=total, passed=total)
             ET.ElementTree(root).write(report)
             check_trx(report, required)
 
-        verify("open", "close", "ordinary", "other")
-        for keys in [("close", "other"), ("open", "other"), ("open", "open", "close", "other")]:
-            with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "expected one passing result|duplicate result"):
-                verify(*keys)
+        verify(pilot + extra)
+        for index, (owner, method) in enumerate(pilot):
+            remaining = pilot[:index] + pilot[index + 1:] + extra
+            for replacement in ([], [(other, method)], [(owner, method + "Renamed")], [(owner, method)] * 2):
+                with self.subTest(method=method, replacement=replacement):
+                    with self.assertRaisesRegex(ValueError, "expected one passing result|duplicate result"):
+                        verify(remaining + replacement)
 
     def test_full_product_gate_requires_every_tool_log_result(self):
         report = self.root / "tool-logs.trx"
@@ -1772,6 +1773,8 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (overview, "Get_Unauthenticated_Returns401"),
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
+            (web, "PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation"),
+            (web, "PilotWebBothEmployeesConfirmTheirOriginalPages"),
             (web, "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation"),
             (web, 'ServiceHttpNotificationsClosesOnlyTheSessionDeniedAtDispatch(stage: "notifications/initialized")'),
             (web, 'ServiceHttpNotificationsClosesOnlyTheSessionDeniedAtDispatch(stage: "GET")'),

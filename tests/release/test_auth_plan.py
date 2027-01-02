@@ -212,12 +212,21 @@ class AuthPlanTests(unittest.TestCase):
         ))
 
     def test_approved_reply_window_requires_the_exact_fact(self):
-        fqn = f"{PILOT_WEB_CLASS}.ActionHttpRpcApprovedReplyUsesItsOwnWindowAfterAQueuedWrite"
+        self.assert_required_web_fact("ActionHttpRpcApprovedReplyUsesItsOwnWindowAfterAQueuedWrite")
+
+    def test_pilot_withdrawal_requires_the_exact_fact(self):
+        self.assert_required_web_fact("PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation")
+
+    def test_both_open_employee_confirmations_require_the_exact_fact(self):
+        self.assert_required_web_fact("PilotWebBothEmployeesConfirmTheirOriginalPages")
+
+    def assert_required_web_fact(self, method):
+        fqn = f"{PILOT_WEB_CLASS}.{method}"
         rows = [row for row in self.rows if row["FullyQualifiedName"] == fqn]
         self.assertEqual([row["DisplayName"] for row in rows], [fqn])
         victim = rows[0]
         remaining = [row for row in self.rows if row != victim]
-        replacement = f"{PILOT_WEB_CLASS}.ActionHttpRpcReplacementPassingTest"
+        replacement = f"{PILOT_WEB_CLASS}.{method}Renamed"
         for changed in (
             remaining,
             remaining + [dict(victim, FullyQualifiedName=replacement, DisplayName=replacement)],
