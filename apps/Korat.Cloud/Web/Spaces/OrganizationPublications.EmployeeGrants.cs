@@ -97,9 +97,12 @@ internal sealed partial class OrganizationPublications
         if (requestId is { } original)
             requests = requests.Where(r => r.Id == original);
         if (pilot is not null)
-            requests = requests.Where(r => r.OrganizationId == pilot.OrganizationId && r.SpaceId == pilot.SpaceId &&
-                r.ServerId == pilot.ServerId && r.SourceRevision == pilot.SourceRevision && r.ClientId == pilot.ClientId &&
-                r.RedirectDigest == pilot.RedirectDigest);
+        {
+            requests = requests.Where(r => r.ClientId == pilot.ClientId && r.RedirectDigest == pilot.RedirectDigest);
+            if (pilot.FixedPublication is { } scope)
+                requests = requests.Where(r => r.OrganizationId == scope.OrganizationId && r.SpaceId == scope.SpaceId &&
+                    r.ServerId == scope.ServerId && r.SourceRevision == scope.SourceRevision);
+        }
         var candidates = from a in db.Set<MemberActivation>().AsNoTracking()
                          join g in db.Grants on a.GrantId equals g.Id
                          join r in requests on a.RequestId equals r.Id

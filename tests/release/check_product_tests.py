@@ -182,6 +182,7 @@ PRODUCT_CASES = {
         *MEMBER_IMPACT_CASES,
         *OWNER_RECOVERY_CASES,
         *MEMBER_PILOT_CASES,
+        "MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions",
         *QUEUED_REMOVAL_CASES,
         *REMOVAL_CONFIRMATION_CASES,
         *WITHDRAWAL_CASES,

@@ -178,6 +178,7 @@ COMPLETION_RESPONSE_EXPECTED = {
     ),
 }
 REQUEST_CASES = (
+    "MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions",
     "MemberImpactCountsDistinctApprovedRecipientsAndPendingReviewsAcrossRoles",
     "MemberImpactExcludesReplacedWithdrawnInvalidatedAndUnsubmittedPublications",
     "MemberImpactDuringApprovalUsesOneSnapshotAndRefreshesBeforePause",

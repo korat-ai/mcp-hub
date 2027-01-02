@@ -220,6 +220,9 @@ class AuthPlanTests(unittest.TestCase):
     def test_both_open_employee_confirmations_require_the_exact_fact(self):
         self.assert_required_web_fact("PilotWebBothEmployeesConfirmTheirOriginalPages")
 
+    def test_member_entry_requires_two_organizations_on_one_running_host(self):
+        self.assert_required_web_fact("MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions")
+
     def assert_required_web_fact(self, method):
         fqn = f"{PILOT_WEB_CLASS}.{method}"
         rows = [row for row in self.rows if row["FullyQualifiedName"] == fqn]
