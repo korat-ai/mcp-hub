@@ -13,6 +13,22 @@ internal static class LocalBindingFixture
     internal static void AddLocalBindingFixture(this IServiceCollection services)
     {
         services.AddScoped<SpaceBindingCommands>(sp => sp.GetRequiredService<EfOrganizationSharing>().ApplyAsync);
+        services.AddScoped<PublicationCommands>(sp =>
+        {
+            var store = sp.GetRequiredService<OrganizationPublications>();
+            return async (caller, operation, action, id, request, origin, ct) =>
+            {
+                for (var attempt = 0; attempt < 2; attempt++)
+                {
+                    var current = id is { } publication
+                        ? await store.LoadReviewAsync(publication, ct)
+                        : await store.LoadAssignmentAsync(request!.BindingId, ct);
+                    if (await store.ApplyAsync(caller, operation, action, id, request, current, origin, ct) != null)
+                        return;
+                }
+                throw new SharingRejected(SharingFailure.Busy);
+            };
+        });
         services.AddScoped<MemberAccessCommands>(sp =>
         {
             var store = sp.GetRequiredService<EfOrganizationSharing>();
