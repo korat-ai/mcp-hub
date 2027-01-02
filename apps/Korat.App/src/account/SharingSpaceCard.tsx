@@ -278,6 +278,7 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
   const binding = space.organizationId && space.bindingId
     ? { organizationId: space.organizationId, bindingId: space.bindingId }
     : undefined;
+  const visibleBinding = organization && !space.needsReset ? binding : undefined;
   const canManage = Boolean(organization || space.needsReset);
   const liveAssignments = invitations.some((invitation) => !invitationIsExpired(invitation, now));
   const removalScope = removalScopeForSpace(accountId, organizations, space);
@@ -291,13 +292,11 @@ export function SharingSpaceCard({ space, accountId, organizations, invitations,
         <p id={spaceIdentityId} className="wrap-anywhere text-xs text-muted-foreground">
           <SpaceIdLabel spaceId={space.spaceId} />
         </p>
-        {organization && binding && !space.needsReset && <SpaceBindingLabel bindingId={binding.bindingId} />}
+        {visibleBinding && <SpaceBindingLabel bindingId={visibleBinding.bindingId} />}
         <p className="wrap-anywhere text-muted-foreground">
           {organization ? <bdi>{organization.name}</bdi> : (space.organizationId ? t.organizationSharing : t.sharingOff)}
         </p>
-        {organizations.length > 1 && organization && binding && !space.needsReset && (
-          <OrganizationIdLabel organizationId={organization.id} />
-        )}
+        {visibleBinding && <OrganizationIdLabel organizationId={visibleBinding.organizationId} />}
       </CardHeader>
       <CardContent className="space-y-4">
         {!space.organizationId ? (

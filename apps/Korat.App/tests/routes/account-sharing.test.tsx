@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { setLanguage } from '@/i18n';
 import { accountNavMessages } from '@/i18n/accountNav';
+import { publicationMessages } from '@/i18n/publication';
 import { sharingMessages } from '@/i18n/sharing';
 import { queryKeys } from '@/lib/queryKeys';
 import { routeTree } from '@/routeTree.gen';
@@ -338,6 +339,7 @@ describe('Account → Team sharing', () => {
       expect(header).toBeVisible();
       expect(header).toHaveTextContent(organization.name);
       expect(header).toHaveTextContent(`${idLabel}: ${secondOrganization.id}`);
+      expect(header).toHaveTextContent(`${publicationMessages[locale].bindingId}: ${bindingId}`);
       expect(header).not.toHaveTextContent(organization.id);
       expect(getCard(spaceId).getByText(t.sharingOff)).toBeVisible();
     };
@@ -346,6 +348,13 @@ describe('Account → Team sharing', () => {
     state.organizations = [organization, uniqueOrganization, secondOrganization];
     await act(() => client.invalidateQueries({ queryKey: ['organization-sharing'] }));
     await waitFor(expectSelectedHeader);
+
+    state.organizations = [secondOrganization];
+    await act(() => client.invalidateQueries({ queryKey: ['organization-sharing'] }));
+    // Wait for the other Space's selector to render the single choice.
+    await waitFor(() => expect(getCard(spaceId).getByRole('option', { name: secondOrganization.name }))
+      .toHaveValue(secondOrganization.id));
+    expectSelectedHeader();
 
     const shared = getCard(secondSpaceId);
     await user.type(shared.getByRole('textbox', { name: t.colleagueAccountId }), colleague);
@@ -754,7 +763,13 @@ describe('Account → Team sharing', () => {
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: disable }));
     const off = await screen.findByText(sharingOff, { exact: true });
     const card = within(off.closest<HTMLElement>('[data-slot="card"]')!);
-    expect(card.getByText(secondSpaceId, { exact: true })).toBeVisible();
+    const detachedIdentifier = card.getByText(secondSpaceId, { exact: true });
+    expect(detachedIdentifier).toBeVisible();
+    const detachedHeader = detachedIdentifier.closest<HTMLElement>('[data-slot="card-header"]')!;
+    expect(detachedHeader).not.toHaveTextContent(sharingMessages[locale].organizationId);
+    expect(detachedHeader).not.toHaveTextContent(publicationMessages[locale].bindingId);
+    expect(detachedHeader).not.toHaveTextContent(organization.id);
+    expect(detachedHeader).not.toHaveTextContent(newBindingId);
     expect(card.queryByRole('button', { name: new RegExp(`^${disable}`) })).toBeNull();
     expect(screen.getByRole('button', { name: spaceAction(disable, spaceIdLabel, spaceId) })).toBeEnabled();
     expect(requests).toEqual([`${path}/spaces/${secondSpaceId}/disable`]);
@@ -763,43 +778,49 @@ describe('Account → Team sharing', () => {
     ]);
   });
 
-  it('displays matching full identifiers on same-named owned Space cards', async () => {
-    setLanguage('en');
+  it.each([['en', 1], ['ru', 1], ['es', 1], ['en', 2]] as const)('displays matching full identifiers on same-named owned Space cards in %s with %i managed organizations', async (locale, count) => {
+    setLanguage(locale);
+    const t = sharingMessages[locale];
+    const publication = publicationMessages[locale];
     signedInAs(owner);
     const unboundSpaceId = 'cc000000-1111-4111-c111-111111111113';
     const resetSpaceId = 'cc000000-1111-4111-c111-111111111114';
     const resetBindingId = 'dd000000-1111-4111-d111-111111111114';
     const unmanagedSpaceId = 'cc000000-1111-4111-c111-111111111115';
     const unmanagedOrganizationId = 'ab000000-1111-4111-a111-111111111115';
+    const unmanagedBindingId = 'dd000000-1111-4111-d111-111111111115';
     const state = ownerOverview();
-    state.organizations.push({ ...organization, id: 'ab000000-1111-4111-a111-111111111112' });
+    if (count === 2) state.organizations.push({ ...organization, id: 'ab000000-1111-4111-a111-111111111112' });
     state.ownedSpaces.push(
       { spaceId: secondSpaceId, name: spaceName, organizationId: organization.id, bindingId: newBindingId },
       { spaceId: unboundSpaceId, name: spaceName, organizationId: null, bindingId: null },
       { spaceId: resetSpaceId, name: spaceName, organizationId: organization.id, bindingId: resetBindingId, needsReset: true },
-      { spaceId: unmanagedSpaceId, name: spaceName, organizationId: unmanagedOrganizationId, bindingId: 'dd000000-1111-4111-d111-111111111115' },
+      { spaceId: unmanagedSpaceId, name: spaceName, organizationId: unmanagedOrganizationId, bindingId: unmanagedBindingId },
     );
     server.use(http.get(path, () => HttpResponse.json(state)));
 
     renderRoute();
     for (const [id, expectedBinding] of [[spaceId, bindingId], [secondSpaceId, newBindingId]]) {
       const identifier = await screen.findByText(id, { exact: true });
-      const card = identifier.closest<HTMLElement>('[data-slot="card"]')!;
+      const header = identifier.closest<HTMLElement>('[data-slot="card-header"]')!;
       expect(identifier).toBeVisible();
-      expect(card).toHaveTextContent(`Space ID: ${id}`);
-      expect(within(card).getByText(expectedBinding, { exact: true })).toBeVisible();
-      expect(card).toHaveTextContent(`Space binding ID: ${expectedBinding}`);
-      expect(card).toHaveTextContent(`Organization ID: ${organization.id}`);
+      expect(header).toHaveTextContent(`${t.spaceId}: ${id}`);
+      expect(header).toHaveTextContent(organization.name);
+      expect(within(header).getByText(expectedBinding, { exact: true })).toBeVisible();
+      expect(header).toHaveTextContent(`${publication.bindingId}: ${expectedBinding}`);
+      expect(within(header).getByText(organization.id, { exact: true })).toBeVisible();
+      expect(header).toHaveTextContent(`${t.organizationId}: ${organization.id}`);
     }
     for (const id of [unboundSpaceId, resetSpaceId, unmanagedSpaceId]) {
       const identifier = screen.getByText(id, { exact: true });
       const card = identifier.closest<HTMLElement>('[data-slot="card"]')!;
-      const header = card.querySelector('[data-slot="card-header"]');
-      expect(header).not.toHaveTextContent('Organization ID:');
+      const header = identifier.closest<HTMLElement>('[data-slot="card-header"]')!;
+      expect(header).not.toHaveTextContent(t.organizationId);
       expect(header).not.toHaveTextContent(organization.id);
       expect(card).not.toHaveTextContent(unmanagedOrganizationId);
-      expect(card).not.toHaveTextContent('Space binding ID:');
+      expect(card).not.toHaveTextContent(publication.bindingId);
       expect(within(card).queryByText(resetBindingId, { exact: true })).toBeNull();
+      expect(within(card).queryByText(unmanagedBindingId, { exact: true })).toBeNull();
     }
   });
 
