@@ -580,11 +580,14 @@ On every connection the publisher signs a new value from the Hub. Before
 every start for an employee it compares the file again. A different file is
 not started, and the confirmation ends.
 
-The confirmation also ends when the owner withdraws it, the definition or
-key changes, the node is deleted or moved, or the Space leaves the
-organization. Synchronization and reconnection never bring it back. A new
-program version needs a new confirmation and a new independent review. Other
-services on the same computer are not affected.
+The confirmation also ends when the owner withdraws it, the definition
+changes, the node is deleted or moved, or the Space leaves the organization.
+Synchronization and reconnection never bring it back. A new program version
+needs a new confirmation and a new independent review. A withdrawal, a new
+definition or a different file affects only that service.
+
+The key belongs to the computer. A new key ends the confirmation of every
+service on it, and the owner confirms each one again.
 
 ### Live connection and saved profile
 
@@ -640,9 +643,12 @@ Use one running Hub, disposable PostgreSQL 16 and synthetic data.
   challenge, another node and an old, repeated or expired code are refused.
 - Before confirmation the service is absent from the source list. Afterwards
   an employee still cannot use it without independent review and consent.
-- Change the file, definition and key separately. Access to that service
+- Change the file and the definition separately. Access to that service
   ends, while a second service on the same computer and the other
   organization continue without reconnecting.
+- Replace the computer's key. Access to all its services ends, including
+  after the old definitions are published again. The other organization
+  continues without reconnecting.
 - Deactivate the node and service actors. The profile loads again, and access
   returns only after the publisher connects and proves its key.
 - Fail the database write. The console and the command report a failure, and
