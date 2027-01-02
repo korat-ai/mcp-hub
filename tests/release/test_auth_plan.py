@@ -166,6 +166,13 @@ class AuthPlanTests(unittest.TestCase):
     def test_member_pilot_requires_the_selected_source_and_registration_across_restarts(self):
         self.assert_required_web_scenarios(MEMBER_PILOT_ROWS)
 
+    def test_reapproval_during_queued_removal_requires_all_three_paths(self):
+        self.assert_required_web_scenarios((
+            'ReapprovedReceiverDeliversWhileOriginalQueuedRemovalIsStillDraining(removal: "owner")',
+            'ReapprovedReceiverDeliversWhileOriginalQueuedRemovalIsStillDraining(removal: "employee")',
+            'ReapprovedReceiverDeliversWhileOriginalQueuedRemovalIsStillDraining(removal: "assignment")',
+        ))
+
     def test_receiver_scenarios_cannot_be_omitted_or_replaced_by_a_duplicate(self):
         self.assert_required_web_scenarios((
             "ReceiverBrokerRestartWaitsForTheOriginalWriteAcrossRoutingTables",
