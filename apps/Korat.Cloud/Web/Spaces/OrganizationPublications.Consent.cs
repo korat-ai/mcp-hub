@@ -26,7 +26,11 @@ internal sealed class MemberConsentOptions(DateTimeOffset observedAt,
     public override string ToString() => nameof(MemberConsentOptions);
 }
 
-internal sealed record MemberRequestIntent(string Resource, string RedirectDigest, bool OfflineAccess)
+[GenerateSerializer]
+internal sealed record MemberRequestIntent(
+    [property: Id(0)] string Resource,
+    [property: Id(1)] string RedirectDigest,
+    [property: Id(2)] bool OfflineAccess)
 {
     public override string ToString() => nameof(MemberRequestIntent);
 }
@@ -44,7 +48,10 @@ internal sealed record MemberRequestMatch(Guid Id, Guid Version, bool Approved, 
 
 // Separate, account- and application-scoped hashes let a new authorization
 // reject either reused value even when other OAuth parameters have changed.
-internal sealed record MemberRequestProof(string StateDigest, string ChallengeDigest)
+[GenerateSerializer]
+internal sealed record MemberRequestProof(
+    [property: Id(0)] string StateDigest,
+    [property: Id(1)] string ChallengeDigest)
 {
     public override string ToString() => nameof(MemberRequestProof);
 
@@ -60,9 +67,18 @@ internal sealed record MemberRequestProof(string StateDigest, string ChallengeDi
 
 // Only the validated OAuth handler may construct this command. A null selection
 // denies the entire attempt, including options other than the one on screen.
-internal sealed record MemberConsentCommand(Guid AttemptId, DateTimeOffset ExpiresAt, string ApplicationId,
-    string ClientId, string RequestDigest, string ApplicationVersion, Guid? PublicationId, string? Fingerprint,
-    MemberRequestIntent? Request = null, MemberRequestProof? Proof = null)
+[GenerateSerializer]
+internal sealed record MemberConsentCommand(
+    [property: Id(0)] Guid AttemptId,
+    [property: Id(1)] DateTimeOffset ExpiresAt,
+    [property: Id(2)] string ApplicationId,
+    [property: Id(3)] string ClientId,
+    [property: Id(4)] string RequestDigest,
+    [property: Id(5)] string ApplicationVersion,
+    [property: Id(6)] Guid? PublicationId,
+    [property: Id(7)] string? Fingerprint,
+    [property: Id(8)] MemberRequestIntent? Request = null,
+    [property: Id(9)] MemberRequestProof? Proof = null)
 {
     public override string ToString() => nameof(MemberConsentCommand);
 }
@@ -107,8 +123,20 @@ internal sealed partial class OrganizationPublications
     internal async Task<Guid> DecideConsentAsync(SharingActor caller, MemberConsentCommand command, CancellationToken ct) =>
         (await SaveConsentAsync(caller, command, ct)).Revision;
 
+    // Every event in this transaction, including retirement of a previous
+    // request, must carry the origin captured by the HTTP host.
+    private sealed class ConsentAudit(ITransactionalAuditLog log, (string TraceId, string SourceIp) source)
+        : ITransactionalAuditLog
+    {
+        public (string TraceId, string SourceIp) CaptureRequest(HttpContext ctx) => source;
+
+        public Task<Action> StageAsync(KoratDbContext db, AuditEvent auditEvent, CancellationToken ct,
+            (string TraceId, string SourceIp)? origin = null) => log.StageAsync(db, auditEvent, ct, source);
+    }
+
     internal async Task<(Guid Revision, bool CanReturn)> SaveConsentAsync(
-        SharingActor caller, MemberConsentCommand command, CancellationToken ct)
+        SharingActor caller, MemberConsentCommand command, CancellationToken ct,
+        MemberConsentAttempt? state = null, (string TraceId, string SourceIp)? origin = null)
     {
         if (command.AttemptId == Guid.Empty || command.PublicationId == Guid.Empty ||
             command.PublicationId.HasValue != (command.Fingerprint != null) ||
@@ -121,6 +149,8 @@ internal sealed partial class OrganizationPublications
 
         if (audit is not ITransactionalAuditLog chain)
             throw new InvalidOperationException("Member consent requires transactional audit.");
+        if (origin is { } source) chain = new ConsentAudit(chain, source);
+        state ??= new MemberConsentAttempt();
 
         // PostgreSQL stores whole microseconds. A remaining fraction of one
         // cannot be represented by two distinct decision and expiry times.
@@ -136,8 +166,7 @@ internal sealed partial class OrganizationPublications
                 await using var db = await factory.CreateDbContextAsync(ct);
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 await sharing.ValidatePublicationCallerAsync(db, caller, true, ct);
-                if (expiresAt <= clock.GetUtcNow() ||
-                    await db.Set<MemberConsentDecision>().AnyAsync(d => d.AttemptId == command.AttemptId, ct))
+                if (expiresAt <= clock.GetUtcNow() || await state.IsDecidedAsync(db, command.AttemptId, ct))
                     throw new SharingRejected(Conflict);
 
                 // A registration can disappear between the OAuth checks and the

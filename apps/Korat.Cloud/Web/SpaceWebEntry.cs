@@ -95,6 +95,7 @@ internal sealed class SpaceWebEntry
         builder.Services.AddSpaceBindingCommands();
         builder.Services.AddMemberAccessCommands();
         builder.Services.AddPublicationCommands();
+        builder.Services.AddMemberConsentCommands();
         builder.Services.AddScoped<OrganizationPublications>();
         builder.Services.AddScoped<MemberConsentWorkflow>();
         builder.Services.AddScoped<IAuthResolver, PolymorphicAuthResolver>();
