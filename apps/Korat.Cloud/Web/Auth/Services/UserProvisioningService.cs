@@ -5,9 +5,7 @@ namespace Korat.Cloud.Web.Auth.Services;
 
 /// <summary>
 /// Atomically provisions a new User with its default Space and the owner SpaceMember row.
-/// Every user-creation call site (CanonicalSigninHandler — invite path and
-/// Bootstrap:AdminEmail bypass) goes through this seam — a User can never exist without
-/// a default Space (SC-2).
+/// Space ownership does not confer platform administration.
 ///
 /// InMemory race-safety disclaimer: EF Core InMemory does not support raw SQL and cannot
 /// serialise concurrent writes. The InMemory branch is used in unit tests only. Production
@@ -19,7 +17,7 @@ public sealed class UserProvisioningService(
     ILogger<UserProvisioningService> logger) : IUserProvisioningService
 {
     public async Task<(User User, SpaceRecord Space)> CreateUserWithDefaultSpaceAsync(
-        string email, string? displayName, CancellationToken ct, bool isAdmin = false, UserId? userId = null)
+        string email, string? displayName, CancellationToken ct, UserId? userId = null)
     {
         // SP1 parity: normalize email before persisting (trim + lowercase), matching the
         // invite-code normalization in commit 95adbad. Prevents identity-split where
@@ -38,7 +36,7 @@ public sealed class UserProvisioningService(
             DisplayName = displayName,
             CreatedAt = now,
             Status = UserStatus.Active,
-            IsAdmin = isAdmin,
+            IsAdmin = false,
         };
 
         // The stored title is shared across languages. A profile can contain an

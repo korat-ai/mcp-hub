@@ -205,9 +205,6 @@ builder.Services.Configure<GitHubAuthOptions>(
 builder.Services.Configure<GoogleAuthOptions>(
     builder.Configuration.GetSection(GoogleAuthOptions.SectionName));
 
-builder.Services.Configure<BootstrapOptions>(
-    builder.Configuration.GetSection(BootstrapOptions.SectionName));
-
 // 030 (push-to-wake): APNs silent-push sender.
 // Gate on KeyId presence: NullPushWakeSender when unconfigured so the wake path degrades
 // gracefully to today's immediate ServerUnavailable (nothing breaks while secrets are not yet set).

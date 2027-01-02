@@ -1,12 +1,12 @@
 using System.Globalization;
 using System.Security.Claims;
 using Korat.Cloud.Web.Auth;
-using Korat.Cloud.Web.Auth.Options;
 using Korat.Domain;
 using Korat.Domain.Auth;
 using Korat.Persistence;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Korat.Auth.Tests;
@@ -15,17 +15,22 @@ public sealed class OrganizationWorkProfileTests
 {
     private const string Subject = "directory-record-z82";
     private const string Email = Subject + "@example.test";
+    private const string OtherEmail = "other@example.test";
 
-    private static async Task<WebApplication> StartAsync(bool admin = false)
+    private static async Task<WebApplication> StartAsync(bool matchesConfiguredEmail = false)
     {
         var builder = OrganizationSsoHost.CreateBuilder();
         var database = Guid.NewGuid().ToString();
         builder.Services.AddDbContextFactory<KoratDbContext>(options => options.UseInMemoryDatabase(database));
-        if (admin)
-            builder.Services.Configure<BootstrapOptions>(options => options.AdminEmail = Email);
+        var configuredEmail = matchesConfiguredEmail ? Email : OtherEmail;
+        builder.Configuration["Bootstrap:AdminEmail"] = configuredEmail;
         var app = builder.Build();
         OrganizationSsoHost.Map(app);
         await app.StartAsync();
+        Assert.Equal(configuredEmail, app.Services.GetRequiredService<IConfiguration>()["Bootstrap:AdminEmail"]);
+        await using var db = await Factory(app).CreateDbContextAsync();
+        Assert.True(db.Database.IsInMemory());
+        Assert.False(await db.Users.AnyAsync());
         return app;
     }
 
@@ -41,8 +46,16 @@ public sealed class OrganizationWorkProfileTests
         Assert.Equal(user.Id, login.UserId);
         Assert.Equal(LoginProvider.KoratSso, login.Provider);
         Assert.True(login.EmailVerified);
-        Assert.Equal(user.Id.Value.ToString("N"), space.OwnerUserId);
+        Assert.Equal(user.PrimaryEmail, login.EmailAtLink);
+        Assert.False(user.IsAdmin);
+        Assert.Equal(UserStatus.Active, user.Status);
+        var ownerKey = user.Id.Value.ToString("N");
+        Assert.Equal(ownerKey, space.OwnerUserId);
         Assert.True(space.IsDefault);
+        var owner = await db.SpaceMembers.SingleAsync();
+        Assert.Equal(space.Id, owner.SpaceId);
+        Assert.Equal(ownerKey, owner.UserId);
+        Assert.Equal(SpaceMemberRole.Owner, owner.Role);
         return (user, space);
     }
 
@@ -57,9 +70,9 @@ public sealed class OrganizationWorkProfileTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task StandardIdTokenNameSeedsProfileAndPersonalSpace(bool admin)
+    public async Task StandardIdTokenNameSeedsProfileAndPersonalSpace(bool matchesConfiguredEmail)
     {
-        await using var app = await StartAsync(admin);
+        await using var app = await StartAsync(matchesConfiguredEmail);
         const string name = "Анна Морено";
         // Standard OIDC 'name' is a raw ID-token claim, regardless of whether the handler maps 'unique_name'.
         using var client = await OrganizationSsoHost.SignInAsync(app, Subject, null, new Claim("name", $"  {name}  "));
@@ -67,7 +80,8 @@ public sealed class OrganizationWorkProfileTests
 
         var (user, space) = await ReadProfileAsync(app);
         Assert.Equal(Email, user.PrimaryEmail);
-        Assert.Equal(admin, user.IsAdmin);
+        Assert.Equal(matchesConfiguredEmail,
+            user.PrimaryEmail == app.Services.GetRequiredService<IConfiguration>()["Bootstrap:AdminEmail"]);
         AssertNamedProfile(user, space, name);
         Assert.DoesNotContain($"  {name}", space.DisplayName);
     }
@@ -137,9 +151,10 @@ public sealed class OrganizationWorkProfileTests
     [Fact]
     public async Task ReturningOidcSigninPreservesChosenDisplayName()
     {
-        await using var app = await StartAsync();
+        await using var app = await StartAsync(matchesConfiguredEmail: true);
         using var first = await OrganizationSsoHost.SignInAsync(app, Subject, null, new Claim("unique_name", "Initial Name"));
         var (initialUser, initialSpace) = await ReadProfileAsync(app);
+        Assert.Equal(Email, initialUser.PrimaryEmail);
         AssertNamedProfile(initialUser, initialSpace, "Initial Name");
 
         // Persist a chosen name using the same repository write used by the profile's user grain.
@@ -148,8 +163,10 @@ public sealed class OrganizationWorkProfileTests
         await repository.UpdateUserDisplayNameAsync(initialUser.Id, chosenName);
 
         using var returning = await OrganizationSsoHost.SignInAsync(app, Subject, null, new Claim("name", "New Directory Name"));
+        Assert.Contains(CanonicalSigninHandler.SessionCookieName + "=", returning.DefaultRequestHeaders.GetValues("Cookie").Single());
         var (user, space) = await ReadProfileAsync(app);
         Assert.Equal(initialUser.Id, user.Id);
+        Assert.Equal(app.Services.GetRequiredService<IConfiguration>()["Bootstrap:AdminEmail"], user.PrimaryEmail);
         Assert.Equal(chosenName, user.DisplayName);
         Assert.Equal((initialSpace.Id, initialSpace.DisplayName), (space.Id, space.DisplayName));
     }
@@ -177,8 +194,8 @@ public sealed class OrganizationWorkProfileTests
 
     [Theory]
     [MemberData(nameof(UnsafeNames))]
-    public Task UnsafeOrMissingIdTokenNameDoesNotBecomePersonalSpaceTitle(string? candidate, string claimType, bool admin)
-        => AssertGeneratedTitleAsync(candidate, claimType, admin);
+    public Task UnsafeOrMissingIdTokenNameDoesNotBecomePersonalSpaceTitle(string? candidate, string claimType, bool matchesConfiguredEmail)
+        => AssertGeneratedTitleAsync(candidate, claimType, matchesConfiguredEmail);
 
     // xUnit truncates long string arguments. Keep the actual boundary visible in every test report.
     [Theory]
@@ -189,17 +206,18 @@ public sealed class OrganizationWorkProfileTests
     [InlineData(DisplayNameRules.MaxLength + 1, "name")]
     [InlineData(DisplayNameRules.MaxLength + 1, "unique_name")]
     public Task LongDirectoryNameDoesNotBecomePersonalSpaceTitle(int length, string claimType)
-        => AssertGeneratedTitleAsync(new string('X', length), claimType, admin: false);
+        => AssertGeneratedTitleAsync(new string('X', length), claimType, matchesConfiguredEmail: false);
 
-    private static async Task AssertGeneratedTitleAsync(string? candidate, string claimType, bool admin)
+    private static async Task AssertGeneratedTitleAsync(string? candidate, string claimType, bool matchesConfiguredEmail)
     {
-        await using var app = await StartAsync(admin);
+        await using var app = await StartAsync(matchesConfiguredEmail);
         Claim[] claims = candidate is null ? [] : [new Claim(claimType, candidate)];
         using var client = await OrganizationSsoHost.SignInAsync(app, Subject, null, claims);
 
         var (user, space) = await ReadProfileAsync(app);
         Assert.Equal(Email, user.PrimaryEmail);
-        Assert.Equal(admin, user.IsAdmin);
+        Assert.Equal(matchesConfiguredEmail,
+            user.PrimaryEmail == app.Services.GetRequiredService<IConfiguration>()["Bootstrap:AdminEmail"]);
         Assert.Null(user.DisplayName);
         var title = space.DisplayName;
         AssertSafeGeneratedSpaceTitle(title, Subject);

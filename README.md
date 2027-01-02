@@ -68,8 +68,7 @@ npm run build
 cd ../..
 
 docker compose up -d
-Bootstrap__AdminEmail=you@example.com \
-  dotnet run --project apps/Korat.Cloud
+dotnet run --project apps/Korat.Cloud
 ```
 
 Sign in at <http://localhost:5191/app/signin>. Then authenticate the CLI in

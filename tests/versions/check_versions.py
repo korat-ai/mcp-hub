@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from surroundings import EMAIL, Certificate, Provider, Proxy
+from surroundings import Certificate, Provider, Proxy
 
 HERE = Path(__file__).resolve().parent
 WAIT = 60.0
@@ -483,7 +483,7 @@ class Stage:
             **{key: value for key, value in os.environ.items() if not key.startswith("KORAT_")},
             "ASPNETCORE_ENVIRONMENT": "Development", "ASPNETCORE_URLS": f"http://127.0.0.1:{port}",
             "Korat__Cloud__GrpcPort": str(grpc), "ConnectionStrings__Korat": database.create(directory.name),
-            "Bootstrap__AdminEmail": EMAIL, "SSL_CERT_FILE": str(self.certificate.file),
+            "SSL_CERT_FILE": str(self.certificate.file),
             "Sso__Issuer": self.provider.issuer, "Sso__AllowedClients__0": "korat-cli",
             "Sso__ClientId": "hub", "Sso__ClientSecret": "test",
             "Korat__Cloud__TrustForwardedIp": "true", "Korat__Cloud__TrustedProxies__0": "127.0.0.1",
