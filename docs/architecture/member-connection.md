@@ -236,7 +236,7 @@ do not change the canonical audit details.
 3. To roll back, disable the switch on every replica and drain in-flight
    requests. Verify a previously rendered member form cannot commit and
    owner consent still works. If the employee pilot ran here, follow the
-   [pilot stop procedure](../operations/member-pilot.md#stop-or-roll-back)
+   [pilot stop procedure](../operations/member-pilot.md#stop-the-pilot)
    before disabling its prerequisites. Leave the additive schema and audit history
    in place. The down migration refuses to drop unexpired replay records.
    An empty table cannot rule out outstanding, unsubmitted forms. Wait for

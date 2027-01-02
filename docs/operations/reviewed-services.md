@@ -333,7 +333,7 @@ work from the beginning, so retries must remain safe. Pending work cannot
 be retired from an empty registry, a timeout or a locally closed row.
 The PostgreSQL host can schedule recovery with
 `Organizations:MemberRecoveryEnabled`. Keep it running while pilot cleanup
-is outstanding. See [how to stop the pilot](member-pilot.md#stop-or-roll-back).
+is outstanding. See [how to stop the pilot](member-pilot.md#stop-the-pilot).
 
 ## Opening attempts
 
@@ -566,7 +566,7 @@ dotnet test tests/Korat.Auth.Tests --filter 'FullyQualifiedName~OrganizationPubl
 ```
 
 If the employee connection pilot ran here, follow its
-[stop and rollback procedure](member-pilot.md#stop-or-roll-back) first. Disable
+[stop procedure](member-pilot.md#stop-the-pilot) first. Disable
 the request and consent trials and drain all in-flight writes.
 To stop showing listings, switch off the organization feature on all nodes.
 This stops invitations as well. Disabling the feature preserves decisions.

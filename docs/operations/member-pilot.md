@@ -11,15 +11,17 @@ team sharing and access requests but cannot connect an employee's app.
 
 - [Connect a team](#connect-a-team-on-a-running-hub) is the path for owners,
   reviewers and employees. It uses only the product.
-- [Prepare an installation limited to one service](#prepare-an-installation-limited-to-one-service)
-  is separate work for the installation operator. In the current build the
-  last step of the team path is available only there.
+- [Prepare the installation](#prepare-the-installation) is one-time work for
+  the installation operator, before the first team arrives.
+- [Limit the installation to one service](#limit-the-installation-to-one-service)
+  is for a trial of one agreed service instead of every team.
 
 ## Connect a team on a running Hub
 
 Sign-in, team sharing, access requests and the public app are set up once for
 the whole installation. After that, creating an organization and connecting
-people should need no restart, file change or help from the operator.
+people needs no restart, file change or help from the operator. A local server
+is the exception, see step 3 below.
 
 ### Four separate decisions
 
@@ -78,16 +80,11 @@ reviewer. The steps are the same.
    confirms their own request. Once the app reports that it is connected,
    they check a read.
 
-Steps 1 to 6 work in the current build on a running Hub. Step 7 works only
-for the one service version named in the
-[settings read at startup](#check-the-proposed-settings-before-enabling-entry).
-Another employee can join that same service without a restart. A request for
-another service or organization can be approved, but the app cannot confirm
-it. Opening step 7 to every team is tracked in
-[#630](https://github.com/korat-ai/mcp-hub/issues/630).
-
-Do not move those settings to another team while the first one is connected.
-That ends the first team's access.
+All seven steps work on a running Hub that
+[lets every team connect](#let-every-team-connect). On an installation
+[limited to one service](#limit-the-installation-to-one-service), an employee
+can confirm a request only for that service. A request for another service or
+organization can be approved there, but the app cannot confirm it.
 
 ### If a request expired or was withdrawn
 
@@ -139,12 +136,11 @@ second window does not end the connection, which still lasts about an hour.
 
 ### Check that a second team leaves the first one connected
 
-This is a requirement for the version that includes
-[#630](https://github.com/korat-ai/mcp-hub/issues/630). The current build
-cannot pass it, because the second team stops at step 7. Use synthetic
-accounts and one Hub process for the whole check. Give each organization its
-own owner, reviewer and employees, with nobody in both. An employee who
-belongs to both would correctly see the services offered to them in each.
+Use an installation that [lets every team connect](#let-every-team-connect),
+synthetic accounts and one Hub process for the whole check. Give each
+organization its own owner, reviewer and employees, with nobody in both. An
+employee who belongs to both would correctly see the services offered to them
+in each.
 
 1. Record when the Hub process started. Connect the owner and two employees
    of the first team. Each reads the
@@ -161,67 +157,105 @@ belongs to both would correctly see the services offered to them in each.
 5. Confirm that the Hub process is still the one from step 1. A replaced
    process makes the result invalid, even if every read succeeded.
 
-Record reads from the installed app separately from automated tests.
+Record reads from the installed app separately from automated tests. The
+[test with two teams](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.LiveTeams.cs)
+follows the same order in one process with a synthetic sign-in, a synthetic
+source and no installed app.
 
-## Prepare an installation limited to one service
+## Prepare the installation
 
-This is work for the installation operator. It connects employees to one
-reviewed service version. It is not a way to add another team.
+The operator chooses once how employees can connect. In both ways the
+[four decisions](#four-separate-decisions) stay with the reviewer, the owner
+and the employee. These settings approve nothing.
 
-### Prepare the installation with employee entry off
+| Way | Settings | Who can connect |
+| --- | --- | --- |
+| [Every team](#let-every-team-connect) | `Organizations:MemberEntry` | Employees of any organization on this Hub, each for a service approved for them. A new team changes nothing here. |
+| [One service](#limit-the-installation-to-one-service) | `Organizations:MemberPilot` | Employees approved for one version of one service. |
 
-1. For a fresh installation, select a separate empty PostgreSQL database.
-   Leave the previous database intact. Use a host environment other than
-   `Development` or `Testing` with `Organizations:MemberPilot:Enabled=false`.
-   Before migration, configure `ConnectionStrings:Korat` and a verified work
-   SSO setup with `Sso:Issuer`, `Sso:ClientId`, `Sso:ClientSecret`,
-   `Sso:AllowedClients` and `Organizations:LinkedAccountsIssuer`. Point
-   `Korat:Cli:PublicOrigin` at the installation's HTTPS origin without a path,
-   query, fragment or user information. Configure the persistent OpenIddict
-   signing certificate with `OpenIddict:SigningKeyPath` or
-   `OpenIddict:SigningKeyBase64`. Persist the Data Protection key ring with
-   `Korat:DataProtectionKeyPath` or the clustered PostgreSQL key store. Share
-   the same issuer, certificate and key ring across serving nodes.
-2. For an in-place upgrade, first back up the database and drain web writers.
-   **For both a fresh installation and an upgrade**, run one migration job
-   against the selected database using the same image with the `migrate`
-   argument. Wait for it to succeed before starting the web application.
-   A regular clustered start can skip migrations. The job also requires the
-   signing certificate and public origin. Follow the [reviewed service upgrade notes](reviewed-services.md#upgrade-before-testing-this-build)
-   and [HTTP worker history checks](reviewed-services.md#http-worker-stop-records).
-   The pilot adds no migration. Upgrade all web writers and receiving peers
-   before starting the pilot.
+Set up only one of them. Startup fails if both are enabled, or if every team
+can connect while an organization, Space, server or source version is still
+set under either name.
+
+### Set up the web application
+
+1. Select a separate empty PostgreSQL database. Use a host environment other
+   than `Development` or `Testing`. Before migration, configure
+   `ConnectionStrings:Korat` and a verified work SSO setup with `Sso:Issuer`,
+   `Sso:ClientId`, `Sso:ClientSecret`, `Sso:AllowedClients` and
+   `Organizations:LinkedAccountsIssuer`. Point `Korat:Cli:PublicOrigin` at the
+   installation's HTTPS origin without a path, query, fragment or user
+   information. Configure the persistent OpenIddict signing certificate with
+   `OpenIddict:SigningKeyPath` or `OpenIddict:SigningKeyBase64`. Persist the
+   Data Protection key ring with `Korat:DataProtectionKeyPath` or the clustered
+   PostgreSQL key store.
+2. Run one migration job against that database using the same image with the
+   `migrate` argument. Wait for it to succeed before starting the web
+   application. A regular clustered start can skip migrations. The job also
+   requires the signing certificate and public origin.
 3. Follow the [team sharing setup](organization-sharing.md#before-enabling-the-pilot).
-   Keep employee entry off. Configure the public app's
-   `Korat:Cloud:SpaceMcpOAuth:ClientId` and exact return addresses in
-   `Korat:Cloud:SpaceMcpOAuth:RedirectUris`. For Codex CLI, [calculate the
-   callback](#prepare-a-codex-cli-work-profile-offline) from the agreed HTTPS
-   origin with `/mcp` and the chosen port. Start the regular web application.
-   The migration job exits before app registration. An empty return address
-   list skips registration even on a regular start.
-4. Verify work sign-in. The owner and a separate reviewer can now
-   [prepare an approved publication](reviewed-services.md#trial-with-three-separate-accounts)
-   for each employee. No placeholder IDs are needed for employee entry while
-   it is off. Check the settings below before anyone requests access. The
-   24 hours of a request would otherwise pass while the setup is corrected.
-
-### Check the proposed settings before enabling entry
-
-Use the same values across the installation. Keep the final switch off
-until the following checks pass.
+   Configure the public app's `Korat:Cloud:SpaceMcpOAuth:ClientId` and exact
+   return addresses in `Korat:Cloud:SpaceMcpOAuth:RedirectUris`. For Codex CLI,
+   [calculate the callback](#prepare-a-codex-cli-work-profile-offline) from the
+   agreed HTTPS origin with `/mcp` and the chosen port.
+4. Apply the settings below and those of the chosen way. Start the regular web
+   application and verify work sign-in. The migration job exits before app
+   registration. An empty return address list skips registration even on a
+   regular start.
 
 | Setting | Value |
 | --- | --- |
-| `Organizations:Enabled` | `true` for the isolated organization |
+| `Organizations:Enabled` | `true` for the isolated installation |
 | `Organizations:MemberConsentEnabled` and `Organizations:MemberRequestsEnabled` | `true` |
 | `Organizations:MemberExpiryEnabled` | `true` to schedule the expiry worker |
 | `Organizations:MemberRecoveryEnabled` and `Organizations:MemberCompletionEnabled` | `true` for scheduled invalidation and its completion checks |
 | `Organizations:MemberHttpCoverageEnabled` | `true` to record new member HTTP work |
+
+Use double underscores in environment variable names, for example
+`Organizations__MemberEntry__Enabled`. Once employees can connect, startup
+checks these settings, the browser keys and the exact migration history
+before it registers the app.
+
+### Let every team connect
+
+Turn this on at the first start. No organization, Space or service has to
+exist yet.
+
+| Setting | Value |
+| --- | --- |
+| `Organizations:MemberEntry:Enabled` | `true`. Defaults to off. |
+| `Organizations:MemberEntry:ClientId` | Exact configured `Korat:Cloud:SpaceMcpOAuth:ClientId` |
+| `Organizations:MemberEntry:RedirectUri` | One literal entry in `Korat:Cloud:SpaceMcpOAuth:RedirectUris` with no user information or fragment |
+| `Organizations:MemberEntry:CodexCliVersion` | Optional, see [settings in the employee catalog](#offer-settings-in-the-employee-catalog) |
+
+The organization, Space, service and its version come from each request and
+are checked against the current approvals. They never belong in the settings.
+Continue with [the path from a new organization](#follow-the-path-from-a-new-organization).
+
+## Limit the installation to one service
+
+This connects employees to one reviewed service version. It is not a way to
+add another team. Pointing these settings at another service ends the access
+of the employees who use the first one. Changing from every team to one
+service does the same to everyone outside that service.
+
+Keep employee entry off at first. The owner and a separate reviewer
+[prepare an approved publication](reviewed-services.md#trial-with-three-separate-accounts)
+for each employee. No placeholder IDs are needed while entry is off. Check the
+settings below before anyone requests access. The 24 hours of a request would
+otherwise pass while the setup is corrected.
+
+### Check the proposed settings before enabling entry
+
+Keep the final switch off until the following checks pass.
+
+| Setting | Value |
+| --- | --- |
 | `Organizations:MemberPilot:OrganizationId` and `Organizations:MemberPilot:SourceRevision` | Nonzero GUIDs for the organization and the **Source version** from the matching Space |
 | `Organizations:MemberPilot:SpaceId` and `Organizations:MemberPilot:ServerId` | Exact Space and MCP server IDs |
 | `Organizations:MemberPilot:ClientId` | Exact configured `Korat:Cloud:SpaceMcpOAuth:ClientId` |
 | `Organizations:MemberPilot:RedirectUri` | One literal entry in `Korat:Cloud:SpaceMcpOAuth:RedirectUris` with no user information or fragment |
-| `Organizations:MemberPilot:Enabled` | `true` only after preparing the isolated installation. Defaults to off. |
+| `Organizations:MemberPilot:Enabled` | `true` only after the checks. Defaults to off. |
 
 Match the approved publication to its source before enabling the pilot.
 The owner should do this before anyone requests access.
@@ -236,13 +270,6 @@ The owner should do this before anyone requests access.
 3. For the two-employee check, repeat for the other recipient. Expect two
    different publication IDs for the same Space binding, server and version.
    Stop if required values are missing or disagree. Service names can repeat.
-
-On older installations without **Server ID** on the card, use the owner's
-response to `GET /api/organization-sharing/services`. Match `managed[].bindingId`
-to the Space binding. In that entry's `sources`, find the unique
-`sourceRevision` matching the approved card and check its mode and local
-profile version. Use the `serverId` from that same entry. Stop if the match
-is missing or ambiguous.
 
 If the app cannot confirm an approved request, match its **Publication
 reference** to the **Publication ID** in **Review workflow**. The request’s
@@ -355,11 +382,10 @@ start with [Verify both roles](#verify-both-roles-and-the-mcp-result).
 
 ### Enable on the prepared installation
 
-Use the approved restart procedure for the **same image and database**.
-If the release process only offers a fresh install, stop. Repeating it
+This needs one restart with the **same image and database**. A fresh install
 would lose the reviewed setup. Keep the app registration, issuer and keys
-unchanged. Apply the checked settings with `Organizations:MemberPilot:Enabled=true`
-across serving nodes. Verify the expiry and recovery workers start and can
+unchanged. Apply the checked settings with `Organizations:MemberPilot:Enabled=true`.
+Verify the expiry and recovery workers start and can
 record completion. Check the owner's publications and any approved requests
 again before anyone signs in from the app.
 
@@ -368,9 +394,7 @@ that a read works. Employees with an approved request now see the instruction
 to return to the app. Each one goes back to the same app with the same
 settings and confirms their own request. Nothing needs to be installed again.
 
-Use double underscores in environment variable names, for example
-`Organizations__MemberPilot__Enabled`. Startup checks the pilot settings,
-browser keys and exact migration history before seeding the app. Check the
+Check the
 [reviewed source requirements](reviewed-services.md#source-identity) separately.
 The scope must match at confirmation and when resolving current access for
 exchange or runtime. The existing publication, employee assignment and app
@@ -441,8 +465,8 @@ python3 -IB operations/employee/codex_profile.py callback \
 
 For this example the result is `http://127.0.0.1:45127/callback/UsePy6Zzu6rj`.
 Check the complete string against both `Korat:Cloud:SpaceMcpOAuth:RedirectUris`
-and `Organizations:MemberPilot:RedirectUri`, and the public client ID against
-both client ID settings above. Keep the registration stable across requests.
+and the `RedirectUri` of the [chosen way](#prepare-the-installation), and the
+public client ID against both client ID settings. Keep the registration stable across requests.
 A registration change invalidates prior approvals. Supply the address from
 the actual registration for the second step.
 
@@ -529,11 +553,12 @@ ask IT for help.
 
 ## Offer settings in the employee catalog
 
-For an existing eligible pilot, opt in at startup with
+Opt in at startup with `Organizations__MemberEntry__CodexCliVersion=0.144.5`.
+On an installation limited to one service use
 `Organizations__MemberPilot__CodexCliVersion=0.144.5`. First use the offline
 steps above to confirm the exact public client, address and registered
 callback on this installation. Keep the registration unchanged while requests
-are in flight. The setting alone cannot enable the pilot or register a client.
+are in flight. The setting alone cannot let anyone connect or register a client.
 
 1. As the eligible employee, choose the reviewed service in **Catalog** →
    **Shared with you**. Open **How to request access** and expand the Codex
@@ -544,17 +569,13 @@ are in flight. The setting alone cannot enable the pilot or register a client.
    the original. Continue from the same work configuration. Stop and check
    with IT if the values differ. After confirmation or withdrawal the
    comparison must disappear.
-3. Older tabs still use the ordinary guide. Reload to request the new option.
+3. Tabs opened before that still use the ordinary guide. Reload them.
    If the version, application or callback cannot be verified, follow the
    ordinary IT instructions. To disable the option restore the previous
    setting and restart. Refresh open listings. This does not withdraw
    requests, revoke access or erase copies the employee already made.
 
-## Check owner access on the pilot build
-
-For stage 7, the owner may connect the app again after an upgrade or a
-rollback. The pilot can start with a new connection. Renewal of a connection
-from a previous release is outside this acceptance check.
+## Check owner access
 
 1. Start the connection from the registered app. Sign in as the Space owner.
    Match the full client ID and Space ID to the intended app and Space.
@@ -575,14 +596,11 @@ from a previous release is outside this acceptance check.
    Use the same registered app and service for all three readers. Remove
    only the first employee's assignment. Confirm that the next read fails
    for that employee. Repeat the owner's and second employee's reads on
-   the same build without reconnecting either client. On a two-node Hub,
-   also check that both nodes observe the removal.
+   the same build without reconnecting either client.
 
-If the app prompts for consent after an upgrade, start from the app and
-choose the intended account and Space again. Older clients with one
-registered callback could omit `redirect_uri`. A new connection is also
-appropriate when that behavior is unknown. Reconnecting does not require
-revoking consent. Revocation can close other sessions for this app and Space.
+If the app prompts for consent again, start from the app and choose the
+intended account and Space. Reconnecting does not require revoking consent.
+Revocation can close other sessions for this app and Space.
 
 **Access → Connected apps** shows the date of the saved consent. The same
 row and date can survive a new approval. Verify use with a read. Record only
@@ -593,9 +611,8 @@ and tokens.
 
 If the employee already has an approved request from
 [the preparation](#collect-the-requests-while-entry-is-off), match its
-reference and deadline and continue with step 3. Once the pilot is on, every
-further employee of the same service follows these steps on the running Hub.
-None of them needs a restart.
+reference and deadline and continue with step 3. Everyone else follows these
+steps on the running Hub. None of them needs a restart.
 
 Before step 1, sign in as the employee and open **Catalog → Shared with
 you**. Select the approved service with no previous request. On the
@@ -658,14 +675,14 @@ again under the same name must require a new selection.
    must leave the attempt message absent. Once Hub records a matching
    [opening](../architecture/member-opening-history.md#what-the-two-people-can-see-before-withdrawal),
    both people should see that Hub recorded a connection attempt. A previous
-   attempt under the same approval can still be visible after an upgrade.
+   attempt under the same approval can still be visible.
    The message cannot identify an app instance or establish a successful
    read. If it is missing, the outcome is unknown. On withdrawal, refresh
    again. Check the withdrawal result separately. A new approval starts
    without the previous attempt.
 
-   If a callback is lost after confirmation or a session ends during an
-   upgrade, try a permitted read in the original app. After an interruption
+   If a callback is lost after confirmation or a session is interrupted,
+   try a permitted read in the original app. After an interruption
    reconnect with the same settings. Keep a working connection intact.
    Only the app can show whether it received the response. If the approval was
    consumed and the app cannot reconnect, the employee can withdraw that
@@ -765,8 +782,9 @@ does not establish that the app connected or the service returned a document.
 For two approved requests with different scopes in the same app, confirm one
 and check that the other shows an existing confirmation. There must be no
 automatic replacement. When the first request is withdrawn, a still-current
-second approval can offer its own confirmation. A different service, source
-revision or client outside this pilot cannot offer the confirmation step.
+second approval can offer its own confirmation. A client or callback other
+than the configured one cannot offer the confirmation step. On an installation
+limited to one service, neither can another service or source version.
 
 For a [republished service](../architecture/member-publication-replacement.md),
 withdraw only the original publication. Keep the Space invitation and the
@@ -778,9 +796,6 @@ If a withdrawal record is missing, the withdrawn service stays unavailable.
 While the prior grant still occupies the slot, the withdrawal flag alone
 cannot authorize a replacement. Expiry and registration changes have their
 own retirement rules.
-
-If an older approved request has no original state and S256 proof, withdraw
-it and send a new request from the app.
 
 Startup preserves a semantically unchanged registration. Callback
 strings must match exactly, regardless of order. An actual application
@@ -804,8 +819,8 @@ an isolated installation requires a separate run.
 
 ### Optional: check that an approval survives a restart
 
-This is a separate exercise for the installation operator, for example before
-a service upgrade. Connecting an employee does not need it.
+This is a separate exercise for the installation operator. Connecting an
+employee does not need it.
 
 Use a separate test employee with an approved, unconfirmed request. Restart
 the host with the same registration, database and keys. Both inboxes should
@@ -862,20 +877,13 @@ with a synthetic source that declines backend admission. In the deployed trial,
 verify inter-server delivery, the scheduler and actual tool responses from one
 shared service.
 
-## Stop or roll back
+## Stop the pilot
 
 Withdraw pilot requests or close the selected assignment through the app before
-ending the exercise. Verify that further member calls are rejected. Disable
-`Organizations:MemberPilot:Enabled` across all serving nodes and drain in-flight
-work. Keep expiry, recovery, completion, the database and compatible receiving
-peers available while invalidations are outstanding. If access must stop
-immediately, block pilot client traffic while the compatible workers finish
-cleanup. Turning the pilot off closes admission and issuance. The stored
-requests and decisions need separate withdrawal and retention.
-
-Before reverting any writer, verify recorded cleanup and owner continuity.
-Preserve approvals, grants, revocations and HTTP execution history. Keep
-the compatible schema and repair forward when the downgrade requires empty
-history. Follow the [HTTP history rollback constraints](reviewed-services.md#http-worker-stop-records)
-and [reviewed service reversal](reviewed-services.md#verification-and-reversal)
-before any schema reversal.
+ending the exercise. Verify that further member calls are rejected. Turn off
+`Organizations:MemberEntry:Enabled` or `Organizations:MemberPilot:Enabled` and
+drain in-flight work. Keep expiry, recovery, completion, the database and the
+receiving peers available while invalidations are outstanding. If access must
+stop immediately, block pilot client traffic while the workers finish cleanup.
+Turning the pilot off closes admission and issuance. The stored requests and
+decisions need separate withdrawal and retention.
