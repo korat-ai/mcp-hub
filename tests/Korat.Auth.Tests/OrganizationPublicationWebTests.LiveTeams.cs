@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using Korat.Auth.Tests.SpaceMcp;
 using Korat.Domain;
+using Korat.Domain.Entities;
 using Korat.Domain.Persistence;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -73,12 +74,11 @@ public sealed partial class OrganizationPublicationWebTests
         }, dcr: false, configureStartup: settings => settings[CodexProfileRegistrationCallbackKey] = CodexProfileCallback);
 
     [Fact]
-    public Task MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions() =>
-        WithRegisteredDeploymentAsync(async (start, clock) =>
+    public Task MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions()
+    {
+        var routes = new RegisteredRunbookRoutes();
+        return WithRegisteredSourcesAsync(async (app, clock, _, _) =>
         {
-            var routes = new RegisteredRunbookRoutes();
-            // Use the production registration path and start before any organizations exist.
-            await using var app = await start(cluster: routes.Cluster, pilot: ConfigureLiveTeams);
             using var client = CreateRenewalClient(app);
             using var owner = await SignInAsync(app, "owner");
             using var reviewer = await SignInAsync(app, "reviewer");
@@ -102,7 +102,7 @@ public sealed partial class OrganizationPublicationWebTests
                 sources[serverId].ReceiveAsync(sessionId, frame, token);
 
             // A personal connection already has an open MCP session when the first organization appears.
-            var northServer = await AddSourceAsync(app, owner.PrivateSpaceId, name: "Runbooks");
+            var northServer = await RegisterRunbookAsync(owner, "north");
             sources.Add(northServer.Id.Value, new RunbookSource(northServer.Id, SyntheticRunbooks.Load()["result"]!));
             var (ownerPath, ownerTokens, ownerPrincipal) = await ApproveRegisteredRunbookOwnerAsync(
                 app, app, client, owner, fixedUrl: false);
@@ -180,7 +180,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(north.OrganizationId, south.OrganizationId);
             var southReview = await InviteAsync(otherOwner, south, reviewer);
             var southAssignment = await InviteAsync(otherOwner, south, employee);
-            var southServer = await AddSourceAsync(app, south.SpaceId, name: "Runbooks");
+            var southServer = await RegisterRunbookAsync(otherOwner, "south");
             sources.Add(southServer.Id.Value, new RunbookSource(southServer.Id, SyntheticRunbooks.Load()["result"]!));
             var southPublication = await PublishForRenewalAsync(otherOwner, reviewer, southReview, southAssignment, southServer.Id.Value);
             Assert.Equal(new[] { northPublication, southPublication }.Order(),
@@ -238,8 +238,10 @@ public sealed partial class OrganizationPublicationWebTests
             // A new version needs a fresh review and a new request. The
             // established connection cannot follow the service to a new URL.
             var prior = await AssignmentAsync(otherOwner, southReview, southAssignment, serverId: southServer.Id.Value);
-            southServer.RemoteUrl = SourceUrl + "/revised";
-            await repository.UpsertMcpServerAsync(southServer, ct);
+            using var edit = await otherOwner.Client.PatchAsJsonAsync($"/api/mcp-servers/{southServer.Id.Value}",
+                new { remoteUrl = SourceUrl + "/revised" }, ct);
+            Assert.Equal(OK, edit.StatusCode);
+            Assert.Equal(SourceUrl + "/revised", (await repository.GetMcpServerAsync(southServer.Id, ct))?.RemoteUrl);
             var revised = await AssignmentAsync(otherOwner, southReview, southAssignment, serverId: southServer.Id.Value);
             Assert.NotEqual(prior.SourceRevision, revised.SourceRevision);
             await AssertListingDeniedAsync(employee.Client, southPublication);
@@ -255,6 +257,10 @@ public sealed partial class OrganizationPublicationWebTests
                 clock, () => CloseRegisteredAssignmentAsync(otherOwner, southAssignment));
             Assert.NotEqual(southApproval.RequestId, fresh.RequestId);
             Assert.NotEqual(southApproval.Opening.Pin.ActivationId, fresh.Opening.Pin.ActivationId);
+            // The synthetic transport uses the server ID, which is unchanged by the edit.
+            // Check the actual destination selected for the next opening before dispatch.
+            Assert.Equal((southServer.Id, SourceUrl + "/revised"),
+                (fresh.Opening.Target.Server.Id, fresh.Opening.Target.Server.RemoteUrl));
             var connected = await OpenEmployeeAsync(fresh);
             await ReadAsync(connected, 1);
             // Confirmation retires the original grant in addition to hiding its stale route.
@@ -264,6 +270,15 @@ public sealed partial class OrganizationPublicationWebTests
             await ReadAsync(peerConnection, 5);
             await ReadAsync(existing, 6);
             Assert.All(sources.Values, source => Assert.Equal(source.AcceptedReads, source.IssuedReads));
+
+            async Task<McpServer> RegisterRunbookAsync(Account publisher, string path)
+            {
+                var id = await RegisterSourceAsync(publisher, path, "Runbooks");
+                var source = await repository.GetMcpServerAsync(new McpServerId(id), ct);
+                Assert.NotNull(source);
+                Assert.Equal((publisher.PrivateSpaceId, $"{SourceUrl}/{path}"), (source.SpaceId.Value, source.RemoteUrl));
+                return source;
+            }
 
             async Task RejectOldVersionAsync(System.Net.HttpStatusCode expected)
             {
@@ -321,5 +336,6 @@ public sealed partial class OrganizationPublicationWebTests
                 Assert.Equal(seen.Receipt, result["_meta"]?["sourceReceipt"]?.GetValue<string>());
                 Assert.True(receipts.Add(seen.Receipt));
             }
-        });
+        }, routes);
+    }
 }
