@@ -128,6 +128,13 @@ jobs:
             --build-arg "BUILD_TIMESTAMP=$(git show -s --format=%ct HEAD)" \
             --output "type=oci,dest=$RUNNER_TEMP/image.tar" .
 
+      - name: Install reviewed .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          global-json-file: global.json
+
       - name: Validate image and publish payload
         id: validate
         shell: bash
@@ -154,6 +161,9 @@ jobs:
           done
           digest=$(skopeo inspect --raw "$source" | sha256sum | cut -d ' ' -f1)
           archive=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d ' ' -f1)
+          docker cp "$container:/app/Korat.Persistence.dll" "$RUNNER_TEMP/Korat.Persistence.dll"
+          docker cp "$container:/app/Korat.Persistence.pdb" "$RUNNER_TEMP/Korat.Persistence.pdb"
+          dotnet run --project tests/release/PackagedSchema -- "$RUNNER_TEMP" .
           echo "digest=sha256:$digest" >> "$GITHUB_OUTPUT"
           echo "archive_sha256=$archive" >> "$GITHUB_OUTPUT"
 

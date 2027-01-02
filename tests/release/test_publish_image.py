@@ -402,11 +402,48 @@ esac''')
         self.assert_passes(self.step("guard", "Verify current main"))
         self.assertNotEqual(self.step("guard", "Verify current main", CURRENT_MAIN="a" * 40).returncode, 0)
 
+    def test_schema_validation_is_required_before_transfer_and_exercised_on_pull_requests(self):
+        build = JOBS["build"]
+        steps = build["steps"]
+        sdk, = [s for s in JOBS["product_tests"]["steps"] if s["name"] == "Install reviewed .NET SDK"]
+        validate, = [s for s in steps if s.get("id") == "validate"]
+        upload, = [s for s in steps if s.get("id") == "upload"]
+        self.assertLess(steps.index(sdk), steps.index(validate))
+        self.assertLess(steps.index(validate), steps.index(upload))
+        self.assertFalse(build.get("continue-on-error"))
+        for step in (sdk, validate, upload):
+            self.assertNotIn("if", step)
+            self.assertFalse(step.get("continue-on-error"))
+
+        workflow = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
+        paths = workflow[True]["pull_request"]["paths"]
+        for path in ("src/Korat.Persistence/Migrations/20261130120000_Example.cs",
+                     "apps/Korat.Cloud/Clustering/Sql/PostgreSQL-Main.sql",
+                     "tests/release/PackagedSchema/Program.cs"):
+            self.assertTrue(any(fnmatchcase(path, pattern) for pattern in paths), path)
+        checks = workflow["jobs"]["publisher_contracts"]["steps"]
+        test, = [s for s in checks if s.get("name") == "Test packaged schema reader"]
+        compile_step = next(s for s in checks if "Korat.Cloud.ContractTests" in s.get("run", ""))
+        self.assertLess(checks.index(compile_step), checks.index(test))
+        self.assertNotIn("if", test)
+        self.assertFalse(test.get("continue-on-error"))
+        self.assertEqual(test["run"], "python3 -B tests/release/PackagedSchema/test_assemblies.py")
+
     def test_image_validation(self):
         output = self.root / "output"
         (self.root / "Dockerfile").write_text("ARG ASPNET_RUNTIME_VERSION=10.0.16\n")
         (self.root / "image.tar").write_bytes(self.archive.read_bytes())
         config_path = self.root / "config.json"
+        self.fake("dotnet", """
+test "$#" -eq 6
+test "$1 $2 $3 $4" = "run --project tests/release/PackagedSchema --"
+test "$5" = "$RUNNER_TEMP"
+test "$6" = "."
+test -s "$5/Korat.Cloud.dll"
+test "$(cat "$5/Korat.Persistence.dll")" = persistence
+test "$(cat "$5/Korat.Persistence.pdb")" = symbols
+exit "${SCHEMA_EXIT:-0}"
+""")
         config = {
             "os": "linux", "architecture": "amd64",
             "config": {
@@ -424,6 +461,18 @@ case "$*" in
   *) exit 1 ;;
 esac""")
         self.fake("docker", """
+if [ "$1" = cp ]; then
+    case "$2" in
+      stopped:/app/Korat.Persistence.dll|stopped:/app/Korat.Persistence.pdb)
+        test "$2" != "${MISSING:-}"
+        test "$3" = "$RUNNER_TEMP/${2##*/}"
+        case "$2" in
+          *.dll) echo persistence > "$3" ;;
+          *.pdb) echo symbols > "$3" ;;
+        esac
+        exit 0 ;;
+    esac
+fi
 case "$1" in
   run)
     test "$*" = "run --rm --read-only --network none --entrypoint dotnet reviewed-image:check --list-runtimes"
@@ -438,6 +487,12 @@ esac""")
             config_path.write_text(json.dumps(config))
             return self.step("build", "Validate image and publish payload", GITHUB_OUTPUT=str(output), **extra)
 
+        for name in ("Korat.Persistence.dll", "Korat.Persistence.pdb"):
+            with self.subTest(missing=name):
+                self.assertNotEqual(run(MISSING=f"stopped:/app/{name}").returncode, 0)
+                self.assertFalse(output.exists())
+        self.assertEqual(run(SCHEMA_EXIT="7").returncode, 7)
+        self.assertFalse(output.exists())
         self.assert_passes(run())
         self.assertIn("digest=" + DIGEST, output.read_text())
         self.assertNotEqual(run(RUNTIME="10.0.160").returncode, 0)
