@@ -1,12 +1,8 @@
-using System.Security.Cryptography;
-using System.Text;
-using Korat.Cloud.Web.Auth.Options;
 using Korat.Cloud.Web.Auth.Security;
 using Korat.Cloud.Web.Auth.Services;
 using Korat.Domain.Auth;
 using Korat.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace Korat.Cloud.Web.Auth;
@@ -30,7 +26,6 @@ public sealed class CanonicalSigninHandler(
     IPendingLinkService pendingLinks,
     IUserProvisioningService userProvisioning,
     IAuthResolver authResolver,
-    IOptions<BootstrapOptions> bootstrapOptions,
     ILogger<CanonicalSigninHandler> logger,
     TimeProvider time)
 {
@@ -68,16 +63,8 @@ public sealed class CanonicalSigninHandler(
         var normalisedEmail = req.Email?.Trim().ToLowerInvariant();
         var ip = ctx.Connection.RemoteIpAddress?.ToString();
         var ua = ctx.Request.Headers.UserAgent.ToString();
-        var uaHash = string.IsNullOrEmpty(ua) ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ua)).AsSpan(0, 16));
 
         var safeReturn = IsSafeReturnUrl.Check(req.ReturnUrl) ? req.ReturnUrl : "/app/";
-        var configuredAdminEmail = bootstrapOptions.Value.AdminEmail?.Trim().ToLowerInvariant();
-        // A returning provider subject proves account identity, not ownership of a newly
-        // asserted email. Bootstrap privileges require the current email claim be verified.
-        var isAdminEmail = req.EmailVerified
-                           && !string.IsNullOrEmpty(configuredAdminEmail)
-                           && normalisedEmail is not null
-                           && normalisedEmail == configuredAdminEmail;
 
         // 1. Existing ExternalLogin — returning user via the same IdP.
         var existing = await db.ExternalLogins
@@ -102,7 +89,7 @@ public sealed class CanonicalSigninHandler(
         }
 
         var loginId = existing?.Id ?? Guid.NewGuid();
-        User? user;
+        User user;
         if (existing is not null)
         {
             user = await db.Users.SingleAsync(u => u.Id == existing.UserId, ct);
@@ -112,18 +99,6 @@ public sealed class CanonicalSigninHandler(
                 logger.LogWarning(
                     "Signin rejected for inactive user {UserId} via {Provider}", user.Id, req.Provider);
                 return Results.Redirect("/app/signin?error=signin_failed");
-            }
-
-            // Idempotent promote: if the returning user's email matches Bootstrap:AdminEmail
-            // and IsAdmin is not yet set, elevate them now.
-            if (isAdminEmail && !user.IsAdmin)
-            {
-                db.Entry(user).CurrentValues.SetValues(user with { IsAdmin = true });
-                await db.SaveChangesAsync(ct);
-                // Refresh the local reference to reflect the updated value.
-                user = await db.Users.SingleAsync(u => u.Id == existing.UserId, ct);
-                logger.LogInformation(
-                    "Returning user {UserId} promoted to admin via Bootstrap:AdminEmail match", user.Id);
             }
         }
         else if (req.EmailVerified && normalisedEmail is not null)
@@ -139,15 +114,6 @@ public sealed class CanonicalSigninHandler(
                         "Signin rejected for inactive user {UserId} via new {Provider} identity",
                         byEmail.Id, req.Provider);
                     return Results.Redirect("/app/signin?error=signin_failed");
-                }
-
-                // Idempotent promote before routing through the interstitial.
-                if (isAdminEmail && !byEmail.IsAdmin)
-                {
-                    db.Entry(byEmail).CurrentValues.SetValues(byEmail with { IsAdmin = true });
-                    await db.SaveChangesAsync(ct);
-                    logger.LogInformation(
-                        "Auto-link candidate {UserId} promoted to admin via Bootstrap:AdminEmail match", byEmail.Id);
                 }
 
                 // Route through interstitial — NEVER silently merge.
@@ -179,18 +145,7 @@ public sealed class CanonicalSigninHandler(
                     ? $"/app/signin/link-confirm#work={attempt:N}" : "/app/signin/link-confirm");
             }
 
-            // New signup. Registration is open; Bootstrap:AdminEmail only decides whether the
-            // new account is an admin, not whether it may be created at all.
-            user = isAdminEmail
-                ? await CreateAdminUserAsync(req, normalisedEmail, ip, uaHash, loginId, ct)
-                : await CreateUserAsync(req, normalisedEmail, loginId, ct);
-
-            if (user is null)
-            {
-                // Defensive: both paths either return a user or throw.
-                logger.LogWarning("Signin produced no user for {Provider}", req.Provider);
-                return Results.Redirect("/app/signin?error=signin_failed");
-            }
+            user = await CreateUserAsync(req, normalisedEmail, loginId, ct);
         }
         else
         {
@@ -297,48 +252,9 @@ public sealed class CanonicalSigninHandler(
         return Results.Redirect(safeReturn);
     }
 
-    /// <summary>
-    /// Provisions a brand-new admin user without requiring an invite.
-    /// Called only when <c>Bootstrap:AdminEmail</c> is configured and the signing-in
-    /// email matches it and no existing user/external-login was found for this IdP identity.
-    /// </summary>
-    private async Task<User?> CreateAdminUserAsync(CanonicalSigninRequest req, string email, string? ip, string? uaHash, Guid loginId, CancellationToken ct)
+    private async Task<User> CreateUserAsync(CanonicalSigninRequest req, string email, Guid loginId, CancellationToken ct)
     {
-        try
-        {
-            var displayName = NewAccountDisplayName(req, email);
-            var (user, _) = await userProvisioning.CreateUserWithDefaultSpaceAsync(email, displayName, ct, isAdmin: true);
-
-            db.ExternalLogins.Add(new ExternalLogin
-            {
-                Id = loginId,
-                UserId = user.Id,
-                Provider = req.Provider,
-                ProviderUserId = req.ProviderUserId,
-                EmailAtLink = email,
-                EmailVerified = req.EmailVerified,
-                LinkedAt = time.GetUtcNow(),
-            });
-            await db.SaveChangesAsync(ct);
-            logger.LogInformation(
-                "Bootstrap admin {UserId} provisioned via {Provider} (Bootstrap:AdminEmail match — no invite required)",
-                user.Id, req.Provider);
-            return user;
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Admin user insert failed for Bootstrap:AdminEmail match via {Provider}.", req.Provider);
-            throw;
-        }
-    }
-
-    private async Task<User?> CreateUserAsync(CanonicalSigninRequest req, string email, Guid loginId, CancellationToken ct)
-    {
-        // Open registration: anyone who reaches /app/signin and proves control of an email
-        // address (magic link) or an OAuth identity gets an account and their own Space.
-        // The invite gate that used to stand here was removed with the closed beta.
-        // NOTE: the gate was also the only ceiling on account creation. Rate limits on
-        // POST /signin/magic-link are now the sole barrier against signup floods.
+        // A verified sign-in creates a personal Space. Platform roles are independent of sign-in.
         var displayName = NewAccountDisplayName(req, email);
         var (user, _) = await userProvisioning.CreateUserWithDefaultSpaceAsync(email, displayName, ct);
 

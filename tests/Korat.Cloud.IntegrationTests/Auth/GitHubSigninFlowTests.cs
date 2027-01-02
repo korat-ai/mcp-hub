@@ -29,10 +29,9 @@ namespace Korat.Cloud.IntegrationTests.Auth;
 ///   2. The OAuth callback at /signin/github/callback is handled by the GitHub handler
 ///      (stubbed backchannel — no real GitHub calls) and redirects to /signin/github/finish
 ///      (NOT re-intercepted by the OAuth handler).
-///   3. GET /signin/github/finish provisions an admin User+Space when the signing-in email
-///      matches Bootstrap:AdminEmail (no invite required).
-///   4. Open registration gives a new non-admin user an owned default Space
-///      and returns them to the app. Both paths use the GitHub login for the Space title.
+///   3. Open registration gives a new regular user an owned default Space and returns
+///      them to the app, even when the verified email matches Bootstrap:AdminEmail.
+///   4. The same holds with a different email. Both paths use the GitHub login for the Space title.
 ///
 /// The backchannel stub intercepts:
 ///   POST https://github.com/login/oauth/access_token  → dummy access-token response
@@ -45,18 +44,27 @@ public sealed class GitHubSigninFlowTests : IClassFixture<GitHubSigninFlowFixtur
 
     public GitHubSigninFlowTests(GitHubSigninFlowFixture fixture) => _fixture = fixture;
 
-    // ─── Test 1: Admin bootstrap via GitHub OAuth ───────────────────────────
+    // ─── Test 1: Matching configured email via GitHub OAuth ──────────────────
 
     [Fact]
-    public async Task GitHubSignin_AdminEmail_ProvisionesAdminUserAndDefaultSpace()
+    public async Task GitHubSignin_MatchingConfiguredEmail_IsProvisionedAsRegularUserAndLandsInApp()
     {
         // Use a fresh factory for this test so DB starts clean.
-        await using var factory = _fixture.CreateFactory(adminEmail: "admin@example.com", githubEmail: "admin@example.com");
+        const string email = "member@example.test";
+        await using var factory = _fixture.CreateFactory(configuredEmail: email, githubEmail: email);
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false,
             HandleCookies = true,
         });
+
+        Assert.Same(_fixture.ClusterClient, factory.Services.GetRequiredService<IClusterClient>());
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+        Assert.True(db.Database.IsInMemory());
+        Assert.False(await db.Users.AnyAsync());
+        var configuration = factory.Services.GetRequiredService<IConfiguration>();
+        Assert.Equal(email, configuration["Bootstrap:AdminEmail"]);
 
         // ── Step 1: Challenge — GET /signin/github ──────────────────────────
         var challengeResp = await client.GetAsync("/signin/github");
@@ -95,43 +103,42 @@ public sealed class GitHubSigninFlowTests : IClassFixture<GitHubSigninFlowFixtur
             : finishLocationStr;
         var finishResp = await client.GetAsync(finishPath);
 
-        // Must NOT redirect to /app/signin (that would indicate rejection).
         Assert.Equal(HttpStatusCode.Redirect, finishResp.StatusCode);
-        var finalLocation = finishResp.Headers.Location?.ToString() ?? "";
-        Assert.DoesNotContain("/app/signin", finalLocation, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("/app/", finishResp.Headers.Location?.OriginalString);
+        Assert.Contains(finishResp.Headers.GetValues("Set-Cookie"),
+            cookie => cookie.StartsWith(CanonicalSigninHandler.SessionCookieName + "=", StringComparison.Ordinal));
 
-        // ── Assert: admin user and default Space are provisioned ─────────────
-        using var scope = factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
-
-        var users = await db.Users
-            .Where(u => u.PrimaryEmail == "admin@example.com")
-            .ToListAsync();
-        Assert.Single(users);
-        var user = users[0];
-        Assert.True(user.IsAdmin, "Provisioned user must be an admin");
+        // ── Assert: regular user and default Space are provisioned ───────────
+        var user = await db.Users.SingleAsync();
+        Assert.Equal(email, user.PrimaryEmail);
+        Assert.Equal(configuration["Bootstrap:AdminEmail"], user.PrimaryEmail);
+        Assert.False(user.IsAdmin);
         Assert.Equal(UserStatus.Active, user.Status);
 
-        await AssertOwnedSpaceAsync(db, user.Id.Value.ToString("N"));
+        await AssertOwnedProfileAsync(db, user);
     }
 
-    // ─── Test 2: Non-admin user is provisioned (open registration) ──────────
+    // ─── Test 2: Different configured email (open registration) ───────────────
 
     [Fact]
-    public async Task GitHubSignin_NonAdminEmail_IsProvisioned_AndLandsInApp()
+    public async Task GitHubSignin_DifferentConfiguredEmail_IsProvisionedAsRegularUserAndLandsInApp()
     {
-        // Р15 (open registration) inverted this case. Before the invite gate was removed a
-        // non-admin email with no invite was rejected at /signin/github/finish and redirected
-        // back to /app/signin with no user row created. Registration is now open, so the same
-        // flow must PROVISION the user and land them in the app.
-        // The factory still uses a different Bootstrap:AdminEmail so "someone@example.com" is
-        // deliberately NOT the admin — this asserts the non-privileged path, not the admin one.
-        await using var factory = _fixture.CreateFactory(adminEmail: "admin@example.com", githubEmail: "someone@example.com");
+        const string configuredEmail = "other@example.test";
+        const string email = "member@example.test";
+        await using var factory = _fixture.CreateFactory(configuredEmail: configuredEmail, githubEmail: email);
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false,
             HandleCookies = true,
         });
+
+        Assert.Same(_fixture.ClusterClient, factory.Services.GetRequiredService<IClusterClient>());
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
+        Assert.True(db.Database.IsInMemory());
+        Assert.False(await db.Users.AnyAsync());
+        var configuration = factory.Services.GetRequiredService<IConfiguration>();
+        Assert.Equal(configuredEmail, configuration["Bootstrap:AdminEmail"]);
 
         // ── Step 1: Challenge ───────────────────────────────────────────────
         var challengeResp = await client.GetAsync("/signin/github");
@@ -152,30 +159,37 @@ public sealed class GitHubSigninFlowTests : IClassFixture<GitHubSigninFlowFixtur
             ? finishLocation.PathAndQuery
             : finishLocation.ToString());
 
-        // Open registration: the non-admin lands in the app, NOT back on the sign-in page.
         Assert.Equal(HttpStatusCode.Redirect, finishResp.StatusCode);
-        var finalLocation = finishResp.Headers.Location?.ToString() ?? "";
-        Assert.Contains("/app/", finalLocation, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("/app/signin", finalLocation, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("/app/", finishResp.Headers.Location?.OriginalString);
+        Assert.Contains(finishResp.Headers.GetValues("Set-Cookie"),
+            cookie => cookie.StartsWith(CanonicalSigninHandler.SessionCookieName + "=", StringComparison.Ordinal));
 
         // Assert: the user IS provisioned, with exactly one Space.
-        using var scope = factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<KoratDbContext>();
-        var user = await db.Users.SingleAsync(u => u.PrimaryEmail == "someone@example.com");
-        Assert.False(user.IsAdmin, "a non-admin email must not be provisioned as admin");
+        var user = await db.Users.SingleAsync();
+        Assert.Equal(email, user.PrimaryEmail);
+        Assert.NotEqual(configuration["Bootstrap:AdminEmail"], user.PrimaryEmail);
+        Assert.False(user.IsAdmin);
         Assert.Equal(UserStatus.Active, user.Status);
-        await AssertOwnedSpaceAsync(db, user.Id.Value.ToString("N"));
+        await AssertOwnedProfileAsync(db, user);
     }
 
-    private static async Task AssertOwnedSpaceAsync(KoratDbContext db, string ownerKey)
+    private static async Task AssertOwnedProfileAsync(KoratDbContext db, User user)
     {
-        var space = Assert.Single(await db.Spaces.AsNoTracking()
-            .Where(s => s.OwnerUserId == ownerKey && s.IsDefault).ToListAsync());
+        var login = await db.ExternalLogins.SingleAsync();
+        Assert.Equal(user.Id, login.UserId);
+        Assert.Equal(LoginProvider.GitHub, login.Provider);
+        Assert.True(login.EmailVerified);
+        Assert.Equal(user.PrimaryEmail, login.EmailAtLink);
+
+        var ownerKey = user.Id.Value.ToString("N");
+        var space = await db.Spaces.AsNoTracking().SingleAsync();
+        Assert.True(space.IsDefault);
+        Assert.Equal(ownerKey, space.OwnerUserId);
         // The stub supplies distinct login, full name and email fields.
         Assert.Equal("testuser", space.DisplayName);
-        var owner = Assert.Single(await db.SpaceMembers.AsNoTracking()
-            .Where(member => member.SpaceId == space.Id && member.Role == SpaceMemberRole.Owner)
-            .ToListAsync());
+        var owner = await db.SpaceMembers.AsNoTracking().SingleAsync();
+        Assert.Equal(space.Id, owner.SpaceId);
+        Assert.Equal(SpaceMemberRole.Owner, owner.Role);
         Assert.Equal(ownerKey, owner.UserId);
     }
 }
@@ -183,7 +197,7 @@ public sealed class GitHubSigninFlowTests : IClassFixture<GitHubSigninFlowFixtur
 /// <summary>
 /// xUnit fixture for GitHub OAuth flow integration tests.
 /// Boots a TestCluster (Orleans) and creates factories with GitHub OAuth stubbed.
-/// Keeps factory creation lazy so each test can configure its own email / admin settings.
+/// Keeps factory creation lazy so each test can supply its own configuration and provider email.
 /// </summary>
 public sealed class GitHubSigninFlowFixture : IAsyncLifetime
 {
@@ -193,7 +207,7 @@ public sealed class GitHubSigninFlowFixture : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        var builder = new TestClusterBuilder();
+        var builder = new TestClusterBuilder(1);
         builder.AddSiloBuilderConfigurator<GitHubFlowSiloConfigurator>();
         builder.AddClientBuilderConfigurator<GitHubFlowClientConfigurator>();
         _cluster = builder.Build();
@@ -202,14 +216,14 @@ public sealed class GitHubSigninFlowFixture : IAsyncLifetime
 
     /// <summary>
     /// Creates a fresh <see cref="GitHubOAuthTestFactory"/> each time, with its own
-    /// in-memory database, configured with the given admin and GitHub stub email.
+    /// in-memory database, supplied address in configuration and GitHub stub email.
     /// </summary>
-    public GitHubOAuthTestFactory CreateFactory(string adminEmail, string githubEmail)
+    public GitHubOAuthTestFactory CreateFactory(string configuredEmail, string githubEmail)
     {
         // Each factory gets its own DB name so tests are fully isolated.
         var dbName = $"github-flow-{Guid.NewGuid():N}";
         var dbRoot = new InMemoryDatabaseRoot();
-        return new GitHubOAuthTestFactory(_cluster!.Client, dbName, dbRoot, adminEmail, githubEmail);
+        return new GitHubOAuthTestFactory(_cluster!.Client, dbName, dbRoot, configuredEmail, githubEmail);
     }
 
     public async Task DisposeAsync()
@@ -261,20 +275,20 @@ public sealed class GitHubOAuthTestFactory : WebApplicationFactory<Program>
     private readonly IClusterClient _clusterClient;
     private readonly string _dbName;
     private readonly InMemoryDatabaseRoot _dbRoot;
-    private readonly string _adminEmail;
+    private readonly string _configuredEmail;
     private readonly string _githubEmail;
 
     public GitHubOAuthTestFactory(
         IClusterClient clusterClient,
         string dbName,
         InMemoryDatabaseRoot dbRoot,
-        string adminEmail,
+        string configuredEmail,
         string githubEmail)
     {
         _clusterClient = clusterClient;
         _dbName = dbName;
         _dbRoot = dbRoot;
-        _adminEmail = adminEmail;
+        _configuredEmail = configuredEmail;
         _githubEmail = githubEmail;
     }
 
@@ -288,8 +302,11 @@ public sealed class GitHubOAuthTestFactory : WebApplicationFactory<Program>
         builder.UseSetting("GitHubAuth:ClientId", "test-client-id");
         builder.UseSetting("GitHubAuth:ClientSecret", "test-client-secret");
 
-        // Configure bootstrap admin email.
-        builder.UseSetting("Bootstrap:AdminEmail", _adminEmail);
+        // Exercise the actual configuration read by the web host, even if defaults
+        // in appsettings contain a different value for the same key.
+        builder.UseSetting("Bootstrap:AdminEmail", _configuredEmail);
+        builder.ConfigureAppConfiguration(configuration => configuration.AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Bootstrap:AdminEmail"] = _configuredEmail }));
 
         builder.ConfigureServices(services =>
         {

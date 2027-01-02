@@ -39,7 +39,7 @@ Every project in the solution (`Korat.slnx`), with a one-line purpose:
 | `tests/Korat.Domain.Tests` | Unit tests for domain rules (state transitions, display-name rules, node presence, `KoratError`). |
 | `tests/Korat.Protocol.Tests` | Relay-contract tests: payload limits, **payload privacy** (no frame bytes leak into metadata), E2E cipher. |
 | `tests/Korat.Persistence.Tests` | EF + Postgres repository tests and DB-enforced invariants — **uses Testcontainers (Docker)**. |
-| `tests/Korat.Auth.Tests` | Auth services: login sessions, CLI tokens, admin-email bootstrap, Data-Protection-in-Postgres, SpaceResolver — **uses Testcontainers (Docker)**. |
+| `tests/Korat.Auth.Tests` | Auth services: login sessions, CLI tokens, platform roles at sign-in, Data-Protection-in-Postgres, SpaceResolver — **uses Testcontainers (Docker)**. |
 | `tests/Korat.Cli.Tests` | CLI unit tests: device-flow client, credential store, bridge auth, `connect` URL resolution. |
 | `tests/Korat.Cloud.ContractTests` | HTTP/contract tests over the Cloud host (`WebApplicationFactory`): approve page, CLI config/publish contracts. |
 | `tests/Korat.Cloud.IntegrationTests` | In-process integration over an Orleans `TestCluster` + Cloud host: access-request approval, device-code grain, relay session lifecycle. |
@@ -208,7 +208,7 @@ Seven test projects (run individually with `dotnet test tests/<Project>`):
 | `Korat.Protocol.Tests` | Relay contract: payload limits, payload-privacy (no frame leakage), relay crypto. | No |
 | `Korat.Cli.Tests` | CLI: device-flow client, credential store, bridge auth, connect URL resolution. | No |
 | `Korat.Persistence.Tests` | EF repositories + DB-enforced invariants on real Postgres. | **Yes (Testcontainers)** |
-| `Korat.Auth.Tests` | Invites, sessions, CLI tokens, admin bootstrap, DP-in-Postgres, SpaceResolver. | **Yes (Testcontainers)** |
+| `Korat.Auth.Tests` | Invites, sessions, CLI tokens, platform roles at sign-in, DP-in-Postgres, SpaceResolver. | **Yes (Testcontainers)** |
 | `Korat.Cloud.ContractTests` | HTTP contracts over `WebApplicationFactory` (approve page, CLI config, dev-API audit/absence). | No (in-memory DB) |
 | `Korat.Cloud.IntegrationTests` | In-process Orleans `TestCluster` + Cloud host (approval flow, device code, invite races). | No (in-memory DB) |
 

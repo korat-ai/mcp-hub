@@ -1037,8 +1037,23 @@ PROFILE_CANDIDATES = (
     r'"hidden\udb40\udc01note"',
 )
 LOGIN_CASES = {
+    f"{AUTH_PROJECT}.SigninRoleTests": (
+        *(("VerifiedRegistration_CreatesNonAdminWithDefaultSpace", f'provider: {provider}, email: "{email}"')
+          for provider, email in (("Google", "  Member@Example.Test  "), ("KoratSso", "member@example.test"),
+                                  ("MagicLink", "member@example.test"))),
+        "UnverifiedNewIdentity_CannotRegister",
+        *(("ReturningIdentity_PreservesStoredRole", f"isAdmin: {admin}, emailVerified: {verified}")
+          for admin in (False, True) for verified in (False, True)),
+        *(("ReturningIdentity_UsesRoleRevokedInDatabase", f"emailVerified: {verified}") for verified in (False, True)),
+        *(("VerifiedNewIdentity_PreservesRoleThroughPromptAndConfirmation",
+           f"initialRole: {initial}, roleAtConfirmation: {at_confirmation}")
+          for initial, at_confirmation in ((False, False), (True, True), (True, False))),
+        *(("UnverifiedNewIdentity_CannotLinkToExistingAccount", f"isAdmin: {admin}") for admin in (False, True)),
+        *(("SuspendedAccount_RejectsExistingAndNewIdentity", f"isAdmin: {admin}, newIdentity: {new}")
+          for admin in (False, True) for new in (False, True)),
+    ),
     f"{AUTH_PROJECT}.OrganizationWorkProfileTests": (
-        *(("StandardIdTokenNameSeedsProfileAndPersonalSpace", f"admin: {admin}") for admin in (False, True)),
+        *(("StandardIdTokenNameSeedsProfileAndPersonalSpace", f"matchesConfiguredEmail: {matches}") for matches in (False, True)),
         *(("SafeMappedNameTakesPrecedenceOverStandardName", f'standardName: "{name}"')
           for name in ("Standard Name", PROFILE_EMAIL)),
         *(("UnsafeMappedNameFallsBackToUsableStandardName", f'mappedName: "{name}"')
@@ -1047,10 +1062,10 @@ LOGIN_CASES = {
         "ConflictingMappedNamesFallBackToUnambiguousStandardName",
         "ReturningOidcSigninPreservesChosenDisplayName",
         *(("UnsafeOrMissingIdTokenNameDoesNotBecomePersonalSpaceTitle",
-           f'candidate: {candidate}, claimType: "{claim}", admin: {admin}')
+           f'candidate: {candidate}, claimType: "{claim}", matchesConfiguredEmail: {matches}')
           for candidate in PROFILE_CANDIDATES
           for claim in (("name",) if candidate == "null" else ("name", "unique_name"))
-          for admin in ((False, True) if claim == "name" and candidate in ("null", f'"{PROFILE_EMAIL}"') else (False,))),
+          for matches in ((False, True) if claim == "name" and candidate in ("null", f'"{PROFILE_EMAIL}"') else (False,))),
         *(("LongDirectoryNameDoesNotBecomePersonalSpaceTitle", f'length: {length}, claimType: "{claim}"')
           for length in (81, 101, 257) for claim in ("name", "unique_name")),
         "FullLengthDirectoryNameIsPreserved",
@@ -1081,8 +1096,8 @@ LOGIN_CASES = {
         "ConsentPost_AntiforgeryFailure_SelfHealsOnce_ThenOneShot400",
     ),
     f"{INTEGRATION_PROJECT}.Auth.GitHubSigninFlowTests": (
-        "GitHubSignin_AdminEmail_ProvisionesAdminUserAndDefaultSpace",
-        "GitHubSignin_NonAdminEmail_IsProvisioned_AndLandsInApp",
+        "GitHubSignin_MatchingConfiguredEmail_IsProvisionedAsRegularUserAndLandsInApp",
+        "GitHubSignin_DifferentConfiguredEmail_IsProvisionedAsRegularUserAndLandsInApp",
     ),
     f"{INTEGRATION_PROJECT}.Auth.PendingLinkConfirmTests": (
         "Confirm_WithValidPendingCookie_AddsTheExternalLogin",
@@ -1097,7 +1112,7 @@ LOGIN_CASES = {
 SUITES = {
     AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
-        "OrganizationWorkProfileTests", "UserProvisioningTests", "MemberEntryConfigurationTests",
+        "SigninRoleTests", "OrganizationWorkProfileTests", "UserProvisioningTests", "MemberEntryConfigurationTests",
         "WorkAppReturnGrainTests", "PendingLinkBrowserTests", "MagicLinkReturnPathMigrationTests", "MagicLinkConcurrentIssueTests",
         "MemberConsentPageTests", "SentryScrubTests", "AuditChainTests", "AuditDetailsTests",
         "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",

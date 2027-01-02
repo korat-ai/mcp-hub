@@ -32,22 +32,24 @@ docker compose up -d
 dotnet build
 ```
 
-Choose the email for the first local administrator and start Cloud:
+Start Cloud with the same configuration for all users.
 
 ```bash
-Bootstrap__AdminEmail=you@example.com \
-  dotnet run --project apps/Korat.Cloud
+dotnet run --project apps/Korat.Cloud
 ```
 
 Cloud serves the REST API and console at <http://localhost:5191> and the local
 plaintext gRPC gateway at <http://localhost:5192>.
 
-Open <http://localhost:5191/app/signin> and sign in with the configured email.
+Open <http://localhost:5191/app/signin> and sign in.
 OAuth works when its provider credentials are configured. In Development and
 without a Resend API key, Cloud prints the sign-in link in the terminal it runs in,
 for `localhost` only. Use a Chromium-based browser or Firefox: Safari may
 reject the console's secure cookies over plain HTTP.
-The matching bootstrap email creates the first administrator without an invite.
+
+Your first sign-in creates an account and a personal Space that you own.
+You can connect the CLI without a platform role. Signing in or linking
+another provider leaves the account’s stored platform role unchanged.
 
 Leave Cloud running.
 
@@ -121,7 +123,6 @@ then tells `korat login` to use a provider instead of its own approval page.
 Stop Cloud and start it again with the provider settings:
 
 ```bash
-Bootstrap__AdminEmail=you@example.com \
 Sso__Issuer=https://id.example.com/ \
 Sso__AllowedClients__0=korat-cli \
 Sso__ClientId=your-hub-client \

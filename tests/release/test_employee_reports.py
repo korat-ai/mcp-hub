@@ -11,6 +11,7 @@ from check_product_tests import (
 )
 
 
+ROLE = "Korat.Auth.Tests.SigninRoleTests"
 PROFILE = "Korat.Auth.Tests.OrganizationWorkProfileTests"
 PROVISION = "Korat.Auth.Tests.UserProvisioningTests"
 MEMBER_ENTRY = "Korat.Auth.Tests.MemberEntryConfigurationTests"
@@ -20,6 +21,15 @@ PENDING_LINK = "Korat.Cloud.IntegrationTests.Auth.PendingLinkConfirmTests"
 OVERVIEW = "Korat.Cloud.IntegrationTests.SpaceOverviewTests"
 # Reviewed methods and row counts are independent of the checker's manifest.
 AUTH_LOGIN_EXPECTED = {
+    ROLE: (
+        ("VerifiedRegistration_CreatesNonAdminWithDefaultSpace", 3),
+        ("UnverifiedNewIdentity_CannotRegister", 1),
+        ("ReturningIdentity_PreservesStoredRole", 4),
+        ("ReturningIdentity_UsesRoleRevokedInDatabase", 2),
+        ("VerifiedNewIdentity_PreservesRoleThroughPromptAndConfirmation", 3),
+        ("UnverifiedNewIdentity_CannotLinkToExistingAccount", 2),
+        ("SuspendedAccount_RejectsExistingAndNewIdentity", 4),
+    ),
     PROFILE: (
         ("StandardIdTokenNameSeedsProfileAndPersonalSpace", 2),
         ("SafeMappedNameTakesPrecedenceOverStandardName", 2),
@@ -54,8 +64,8 @@ INTEGRATION_LOGIN_EXPECTED = {
         "ConsentPost_AntiforgeryFailure_SelfHealsOnce_ThenOneShot400",
     ),
     GITHUB_SIGNIN: (
-        "GitHubSignin_AdminEmail_ProvisionesAdminUserAndDefaultSpace",
-        "GitHubSignin_NonAdminEmail_IsProvisioned_AndLandsInApp",
+        "GitHubSignin_MatchingConfiguredEmail_IsProvisionedAsRegularUserAndLandsInApp",
+        "GitHubSignin_DifferentConfiguredEmail_IsProvisionedAsRegularUserAndLandsInApp",
     ),
     PENDING_LINK: (
         "Confirm_WithValidPendingCookie_AddsTheExternalLogin",
@@ -322,6 +332,7 @@ class EmployeeReportTests(unittest.TestCase):
             self.report(*(f"{project}.{suite}" for suite in SUITES[project]))
             report = self.verify()
             if project == AUTH_PROJECT:
+                self.assertIn(f"{ROLE} passed 19 cases", report)
                 self.assertIn(f"{PROFILE} passed 56 cases", report)
                 self.assertIn(f"{PROVISION} passed 21 cases", report)
                 self.assertIn(f"{MEMBER_ENTRY} verified 27 required cases", report)
@@ -423,7 +434,7 @@ class EmployeeReportTests(unittest.TestCase):
             self.verify(required)
 
     def test_every_login_and_employee_case_is_required_even_with_matching_totals(self):
-        for name in (PROFILE, PROVISION, MEMBER_ENTRY, *INTEGRATION_LOGIN_EXPECTED, PUBLICATION):
+        for name in (ROLE, PROFILE, PROVISION, MEMBER_ENTRY, *INTEGRATION_LOGIN_EXPECTED, PUBLICATION):
             self.report(name)
             self.verify()
             for index, row in enumerate(list(self.results)):
@@ -441,7 +452,7 @@ class EmployeeReportTests(unittest.TestCase):
                     self.definitions.insert(index, test)
 
     def test_same_total_cannot_hide_a_substituted_employee_or_login_result(self):
-        for name in (PROFILE, PROVISION, MEMBER_ENTRY, *INTEGRATION_LOGIN_EXPECTED, PUBLICATION):
+        for name in (ROLE, PROFILE, PROVISION, MEMBER_ENTRY, *INTEGRATION_LOGIN_EXPECTED, PUBLICATION):
             labels = list(product_rows(name))
             for index, label in enumerate(labels):
                 if name == PUBLICATION and label not in EMPLOYEE_ROWS:
