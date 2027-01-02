@@ -177,6 +177,32 @@ PRODUCT_CASES = {
         ("MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage", 'broken: "department-generation"'),
         ("MemberDirectoryRejectsBrokenPersistedMembershipOnEveryPage", 'broken: "group-generation"'),
     ),
+    f"{AUTH_PROJECT}.MemberEntryConfigurationTests": (
+        *((method, f"enabled: {enabled}")
+          for method in ("ServiceEntryIsDisabledByDefault", "DisabledServiceEntryPreservesTheLegacyFixedScope")
+          for enabled in ("null", '"false"')),
+        "ServiceEntryAcceptsMultipleServiceTargetsForOnlyTheSelectedClientAndCallback",
+        *(("ServiceEntryRequiresAnExactRegistrationAndSupportingSettings", f'key: "{key}", value: {value}')
+          for key, value in (
+              ("Organizations:MemberEntry:ClientId", "null"),
+              ("Organizations:MemberEntry:ClientId", '"another-client"'),
+              ("Organizations:MemberEntry:RedirectUri", '" "'),
+              ("Organizations:MemberEntry:RedirectUri", '"https://CLIENT.example.test/oauth/callback"'),
+              ("Organizations:MemberEntry:RedirectUri", '"https://client.example.test/oauth/unregistered"'),
+              ("Organizations:MemberHttpCoverageEnabled", '"false"'),
+              ("Organizations:MemberExpiryEnabled", '"false"'),
+              ("Organizations:MemberRecoveryEnabled", "null"),
+              ("Organizations:MemberCompletionEnabled", '"false"'),
+          )),
+        *(("ServiceEntryRequiresTheSameEnvironmentAsLegacyPilot", f'environment: "{environment}"')
+          for environment in ("Development", "Testing")),
+        "ServiceEntryCannotBeCombinedWithAnEnabledLegacyPilot",
+        *(("ServiceEntryRejectsLeftoverCustomerScopeSettings", f'key: "Organizations:{mode}:{field}"')
+          for mode in ("MemberEntry", "MemberPilot")
+          for field in ("OrganizationId", "SpaceId", "ServerId", "SourceRevision")),
+        "DisabledLegacyScopeDoesNotEnableServiceEntry",
+        "DisabledServiceEntryDoesNotBroadenAnInvalidLegacyPilot",
+    ),
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
         *ASSIGNMENT_REMOVAL_CASES,
@@ -184,6 +210,7 @@ PRODUCT_CASES = {
         *OWNER_RECOVERY_CASES,
         *MEMBER_PILOT_CASES,
         "MemberEntryOnboardsTwoOrganizationsOnOneRunningHostAndPreservesExistingSessions",
+        "SharedMemberEntryOffersCodexConfigurationForEachReviewedPublication",
         *QUEUED_REMOVAL_CASES,
         *REMOVAL_CONFIRMATION_CASES,
         *WITHDRAWAL_CASES,
@@ -1047,7 +1074,7 @@ LOGIN_CASES = {
 SUITES = {
     AUTH_PROJECT: (
         "OrganizationPublicationWebTests", "OrganizationSharingWebTests", "OrganizationSsoProofTests",
-        "OrganizationWorkProfileTests", "UserProvisioningTests",
+        "OrganizationWorkProfileTests", "UserProvisioningTests", "MemberEntryConfigurationTests",
         "WorkAppReturnGrainTests", "PendingLinkBrowserTests", "MagicLinkReturnPathMigrationTests", "MagicLinkConcurrentIssueTests",
         "MemberConsentPageTests", "SentryScrubTests", "AuditChainTests", "AuditDetailsTests",
         "WebLanguageTests", "ResendEmailSenderTests", "ResendEmailChangeEmailSenderTests",
