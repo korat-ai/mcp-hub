@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Korat.Cloud.Gateways;
@@ -5,9 +6,12 @@ using Korat.Cloud.Mcp.Oauth;
 using Korat.Cloud.Web;
 using Korat.Domain;
 using Korat.Domain.Persistence;
+using Korat.GrainInterfaces;
 using Korat.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans;
+using Orleans.Core.Internal;
+using Orleans.Runtime;
 using Orleans.Serialization;
 using Orleans.TestingHost;
 using static System.Net.HttpStatusCode;
@@ -23,12 +27,14 @@ public sealed partial class OrganizationPublicationWebTests
             // Use the same PostgreSQL repository for the web app and its grains.
             // The first space call occurs only after the web host has started.
             IMetadataRepository? repository = null;
+            var activations = new SourceActivationProbe();
             var builder = new InProcessTestClusterBuilder(1);
             builder.Options.ConfigureFileLogging = false;
             builder.ConfigureHost(host => host.Services.AddSerializer(serializers =>
                 serializers.AddJsonSerializer(isSupported: t => t.Namespace?.StartsWith("Korat") == true)));
-            builder.ConfigureSilo((_, silo) => silo.ConfigureServices(services =>
-                services.AddSingleton<IMetadataRepository>(_ => repository ??
+            builder.ConfigureSilo((_, silo) => silo.ConfigureServices(services => services
+                .AddSingleton<IIncomingGrainCallFilter>(activations)
+                .AddSingleton<IMetadataRepository>(_ => repository ??
                     throw new InvalidOperationException("The web repository is not ready."))));
             await using var cluster = builder.Build();
             await cluster.DeployAsync().WaitAsync(TimeSpan.FromMinutes(1));
@@ -58,6 +64,19 @@ public sealed partial class OrganizationPublicationWebTests
 
             var server = await RegisterAsync(owner, "north");
             Assert.NotEqual(otherServer, server);
+            var grain = cluster.Client.GetGrain<IMcpServerGrain>(server);
+            var original = await grain.GetAsync();
+            Assert.Equal((server, SourceName, $"{SourceUrl}/north"),
+                (original.Id.Value, original.DisplayName, original.RemoteUrl));
+            var initial = activations.Reads[server];
+            await grain.AsReference<IGrainManagementExtension>().DeactivateOnIdle();
+            var restored = await grain.GetAsync();
+            Assert.NotEqual(initial, activations.Reads[server]);
+            Assert.Equal((original.Id, original.SpaceId, original.DisplayName, original.RemoteUrl),
+                (restored.Id, restored.SpaceId, restored.DisplayName, restored.RemoteUrl));
+            var south = await cluster.Client.GetGrain<IMcpServerGrain>(otherServer).GetAsync();
+            Assert.NotEqual(restored.SpaceId, south.SpaceId);
+            Assert.Equal($"{SourceUrl}/south", south.RemoteUrl);
             var managed = Assert.Single((await ReadServicesAsync(owner)).Managed);
             Assert.Equal(team.BindingId, managed.BindingId);
             var source = Assert.Single(managed.Sources);
@@ -107,4 +126,17 @@ public sealed partial class OrganizationPublicationWebTests
             services.AddSingleton<McpOAuthClientRegistrar>();
             services.AddSingleton<SessionTerminator>(_ => throw new InvalidOperationException("Unexpected session teardown."));
         });
+
+    private sealed class SourceActivationProbe : IIncomingGrainCallFilter
+    {
+        public ConcurrentDictionary<string, ActivationId> Reads { get; } = new();
+
+        public Task Invoke(IIncomingGrainCallContext context)
+        {
+            if (context.Grain is IMcpServerGrain server &&
+                context.InterfaceMethod?.Name == nameof(IMcpServerGrain.GetAsync))
+                Reads[server.GetPrimaryKeyString()] = context.TargetContext.ActivationId;
+            return context.Invoke();
+        }
+    }
 }
