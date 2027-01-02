@@ -782,6 +782,10 @@ esac""")
             "tests/Korat.Persistence.Tests/MemberActionHistorySizeTests.cs",
             "tests/Korat.Persistence.Tests/MemberToolInventoryTests.cs",
             "operations/employee/observation-inventory.sql",
+            "operations/employee/pilot-setup.sql",
+            "operations/employee/check_pilot_setup.py",
+            "operations/employee/check-pilot-setup.psql",
+            "tests/release/check_pilot_setup_command.py",
             "operations/employee/request-transfers.sql",
             "tests/Korat.Persistence.Tests/MemberRequestTransferTests.cs",
             "tests/release/check_product_tests.py",
@@ -789,6 +793,18 @@ esac""")
         ]:
             with self.subTest(changed=changed):
                 self.assertTrue(any(fnmatchcase(changed, pattern) for pattern in paths))
+
+    def test_pilot_setup_command_runs_on_disposable_postgres(self):
+        workflow = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())
+        job = workflow["jobs"]["publisher_contracts"]
+        step, = (s for s in job["steps"] if "check_pilot_setup_command.py" in s.get("run", ""))
+        for entry in (job, step):
+            self.assertNotIn("if", entry)
+            self.assertFalse(entry.get("continue-on-error"))
+        self.assertEqual(
+            step["run"],
+            "python3 -B tests/release/check_pilot_setup_command.py --postgres-bin /usr/lib/postgresql/16/bin",
+        )
 
     def test_space_response_and_contract_changes_run_the_integration_check(self):
         workflow = yaml.safe_load(WORKFLOW.with_name("test-http-consumer.yml").read_text())

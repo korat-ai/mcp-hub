@@ -3,22 +3,17 @@
 Use a separate, agreed HTTPS installation with disposable PostgreSQL, synthetic
 accounts and one reviewed source named **Runbooks** that serves a synthetic
 read-only runbook.
-Keep the pilot disabled elsewhere. Use separate browser profiles for the Space
-owner, reviewer and employee, and one pre-registered public test app. Follow the
-[team sharing setup](organization-sharing.md#before-enabling-the-pilot) and
-[reviewed listing exercise](reviewed-services.md#trial-with-three-separate-accounts)
-to obtain a current publication for that employee.
+Keep the pilot disabled elsewhere. Use one public test app and separate
+browser profiles for the Space owner, reviewer and each employee.
 
 ## Prepare and enable
 
-1. Back up the database and drain web writers. Apply the existing migrations
-   through the build's latest migration in one migration job. Follow the
-   [reviewed service upgrade notes](reviewed-services.md#upgrade-before-testing-this-build)
-   and [HTTP worker history checks](reviewed-services.md#http-worker-stop-records).
-   The pilot adds no migration. Upgrade all web writers and receiving peers
-   before starting the pilot. Use a host environment other than `Development`
-   or `Testing`.
-2. Use persistent PostgreSQL via `ConnectionStrings:Korat` and a verified work
+### Prepare the installation with employee entry off
+
+1. For a fresh installation, select a separate empty PostgreSQL database.
+   Leave the previous database intact. Use a host environment other than
+   `Development` or `Testing` with `Organizations:MemberPilot:Enabled=false`.
+   Before migration, configure `ConnectionStrings:Korat` and a verified work
    SSO setup with `Sso:Issuer`, `Sso:ClientId`, `Sso:ClientSecret`,
    `Sso:AllowedClients` and `Organizations:LinkedAccountsIssuer`. Point
    `Korat:Cli:PublicOrigin` at the installation's HTTPS origin without a path,
@@ -27,9 +22,32 @@ to obtain a current publication for that employee.
    `OpenIddict:SigningKeyBase64`. Persist the Data Protection key ring with
    `Korat:DataProtectionKeyPath` or the clustered PostgreSQL key store. Share
    the same issuer, certificate and key ring across serving nodes.
-3. Set the following startup configuration on each serving node and restart.
-   Verify the regular PostgreSQL host starts the expiry and recovery workers
-   and can record completion. Use the same values across the installation.
+2. For an in-place upgrade, first back up the database and drain web writers.
+   **For both a fresh installation and an upgrade**, run one migration job
+   against the selected database using the same image with the `migrate`
+   argument. Wait for it to succeed before starting the web application.
+   A regular clustered start can skip migrations. The job also requires the
+   signing certificate and public origin. Follow the [reviewed service upgrade notes](reviewed-services.md#upgrade-before-testing-this-build)
+   and [HTTP worker history checks](reviewed-services.md#http-worker-stop-records).
+   The pilot adds no migration. Upgrade all web writers and receiving peers
+   before starting the pilot.
+3. Follow the [team sharing setup](organization-sharing.md#before-enabling-the-pilot).
+   Keep employee entry off. Configure the public app's
+   `Korat:Cloud:SpaceMcpOAuth:ClientId` and exact return addresses in
+   `Korat:Cloud:SpaceMcpOAuth:RedirectUris`. For Codex CLI, [calculate the
+   callback](#prepare-a-codex-cli-work-profile-offline) from the agreed HTTPS
+   origin with `/mcp` and the chosen port. Start the regular web application.
+   The migration job exits before app registration. An empty return address
+   list skips registration even on a regular start.
+4. Verify work sign-in. The owner and a separate reviewer can now
+   [prepare an approved publication](reviewed-services.md#trial-with-three-separate-accounts)
+   for each employee. Stop before requesting access. No placeholder IDs are
+   needed for employee entry while it is off.
+
+### Check the proposed settings before enabling entry
+
+Use the same values across the installation. Keep the final switch off
+until the following checks pass.
 
 | Setting | Value |
 | --- | --- |
@@ -64,6 +82,97 @@ reference** to the **Publication ID** in **Review workflow**. The request’s
 `Organizations:MemberPilot:SourceRevision` can let startup succeed while
 neither employee can confirm. Also check the app registration and exact
 return address. The unavailable message alone does not identify the cause.
+
+For the two-employee check, verify both approvals and the registered app
+in [one database snapshot](../../operations/employee/pilot-setup.sql).
+An approval can be withdrawn between two separate checks. Use two distinct
+employees and their individual publication IDs from the owner's review.
+Both must share the same binding, source version and app settings.
+The check also requires the public app's registration to support the
+authorization and token endpoints, the authorization code grant, the code
+response type and the `korat:mcp` scope. A matching return address alone
+does not establish this. The query checks the registration for an initial
+connection. It does not sign anyone in or require refresh support.
+
+With existing read-only access, open a fresh private session from the
+repository root using `PSQL_HISTORY=/dev/null psql -X -v ON_ERROR_STOP=1`.
+Confirm the target database. Run one line at a time, entering one value
+without quotes at each prompt. Keep the session and its inputs private.
+
+```psql
+\prompt 'Organization ID: ' organization_id
+\prompt 'Space ID: ' space_id
+\prompt 'Server ID: ' server_id
+\prompt 'Source version: ' source_revision
+\prompt 'First publication ID: ' first_publication
+\prompt 'First recipient account ID: ' first_recipient
+\prompt 'Second publication ID: ' second_publication
+\prompt 'Second recipient account ID: ' second_recipient
+\prompt 'Public client ID: ' client_id
+\prompt 'Registered return address: ' redirect_uri
+\set publication_id :first_publication ',' :second_publication
+\set recipient_id :first_recipient ',' :second_recipient
+\i operations/employee/pilot-setup.sql
+```
+
+Expect one row with `setup_matches = t`. Stop on any other result or error.
+Recheck both publication and recipient pairs, the source version and app.
+Repeat the check after any change to the setup.
+This one-time comparison cannot establish live eligibility, app ownership,
+local execution profile validity or a successful connection.
+
+For a single employee, replace the four employee prompts and both
+`\set` lines with these two prompts. Keep the same scope and app prompts
+and the final `\i` line. A single match does not confirm the pair.
+
+```psql
+\prompt 'Publication ID: ' publication_id
+\prompt 'Recipient account ID: ' recipient_id
+```
+
+### Check both employees from a script
+
+An interactive query can return `f` with a successful psql exit code.
+Before enabling entry on a fresh installation, an operator can run the
+[read-only check](../../operations/employee/check_pilot_setup.py) with
+Python 3.11+ and psql 16 on PATH. Verify the target cluster independently
+and select the initialized database using your existing read-only libpq
+connection settings. Database OIDs are unique only within that cluster.
+
+Use a private input stream. Take the expected **new database OID** from
+the entry for the newly created database in the completed first-install
+journal. Stop if that entry is unavailable. Reading the expected value
+from the connection under test would defeat this check.
+
+Supply the OID followed by the ten values from the two-employee prompts
+above, in order. Use one nonempty UTF-8 line per value with an LF after
+each line, including the last. Use decimal digits for the OID and
+hyphenated UUIDs for the organization, revision, publications and recipients.
+Keep the two publication and recipient pairs distinct. Use the exact client
+and return address from the proposed profile. Supply plain values without
+labels, quotes or credentials. Do not put the input in a workflow dispatch,
+command arguments, logs or the repository. In the example, `private_input`
+points to a local file readable only by the operator.
+
+```sh
+python3 -IB operations/employee/check_pilot_setup.py < "$private_input"
+```
+
+Require exit code zero and exactly one output line, `setup_matches=t`.
+On any other result, stop and use the private interactive check above to
+review the inputs. The command checks the database OID before reading the
+two approvals and the app registration in one snapshot. It does not change
+settings, prove that the profile is loaded or establish a working sign-in.
+
+### Enable on the prepared installation
+
+Use the approved restart procedure for the **same image and database**.
+If the release process only offers a fresh install, stop. Repeating it
+would lose the reviewed setup. Keep the app registration, issuer and keys
+unchanged. Apply the checked settings with `Organizations:MemberPilot:Enabled=true`
+across serving nodes. Verify the expiry and recovery workers start and can
+record completion. Check the owner's publications again before anyone signs
+in from the app.
 
 Use double underscores in environment variable names, for example
 `Organizations__MemberPilot__Enabled`. Startup checks the pilot settings,
@@ -265,9 +374,13 @@ from a previous release is outside this acceptance check.
    [synthetic fixture](../../sdks/conformance/runbooks-v1.json).
    Compare the result with the fixture and keep this connection for the
    selective removal check below.
-3. During the removal exercise below, repeat the owner's read on the same
-   build without signing in again. On the two-server setup, also confirm
-   that the other authorized employee can still read.
+3. For the two-employee exercise, complete the steps below through the
+   first successful read for each employee in a separate client profile.
+   Use the same registered app and service for all three readers. Remove
+   only the first employee's assignment. Confirm that the next read fails
+   for that employee. Repeat the owner's and second employee's reads on
+   the same build without reconnecting either client. On a two-node Hub,
+   also check that both nodes observe the removal.
 
 If the app prompts for consent after an upgrade, start from the app and
 choose the intended account and Space again. Older clients with one

@@ -1,0 +1,26 @@
+-- Private stdin from check_pilot_setup.py, in the documented order.
+\encoding UTF8
+\prompt database_oid
+\prompt organization_id
+\prompt space_id
+\prompt server_id
+\prompt source_revision
+\prompt first_publication
+\prompt first_recipient
+\prompt second_publication
+\prompt second_recipient
+\prompt client_id
+\prompt redirect_uri
+
+-- Database OIDs identify a database within the already verified cluster.
+SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_database
+    WHERE datname = pg_catalog.current_database()
+      AND oid = :'database_oid'::pg_catalog.oid
+) AS database_matches \gset
+
+\if :database_matches
+    \set publication_id :first_publication ',' :second_publication
+    \set recipient_id :first_recipient ',' :second_recipient
+    \ir pilot-setup.sql
+\endif

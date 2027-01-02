@@ -52,6 +52,7 @@ MEMBER_PILOT_CASES = (
       for connected in (False, True)),
     "MemberPilotIsOffByDefaultEvenWithAllSupportingServices",
     "MemberPilotWaitsForTheWholeMigrationHistoryBeforeSeeding",
+    "MemberPilotSetupMatchesOnlyTheSelectedApprovedPublicationAndRegisteredClient",
     *(("MemberPilotScopeFollowsTheSelectedSourceAndApplication", f'changed: "{field}"')
       for field in ("OrganizationId", "SpaceId", "ServerId", "SourceRevision", "RedirectUri", "ClientId")),
     "ClientRestartComparesExactCallbackStringsAndRestoresTheSeededRequirements",
