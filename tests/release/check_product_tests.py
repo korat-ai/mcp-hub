@@ -32,6 +32,11 @@ PUBLICATION_ACTOR_CASES = (
     "PublicationActorRollsBackFailedAudit",
     "PublicationActorKeepsOriginalAuditAfterLostReply",
     "PublicationActorChecksCurrentSource",
+    "ConsentActor_HttpSubmitAndDeclinePersistOnceWithoutGrant",
+    "ConsentActor_ReactivationAndWriteFailurePreserveAttemptOutcome",
+    "ConsentActor_LostReplyDoesNotDuplicateOrIssueAccess",
+    "ConsentActor_LostCommitConfirmationReloadsDecision",
+    "ConsentActor_WithdrawalAfterDisplayPreventsSubmission",
 )
 MEMBER_IMPACT_CASES = (
     *(("MemberPauseBreaksOnlyDependentPublicationApprovalsEvenAfterResume", f'role: "{role}"')

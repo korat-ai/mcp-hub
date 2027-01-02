@@ -164,6 +164,11 @@ ASSIGNMENT_EXPECTED = {
     "PublicationActorRollsBackFailedAudit": ("",),
     "PublicationActorKeepsOriginalAuditAfterLostReply": ("",),
     "PublicationActorChecksCurrentSource": ("",),
+    "ConsentActor_HttpSubmitAndDeclinePersistOnceWithoutGrant": ("",),
+    "ConsentActor_ReactivationAndWriteFailurePreserveAttemptOutcome": ("",),
+    "ConsentActor_LostReplyDoesNotDuplicateOrIssueAccess": ("",),
+    "ConsentActor_LostCommitConfirmationReloadsDecision": ("",),
+    "ConsentActor_WithdrawalAfterDisplayPreventsSubmission": ("",),
     "RegisteredEntryOwnerClosureDropsADelayedReadAndPreservesIndependentSessions": (
         "(fixedUrl: False)", "(fixedUrl: True)",
     ),

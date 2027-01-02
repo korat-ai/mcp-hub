@@ -45,7 +45,7 @@ internal static class MemberRequestCallback
 /// only when a separate issuer is registered and the request is eligible.
 /// </summary>
 internal sealed partial class MemberConsentWorkflow(
-    OrganizationSsoProof proof, OrganizationPublications publications,
+    OrganizationSsoProof proof, OrganizationPublications publications, MemberConsentCommands saveConsent,
     IDbContextFactory<KoratDbContext> factory, IDataProtectionProvider protection, TimeProvider time)
 {
     internal sealed record Gate(bool SharingEnabled);
@@ -295,10 +295,12 @@ internal sealed partial class MemberConsentWorkflow(
             var command = new MemberConsentCommand(attempt.Id, attempt.ExpiresAt, registration.Id, consent.ClientId,
                 digest, registration.Version, confirm ? selected!.PublicationId : null, confirm ? selected!.Fingerprint : null,
                 intent, ProofFor(ctx.GetOpenIddictServerRequest(), caller.Identity.User.Value, registration.Id));
-            eligible = (await publications.SaveConsentAsync(caller, command, ct)).CanReturn;
+            eligible = await saveConsent(caller, command, ctx, ct);
         }
         catch (SharingRejected rejection)
         {
+            if (rejection.Reason == SharingFailure.Busy)
+                return Unavailable(ctx, StatusCodes.Status503ServiceUnavailable);
             if (send && rejection.Reason == SharingFailure.Conflict)
                 return Results.Content(MemberConsentPage.RequestResult(ctx, false), "text/html; charset=utf-8",
                     statusCode: StatusCodes.Status409Conflict);
