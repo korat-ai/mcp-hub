@@ -5,8 +5,34 @@ using static Korat.Persistence.SharingFailure;
 
 namespace Korat.Persistence;
 
+// The actor tracks the lifecycle of one invitation, never the caller's eligibility.
+// A null binding means the invitation did not exist when the snapshot was read.
+public sealed record SharingInvitationVersion(Guid InvitationId, Guid? BindingId, bool Accepted, bool Closed);
+
 public sealed partial class EfOrganizationSharing
 {
+    public async Task<SharingInvitationVersion> ReadInvitationVersionAsync(Guid invitationId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await db.Set<SharingInvitation>().AsNoTracking()
+            .Where(i => i.Id == invitationId)
+            .Select(i => new SharingInvitationVersion(i.Id, i.BindingId, i.AcceptedAt != null, i.ClosedAt != null))
+            .SingleOrDefaultAsync(ct) ?? new(invitationId, null, false, false);
+    }
+
+    public Task<SharingReceipt> ApplyInvitationAsync(SharingActor caller, SharingOperation operation,
+        SharingInvitationVersion expected, CancellationToken ct)
+    {
+        var key = operation switch
+        {
+            AnswerInvitation answer => answer.InvitationId,
+            RevokeInvitation revoke => revoke.InvitationId,
+            _ => throw new SharingRejected(Invalid)
+        };
+        if (expected is null || expected.InvitationId != key) throw new SharingRejected(Invalid);
+        return ApplyCoreAsync(caller, operation, null, expected, ct);
+    }
+
     private static bool Eligible(OrganizationDirectory directory, LinkedIdentity target, long? expectedGeneration,
         DateTimeOffset now)
     {
@@ -21,11 +47,12 @@ public sealed partial class EfOrganizationSharing
     }
 
     private async Task<(SharingBinding, SharingInvitation)> InviteAsync(KoratDbContext db, SharingActor caller,
-        InviteAccount command, CancellationToken ct)
+        InviteAccount command, SpaceBindingVersion? expected, CancellationToken ct)
     {
         var (binding, _, directory) = await LoadAsync(db, command.BindingId, caller, ct);
         if (binding.SpaceId != command.SpaceId || binding.OrganizationId != command.OrganizationId)
             throw new SharingRejected(Unavailable);
+        if (expected is not null && expected.BindingId != binding.Id) throw new SharingRejected(Busy);
         if (binding.OwnerId == command.RecipientId || command.RecipientId == Guid.Empty)
             throw new SharingRejected(Invalid);
         var link = await GetLoginAsync(db, command.RecipientId, ct);
@@ -54,7 +81,7 @@ public sealed partial class EfOrganizationSharing
     // null is the owner's withdrawal, false the recipient's decline. An acceptance
     // can never revive an already closed invitation, even after a role or link change.
     private async Task<(SharingBinding, SharingInvitation)> RespondAsync(KoratDbContext db, SharingActor caller,
-        Guid id, bool? accept, CancellationToken ct)
+        Guid id, bool? accept, SharingInvitationVersion? expected, CancellationToken ct)
     {
         var invitation = await db.Set<SharingInvitation>().SingleOrDefaultAsync(i => i.Id == id, ct)
             ?? throw new SharingRejected(Unavailable);
@@ -64,6 +91,11 @@ public sealed partial class EfOrganizationSharing
             ownerOnly: !accept.HasValue, retireOnly: !accept.HasValue);
         var now = clock.GetUtcNow();
         if (!invitation.IsOpen(now)) throw new SharingRejected(Conflict);
+        // A replay has already returned its original receipt. For a new decision
+        // a stale activation must reload before it can act on the current row.
+        if (expected is not null && (expected.BindingId != invitation.BindingId ||
+            expected.Accepted != (invitation.AcceptedAt != null) || expected.Closed))
+            throw new SharingRejected(Busy);
         if (accept is null)
         {
             invitation.ClosedAt = await RecipientAssignmentInvalidation.ClosureTimeAsync(db, invitation, now, ct);

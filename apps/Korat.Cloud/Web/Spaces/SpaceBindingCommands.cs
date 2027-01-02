@@ -5,8 +5,8 @@ using Orleans.Runtime;
 
 namespace Korat.Cloud.Web.Spaces;
 
-// Only the two Space binding commands cross this boundary. The web host must
-// never retry against a local store when the actor is unavailable.
+// Creation is addressed to the Space. Decisions are addressed to the invitation
+// itself, so a caller cannot select a different Space for an existing invitation.
 internal delegate Task<SharingReceipt> SpaceBindingCommands(SharingActor caller, SharingOperation command,
     CancellationToken ct);
 
@@ -24,15 +24,22 @@ internal static class SpaceBindingRegistration
     {
         var proof = new SpaceSharingCaller(caller.Identity.User.Value, caller.Identity.Issuer, caller.Identity.Subject,
             caller.LoginId, caller.SessionId, caller.ProofExpiresAt);
-        (string action, string spaceId, SpaceSharingResult result) reply;
+        (string action, SpaceSharingResult result) reply;
         try
         {
             reply = command switch
             {
-                EnableSharing e => ("enable", e.SpaceId, await client.GetGrain<ISpaceSharingGrain>(e.SpaceId)
+                EnableSharing e => ("enable", await client.GetGrain<ISpaceSharingGrain>(e.SpaceId)
                     .EnableAsync(proof, e.OperationId, e.OrganizationId, e.OrganizationName, ct)),
-                DisableSharing d => ("disable", d.SpaceId, await client.GetGrain<ISpaceSharingGrain>(d.SpaceId)
+                DisableSharing d => ("disable", await client.GetGrain<ISpaceSharingGrain>(d.SpaceId)
                     .DisableAsync(proof, d.OperationId, d.OrganizationId, d.BindingId, ct)),
+                InviteAccount i => ("invite", await client.GetGrain<ISpaceSharingGrain>(i.SpaceId)
+                    .InviteAsync(proof, i.OperationId, i.OrganizationId, i.BindingId, i.RecipientId, ct)),
+                AnswerInvitation a => (a.Accept ? "accept" : "decline",
+                    await client.GetGrain<ISharingInvitationGrain>(a.InvitationId)
+                        .AnswerAsync(proof, a.OperationId, a.Accept, ct)),
+                RevokeInvitation r => ("revoke", await client.GetGrain<ISharingInvitationGrain>(r.InvitationId)
+                    .RevokeAsync(proof, r.OperationId, ct)),
                 _ => throw new SharingRejected(SharingFailure.Invalid)
             };
         }
@@ -42,11 +49,15 @@ internal static class SpaceBindingRegistration
         {
             throw new SharingRejected(SharingFailure.Busy);
         }
-        var (action, spaceId, result) = reply;
+        var (action, result) = reply;
         return result.Status switch
         {
-            SpaceSharingStatus.Applied or SpaceSharingStatus.Replayed when result.BindingId != Guid.Empty =>
-                new(action, spaceId, result.BindingId, null, result.Status == SpaceSharingStatus.Replayed),
+            SpaceSharingStatus.Applied or SpaceSharingStatus.Replayed
+                when result.SpaceId is { Length: > 0 } spaceId && result.BindingId != Guid.Empty && Matches(command, result) =>
+                new(action, spaceId, result.BindingId, result.InvitationId, result.Status == SpaceSharingStatus.Replayed),
+            // A committed command with an incomplete acknowledgement is retryable
+            // with the same operation ID. Never confirm or audit a partial receipt.
+            SpaceSharingStatus.Applied or SpaceSharingStatus.Replayed => throw new SharingRejected(SharingFailure.Busy),
             SpaceSharingStatus.Invalid => throw new SharingRejected(SharingFailure.Invalid),
             SpaceSharingStatus.Unauthenticated => throw new SharingRejected(SharingFailure.Unauthenticated),
             SpaceSharingStatus.Conflict => throw new SharingRejected(SharingFailure.Conflict),
@@ -54,4 +65,16 @@ internal static class SpaceBindingRegistration
             _ => throw new SharingRejected(SharingFailure.Unavailable)
         };
     }
+
+    // Only an exact receipt may be used for the required audit event.
+    private static bool Matches(SharingOperation command, SpaceSharingResult result) => command switch
+    {
+        EnableSharing e => result.SpaceId == e.SpaceId && result.InvitationId is null,
+        DisableSharing d => result.SpaceId == d.SpaceId && result.BindingId == d.BindingId && result.InvitationId is null,
+        InviteAccount i => result.SpaceId == i.SpaceId && result.BindingId == i.BindingId &&
+            result.InvitationId is { } id && id != Guid.Empty,
+        AnswerInvitation a => result.InvitationId == a.InvitationId,
+        RevokeInvitation r => result.InvitationId == r.InvitationId,
+        _ => false
+    };
 }

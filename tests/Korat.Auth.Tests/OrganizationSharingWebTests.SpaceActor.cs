@@ -337,16 +337,25 @@ public sealed partial class OrganizationSharingWebTests
     private sealed class SpaceSharingActivationProbe : IIncomingGrainCallFilter
     {
         private readonly ConcurrentQueue<(string SpaceId, string Method, ActivationId Activation)> calls = new();
+        public bool OmitNewInvitationId { get; init; }
 
         public ActivationId[] Activations(string spaceId, string method) => calls
             .Where(call => call.SpaceId == spaceId && call.Method == method)
             .Select(call => call.Activation).ToArray();
 
-        public Task Invoke(IIncomingGrainCallContext context)
+        public ActivationId[] Activations(Guid invitationId, string method) =>
+            Activations(invitationId.ToString("N"), method);
+
+        public async Task Invoke(IIncomingGrainCallContext context)
         {
             if (context.Grain is ISpaceSharingGrain space && context.InterfaceMethod is { } method)
                 calls.Enqueue((space.GetPrimaryKeyString(), method.Name, context.TargetContext.ActivationId));
-            return context.Invoke();
+            if (context.Grain is ISharingInvitationGrain invitation && context.InterfaceMethod is { } answer)
+                calls.Enqueue((invitation.GetPrimaryKey().ToString("N"), answer.Name, context.TargetContext.ActivationId));
+            await context.Invoke();
+            if (OmitNewInvitationId && context.InterfaceMethod?.Name == nameof(ISpaceSharingGrain.InviteAsync) &&
+                context.Result is SpaceSharingResult { Status: SpaceSharingStatus.Applied } result)
+                context.Result = result with { InvitationId = null };
         }
     }
 
