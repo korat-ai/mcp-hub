@@ -83,6 +83,33 @@ class TwoProfileFixtureTests(unittest.TestCase):
             self.assertEqual(len(receipts), 6)
             self.assertTrue(first.valid and second.valid and owner.valid)
 
+    def test_one_decision_changes_only_the_selected_reader(self):
+        for chosen in ("first", "second"):
+            with self.subTest(chosen=chosen), runbooks_http.two_profile_fixture() as profiles:
+                profiles.show_second.set()
+                readers = (profiles.first, profiles.second, profiles.owner)
+                with self.assertRaises(ValueError):
+                    profiles.hide_one("marina")
+                for slot in readers:
+                    self.refresh(slot, visible=True)
+                    self.receipt(self.read(slot, 3, "prior"), slot, 3)
+                profiles.hide_one(chosen)
+                for duplicate in ("first", "second"):
+                    with self.assertRaises(ValueError):
+                        profiles.hide_one(duplicate)
+                for slot in readers:
+                    if slot.reader == chosen:
+                        self.refusal(slot, 4, "next")
+                        self.refresh(slot, visible=False)
+                        self.assertEqual(slot.reads, 1)
+                    else:
+                        old = slot.receipt
+                        fresh = self.receipt(self.read(slot, 4, "next"), slot, 4)
+                        self.assertNotEqual(fresh, old)
+                        self.refresh(slot, visible=True)
+                        self.assertEqual(slot.reads, 2)
+                    self.assertTrue(slot.valid)
+
     def test_restart_requires_a_new_nonempty_explicit_tag(self):
         for tag in ("initial", "", None):
             with self.subTest(tag=tag), runbooks_http.two_profile_fixture() as profiles:

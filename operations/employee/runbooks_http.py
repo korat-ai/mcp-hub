@@ -77,6 +77,12 @@ class _Profiles:
     owner: _Evidence
     show_second: Event = field(default_factory=Event)
     hide_both: Event = field(default_factory=Event)
+    withdrawn: dict[str, Event] = field(default_factory=lambda: {"first": Event(), "second": Event()})
+
+    def hide_one(self, reader):
+        if reader not in self.withdrawn or self.hide_both.is_set() or any(e.is_set() for e in self.withdrawn.values()):
+            raise ValueError("Expected one decision for a reader.")
+        self.withdrawn[reader].set()
 
 
 def unique_object(pairs):
@@ -291,6 +297,7 @@ def _fixture(*, paired, empty_held_reply=False, post_failure_call=False, withdra
             if two_profiles:
                 tool_withdrawn = evidence.reader != "marina" and (
                     profiles.hide_both.is_set()
+                    or profiles.withdrawn[evidence.reader].is_set()
                     or (evidence.reader == "second" and not profiles.show_second.is_set()))
             if method == "initialize":
                 # This fixture has one active reader. A second initialization

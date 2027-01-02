@@ -268,3 +268,45 @@ alone or a replayed response cannot stand in for a refusal.
 This checks installed CLI behavior at specific checkpoints. It cannot
 establish continuous availability, real employee identity, separate OAuth
 registrations, membership removal or enforcement by a Hub before forwarding.
+
+### Withdraw just one approval
+
+Run `python3 -IB operations/employee/codex_two_profiles.py --withdraw-one`
+to keep one reader and the owner connected. Both readers begin with the
+same tool. After a simulated cancellation all three must still read the
+document. Confirm one choice and ask again before refreshing any lists.
+Only the selected reader must receive a new refusal. Repeat after refreshing
+all three lists, then stop and restart just that reader in its original
+profile. The other reader and the owner must each get fresh documents
+while that process is stopped and again after it restarts.
+
+The command runs once for each possible selection. Each record identifies
+the `withdrawn` reader and lists 17 attempts. The selected reader receives
+two documents and three refusals. The other reader and the owner each
+receive six documents in their original threads. The standalone command
+simulates both decisions in memory. It never changes an account or grant.
+
+### Replace one approval with another
+
+Run `python3 -IB operations/employee/codex_two_profiles.py --replace-approval`.
+Start with one working reader, a second reader waiting for a decision and
+an owner who keeps reading. The example withdraws the first approval,
+then approves the second request. Both readers must get fresh refusals
+until the example separately simulates the employee's confirmation.
+
+After confirmation, the second reader must discover the tool and receive
+the full guide in its original thread. Restart the first reader in its
+original temporary profile. It must still receive a refusal. The second
+reader and the owner must both read while the first reader is stopped
+and after it returns.
+
+Expect one record with 19 attempts. The first reader receives one
+document and five refusals. Check it both before and after refreshing
+the list. The second gets three refusals (initially, after refresh and
+after approval) followed by three documents. The owner receives seven
+documents. An approval alone must never count as a successful read.
+
+The driver simulates all three decisions. This local example checks the
+installed CLI against a read-only fixture. It cannot verify account
+identity, OAuth consent or support for two simultaneous registrations
+on a deployed Hub.
