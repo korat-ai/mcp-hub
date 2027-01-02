@@ -931,14 +931,13 @@ dotnet test tests/Korat.Cli.Tests/ \
 
 `LinuxServiceTests` is skipped there. It installs the service for the user who runs it, so it needs a user of its own. [`tests/service/check_linux_service.sh`](../../tests/service/check_linux_service.sh) builds the program as it is released, creates that user, runs the tests and removes the user again. Run it only on a machine that is thrown away, as the [workflow](../../.github/workflows/test-linux-service.yml) does. The same goes for `WindowsServiceTests` and [`tests/service/check_windows_service.ps1`](../../tests/service/check_windows_service.ps1), which installs the service for the user who runs it.
 
-Both also take the checkout of an earlier version. They update an installed service from it to the current version and back. After each change they check three things one by one: the session that is open, the next start by the system, and `korat service reinstall`. The workflows pin the commit:
+Both build korat once, from the current checkout, and install it where there is none yet. They check that the service answers an app after its installation, a crash, a stop and another start, and `korat service reinstall`, each time with the same sign-in and servers:
 
 ```sh
-git worktree add ../earlier 71c051f0794b85164277186ddf521436c9a79547
-tests/service/check_linux_service.sh ../earlier --throw-away-machine
+tests/service/check_linux_service.sh --throw-away-machine
 ```
 
-`UpdateTests` is skipped there too. [`tests/update/check_update.sh`](../../tests/update/check_update.sh) builds two versions as they are released and runs it, together with the update of an app in `ConnectorSetupTests`. The installers and `korat upgrade` keep their addresses. A proxy that only these tests know leads them to a made-up release on the same machine (`MadeUpRelease`). On Windows `install.ps1` changes the `PATH` of the user, and the machine trusts the certificate of the made-up release during a step, so run it there only on a machine that is thrown away, as an administrator. The update of the installed service is in the service checks.
+`UpdateTests` is skipped there too. [`tests/update/check_update.sh`](../../tests/update/check_update.sh) builds two versions as they are released and runs it, together with the update of an app in `ConnectorSetupTests`. The installers and `korat upgrade` keep their addresses. A proxy that only these tests know leads them to a made-up release on the same machine (`MadeUpRelease`). On Windows `install.ps1` changes the `PATH` of the user, and the machine trusts the certificate of the made-up release during a step, so run it there only on a machine that is thrown away, as an administrator.
 
 `LauncherTests` needs `npx`, `uvx` and the two small servers from `tests/launchers`, and is skipped without them. The [workflow](../../.github/workflows/test-launchers.yml) pins the versions. To run it yourself:
 

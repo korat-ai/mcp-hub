@@ -46,7 +46,8 @@ internal static class OwnFiles
 
     public static void Delete()
     {
-        foreach (var file in Paths()) File.Delete(file);
+        // A test that did not sign in may have left no directory for them.
+        foreach (var file in Paths().Where(File.Exists)) File.Delete(file);
     }
 
     private static string[] Paths(string? directory = null) =>
