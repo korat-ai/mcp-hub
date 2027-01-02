@@ -24,6 +24,7 @@ TOOL_LOG_CLASS = f"{AUTH_PROJECT}.SpaceMcp.SpaceMcpToolLogTelemetryTests"
 PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
+    "PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation",
 )
 MEMBER_IMPACT_CASES = (
     *(("MemberPauseBreaksOnlyDependentPublicationApprovalsEvenAfterResume", f'role: "{role}"')

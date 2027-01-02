@@ -192,7 +192,13 @@ REQUEST_CASES = (
     "RequestReturnStopsShowingApprovalAtItsOriginalDeadlineWithoutExpiringTheRowOnGet",
 )
 IMPACT = "MemberPauseBreaksOnlyDependentPublicationApprovalsEvenAfterResume"
+PILOT_WEB_EXPECTED = (
+    "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
+    "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
+    "PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation",
+)
 EMPLOYEE_ROWS = (
+    *PILOT_WEB_EXPECTED,
     IMPACT + '(role: "publisher")',
     IMPACT + '(role: "reviewer")',
     IMPACT + '(role: "recipient")',
@@ -228,7 +234,8 @@ def product_rows(name):
             yield from EMPLOYEE_ROWS
         for case in PRODUCT_CASES.get(name, ()):
             method = case[0] if isinstance(case, tuple) else case
-            if name == PUBLICATION and (method in REQUEST_CASES or method in MEMBER_PILOT_EXPECTED
+            if name == PUBLICATION and (method in PILOT_WEB_EXPECTED
+                                        or method in REQUEST_CASES or method in MEMBER_PILOT_EXPECTED
                                         or method in OWNER_RECOVERY_EXPECTED
                                         or method in ASSIGNMENT_EXPECTED
                                         or method in OWNER_REVOCATION_EXPECTED

@@ -1142,9 +1142,13 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
         report = self.root / "pilot.trx"
         other = "Example.Unrelated"
         required = {PILOT_WEB_CLASS, other}
-        handoff, removal = PILOT_WEB_CASES
+        handoff, removal, withdrawal = PILOT_WEB_CASES
+        self.assertEqual(withdrawal, "PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation")
         cases = {
             "open": (PILOT_WEB_CLASS, handoff), "close": (PILOT_WEB_CLASS, removal),
+            "withdrawal": (PILOT_WEB_CLASS, withdrawal),
+            "wrong_class": (other, withdrawal),
+            "wrong_name": (PILOT_WEB_CLASS, withdrawal + "Renamed"),
             "other": (other, handoff), "ordinary": (PILOT_WEB_CLASS, "AnotherPassingTest"),
         }
 
@@ -1164,8 +1168,14 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             ET.ElementTree(root).write(report)
             check_trx(report, required)
 
-        verify("open", "close", "ordinary", "other")
-        for keys in [("close", "other"), ("open", "other"), ("open", "open", "close", "other")]:
+        verify("open", "close", "withdrawal", "ordinary", "other")
+        for keys in [
+            ("close", "withdrawal", "other"), ("open", "withdrawal", "other"),
+            ("open", "close", "other"), ("open", "close", "wrong_class", "other"),
+            ("open", "close", "wrong_name", "other"),
+            ("open", "open", "close", "withdrawal", "other"),
+            ("open", "close", "withdrawal", "withdrawal", "other"),
+        ]:
             with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "expected one passing result|duplicate result"):
                 verify(*keys)
 
@@ -1772,6 +1782,7 @@ case "$*" in *--persistence-postgres-bin*) exit 7 ;; esac''')
             (overview, "Get_Unauthenticated_Returns401"),
             (web, "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess"),
             (web, "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation"),
+            (web, "PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation"),
             (web, "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation"),
             (web, 'ServiceHttpNotificationsClosesOnlyTheSessionDeniedAtDispatch(stage: "notifications/initialized")'),
             (web, 'ServiceHttpNotificationsClosesOnlyTheSessionDeniedAtDispatch(stage: "GET")'),
