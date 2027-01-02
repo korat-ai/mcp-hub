@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Ref, RefObject } from 'react';
-import { focusManager, onlineManager, useQueryClient } from '@tanstack/react-query';
+import { focusManager, matchQuery, onlineManager, useQueryClient } from '@tanstack/react-query';
 import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
@@ -13,7 +13,7 @@ import { catalogMessages } from '@/i18n/catalog';
 import { catalogReturnMessages } from '@/i18n/catalogReturn';
 import { ApiError, apiErrorCode } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import type { ServiceRequestDto, SharedServiceListing } from '@/types/api';
+import type { CatalogDto, ServiceRequestDto, SharedServiceListing } from '@/types/api';
 import { catalogEntries, catalogLabelKey, catalogQueryKey, isAuthFailure, sharedListingQueryKey, useCatalog, useSharedListing } from './catalog';
 import type { CatalogEntry, GuideAction, SharedCatalogEntry } from './catalog';
 import { useCatalogReturn } from './catalogReturn';
@@ -337,6 +337,22 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  // Two catalog reads can finish in one render while the account is being checked.
+  // Observe each successful read so a returning ID cannot reopen its old selection.
+  useLayoutEffect(() => {
+    if (instructionsTarget || !selected?.startsWith('shared:')) return;
+    const key = catalogQueryKey(accountId);
+    return client.getQueryCache().subscribe(event => {
+      if (event.type !== 'updated' || event.action.type !== 'success' || event.action.manual
+        || !matchQuery({ queryKey: key, exact: true }, event.query)) return;
+      const shared = client.getQueryData<CatalogDto>(key)?.shared;
+      if (shared?.status !== 'ready' || shared.services.some(row => `shared:${row.id}` === selected)) return;
+      setSelected(null);
+      setMobileOpen(false);
+      setReturnMissing(true);
+    });
+  }, [accountId, client, instructionsTarget, selected]);
 
   // A reminder never supplies a row. Verify the signed-in account against a new
   // catalog read before offering an explicit return, including on window focus.
