@@ -116,6 +116,7 @@ ASSIGNMENT_REMOVAL_CASES = (
       for enabled in (False, True)),
     *(("LiveDirectoryExpiryRemovalOrSuspensionAndRejoinNeverRestoreAnOldGeneration", f"suspended: {suspended}")
       for suspended in (False, True)),
+    "OwnerRegistersHttpsServiceAndSubmitsItForIndependentReviewOnRunningHub",
     "RestoringOldSourceAndReinvitingTheSameRecipientCannotRestorePriorApproval",
 )
 OWNER_REVOCATION_CASES = (
