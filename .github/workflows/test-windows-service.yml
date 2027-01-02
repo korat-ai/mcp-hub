@@ -9,13 +9,11 @@ on:
       - 'Directory.Packages.props'
       - 'apps/Korat.Cli/**'
       - 'protocol/node-gateway.proto'
-      - 'scripts/install.*'
       - 'src/Korat.Domain/**'
       - 'src/Korat.Mcp/**'
       - 'src/Korat.Protocol/**'
       - 'tests/Korat.Cli.Tests/FakeHub.cs'
       - 'tests/Korat.Cli.Tests/LauncherTests.cs'
-      - 'tests/Korat.Cli.Tests/MadeUpRelease.cs'
       - 'tests/Korat.Cli.Tests/OwnFiles.cs'
       - 'tests/Korat.Cli.Tests/WindowsServiceTests.cs'
       - 'tests/Fixtures/PublisherTestChild/**'
@@ -34,15 +32,6 @@ jobs:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-
-      # The last commit before #438. Its installers already update korat while it runs, and its service on
-      # Windows starts without --background.
-      - name: Check out the earlier version
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 71c051f0794b85164277186ddf521436c9a79547
-          path: earlier
           persist-credentials: false
 
       - name: Install .NET SDK
@@ -70,8 +59,8 @@ jobs:
           npm pack ./tests/launchers/npm --pack-destination "$PACKAGES"
           uv build --wheel tests/launchers/python --out-dir "$PACKAGES"
 
-      - name: Install, crash, reinstall and remove the service
+      - name: Install, crash, stop, start, reinstall and remove the service
         shell: pwsh
         env:
           KORAT_TEST_LAUNCHERS: ${{ runner.temp }}\korat launchers
-        run: ./tests/service/check_windows_service.ps1 earlier
+        run: ./tests/service/check_windows_service.ps1

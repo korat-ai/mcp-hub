@@ -26,22 +26,16 @@ internal sealed class MadeUpRelease : IAsyncDisposable
 {
     public const string OldVersion = "0.0.1";
     public const string NewVersion = "0.0.2";
-    /// <summary>From an earlier commit. The other two have the same sources. Only the service tests need it.</summary>
-    public const string EarlierVersion = "0.0.0";
     private const string Releases = "/korat-ai/homebrew-tap/releases";
     private const string Download = $"{Releases}/download/v{NewVersion}";
-    private const string EarlierDownload = $"{Releases}/download/v{EarlierVersion}";
 
     private static readonly string Script = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "install.ps1" : "install.sh");
     private static readonly string? Old = Environment.GetEnvironmentVariable("KORAT_TEST_OLD_PROGRAM");
     private static readonly string? New = Environment.GetEnvironmentVariable("KORAT_TEST_NEW_PROGRAM");
-    private static readonly string? Earlier = Environment.GetEnvironmentVariable("KORAT_TEST_EARLIER_PROGRAM");
     private static readonly Lazy<byte[]> Packed = new(() => Pack(New!));
-    private static readonly Lazy<byte[]> EarlierPacked = new(() => Pack(Earlier!));
     private static readonly string Platform = OperatingSystem.IsWindows() ? "win-x64.zip"
         : $"linux-{RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}.tar.gz";
     private static readonly string Archive = $"korat-cli-v{NewVersion}-{Platform}";
-    private static readonly string EarlierArchive = $"korat-cli-v{EarlierVersion}-{Platform}";
 
     private readonly string _program;
     private readonly IEnumerable<KeyValuePair<string, string?>> _variables;
@@ -65,8 +59,6 @@ internal sealed class MadeUpRelease : IAsyncDisposable
 
     /// <summary>What runs the installer of this system.</summary>
     public static string[] Installers => OperatingSystem.IsWindows() ? ["powershell.exe", "pwsh.exe"] : ["install.sh"];
-
-    public static bool HasEarlier => Earlier is not null;
 
     /// <summary>Compare the installed program with the two unpacked builds, independently of its output.</summary>
     public static InstallerImages ReadImages() => new(Old!, New!);
@@ -127,20 +119,8 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         return release;
     }
 
-    /// <summary>What an update says when the background service is installed, and it may not run.</summary>
-    public static void AssertNamesReinstallation(KoratRun update)
-    {
-        Assert.True(update.ExitCode == 0, update.ToString());
-        Assert.Contains("The background service is installed. If it runs, it is still the version before. Start the new one with:\n" +
-                        "  korat service reinstall   (ends the sessions that are open)\n", update.Output.ReplaceLineEndings("\n"));
-    }
-
-    /// <summary>For a program that several tests share: the one before may have left another version there.</summary>
-    public static Task InstallOldAsync(string program) => InstallAsync(Old!, program);
-
     public Task InstallOldAsync() => InstallAsync(Old!, _program);
     public Task InstallNewAsync() => InstallAsync(New!, _program);
-    public Task InstallEarlierAsync() => InstallAsync(Earlier!, _program);
 
     private static async Task InstallAsync(string version, string program)
     {
@@ -154,10 +134,9 @@ internal sealed class MadeUpRelease : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && waited.Elapsed < TimeSpan.FromSeconds(10)) { }
     }
 
-    /// <param name="version">For an installer. Without it, it takes the newest one.</param>
-    public async Task<KoratRun> UpdateAsync(string way, string? version = null)
+    public async Task<KoratRun> UpdateAsync(string way)
     {
-        using var process = Begin(way, version: version);
+        using var process = Begin(way);
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2));
@@ -165,7 +144,7 @@ internal sealed class MadeUpRelease : IAsyncDisposable
     }
 
     /// <param name="stopBefore">The line of <c>install.ps1</c> before which its process is ended. Its exit code is -1 then.</param>
-    public Process Begin(string way, int? stopBefore = null, string? version = null)
+    public Process Begin(string way, int? stopBefore = null)
     {
         Sent = new();
         var run = $"Get-Content -Raw -Encoding UTF8 '{Script}' | Invoke-Expression";
@@ -194,7 +173,7 @@ internal sealed class MadeUpRelease : IAsyncDisposable
                 """]),
         };
         (start.RedirectStandardOutput, start.RedirectStandardError) = (true, true);
-        return Begin(start, version);
+        return Begin(start);
     }
 
     /// <summary><c>korat upgrade</c> as a person types it. Windows: in a terminal of its own, which does not show.</summary>
@@ -207,7 +186,7 @@ internal sealed class MadeUpRelease : IAsyncDisposable
 
     private string Proxy => $"http://{_proxy.LocalEndpoint}";
 
-    private Process Begin(ProcessStartInfo start, string? version = null)
+    private Process Begin(ProcessStartInfo start)
     {
         // Windows PowerShell and pwsh are told to accept the certificate. korat asks Windows about it.
         if (OperatingSystem.IsWindows() && start.FileName == _program && !_isTrusted) Trust(true);
@@ -217,7 +196,6 @@ internal sealed class MadeUpRelease : IAsyncDisposable
         foreach (var (name, value) in _variables)
             start.Environment[name] = value;
         start.Environment["KORAT_INSTALL_DIR"] = Path.GetDirectoryName(_program);
-        if (version is not null) start.Environment["KORAT_VERSION"] = $"v{version}";
         start.Environment["CURL_CA_BUNDLE"] = start.Environment["SSL_CERT_FILE"] = _certificate;
         start.Environment.Remove("https_proxy");
         start.Environment.Remove("PSModulePath"); // PowerShell 7 leaves one that Windows PowerShell cannot use
@@ -281,12 +259,6 @@ internal sealed class MadeUpRelease : IAsyncDisposable
                 await context.Response.Body.FlushAsync();
                 if (BreaksOff) context.Abort();
                 Sent.TrySetResult();
-                break;
-            case $"{EarlierDownload}/SHA256SUMS":
-                await context.Response.WriteAsync($"{Convert.ToHexStringLower(SHA256.HashData(EarlierPacked.Value))}  {EarlierArchive}\n");
-                break;
-            case var path when path == $"{EarlierDownload}/{EarlierArchive}":
-                await context.Response.Body.WriteAsync(EarlierPacked.Value);
                 break;
             default:
                 context.Response.StatusCode = 404;
