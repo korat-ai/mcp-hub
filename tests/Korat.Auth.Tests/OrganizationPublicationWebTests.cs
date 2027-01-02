@@ -321,9 +321,9 @@ public sealed partial class OrganizationPublicationWebTests
     private static KoratDbContext Database(WebApplication app) =>
         app.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>().CreateDbContext();
 
-    private static async Task<Account> SignInAsync(WebApplication app, string subject)
+    private static async Task<Account> SignInAsync(WebApplication app, string subject, string? returnUrl = null)
     {
-        var client = await OrganizationSsoHost.SignInAsync(app, subject);
+        var client = await OrganizationSsoHost.SignInAsync(app, subject, returnUrl);
         using var response = await client.GetAsync("/test/csrf");
         response.EnsureSuccessStatusCode();
         var cookies = client.DefaultRequestHeaders.GetValues("Cookie").Single();
