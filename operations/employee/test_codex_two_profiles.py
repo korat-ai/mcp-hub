@@ -50,7 +50,13 @@ class TwoProfileTests(unittest.TestCase):
                 pid = len(started)
                 thread = "dialog-" + str(pid)
                 restarted = started.count(reader) > 1
-                process = SimpleNamespace(pid=pid, poll=lambda: None)
+                if restarted and alter("same process after restart"):
+                    # A new thread alone is insufficient evidence of a new process.
+                    process = processes[reader]
+                    process.poll = lambda: None
+                    pid = process.pid
+                else:
+                    process = SimpleNamespace(pid=pid, poll=lambda: None)
                 processes[reader] = process
                 last = None
 
@@ -86,7 +92,18 @@ class TwoProfileTests(unittest.TestCase):
                     after_change = ((selected == reader and active.withdrawn[reader].is_set()) or
                                     (replacement and reader == "second" and active.show_second.is_set()))
                     destination = active.owner if after_change and alter("changed reader role") else slot
-                    status, response = self.rpc(destination, "tools/call", body, request_id=len(delivered))
+                    if reader == "second" and len(delivered) == 2 and alter("same receipt for two readers"):
+                        # Both documents are independently well formed. Only the
+                        # repeated source receipt distinguishes this from two reads.
+                        receipt = active.first.receipt
+                        self.assertTrue(receipt.startswith("synthetic-read:"))
+                        with patch.object(fixture, "secrets", wraps=fixture.secrets) as source:
+                            source.token_urlsafe.return_value = receipt.removeprefix("synthetic-read:")
+                            status, response = self.rpc(destination, "tools/call", body, request_id=len(delivered))
+                        self.assertEqual(slot.receipt, receipt)
+                        check.verify_read(response["result"], receipt, stamped=True)
+                    else:
+                        status, response = self.rpc(destination, "tools/call", body, request_id=len(delivered))
                     self.assertEqual(status, 200)
                     result = response["result"]
                     if result.get("isError"):
@@ -167,9 +184,16 @@ class TwoProfileTests(unittest.TestCase):
 
         with patch.object(check, "isolated_profile", profile), patch.object(fixture, "two_profile_fixture", fixture_context):
             if fault:
-                with self.assertRaises(check.CheckFailed):
+                with self.assertRaises(check.CheckFailed) as failure:
                     execute()
                 self.assertIn(fault, injected)
+                if fault == "same receipt for two readers":
+                    self.assertEqual(str(failure.exception), "Missing or repeated test marker.")
+                    self.assertEqual(delivered, [("first", 1), ("second", 2)])
+                if fault == "same process after restart":
+                    self.assertEqual(str(failure.exception), "Expected a new process.")
+                    self.assertEqual(started, ["first", "second", "marina", selected])
+                    self.assertEqual(len(delivered), 14)
                 if fault in ("cancel accepted", "wrong confirmation", "confirmation missing"):
                     count = 3 if fault == "cancel accepted" else 6
                     self.assertEqual(len(delivered), count)
@@ -291,6 +315,14 @@ class TwoProfileTests(unittest.TestCase):
         for selected in ("first", "second"):
             with self.subTest(selected=selected):
                 self.simulate(selected=selected)
+
+    def test_initial_reads_from_two_profiles_require_distinct_source_receipts(self):
+        self.simulate(selected="first", fault="same receipt for two readers")
+
+    def test_selective_restart_requires_a_new_process_even_with_a_new_thread(self):
+        for selected in ("first", "second"):
+            with self.subTest(selected=selected):
+                self.simulate(selected=selected, fault="same process after restart")
 
     def test_selective_withdrawal_requires_decisions_and_independent_evidence(self):
         for selected in ("first", "second"):
