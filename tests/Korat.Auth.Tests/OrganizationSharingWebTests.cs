@@ -45,6 +45,7 @@ public sealed partial class OrganizationSharingWebTests
         {
             builder.Services.AddSingleton(bindingCluster);
             builder.Services.AddSpaceBindingCommands();
+            builder.Services.AddMemberAccessCommands();
         }
         builder.Services.AddAntiforgery(opts => opts.HeaderName = "X-XSRF-TOKEN");
         var app = builder.Build();

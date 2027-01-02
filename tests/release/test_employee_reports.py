@@ -336,6 +336,10 @@ class EmployeeReportTests(unittest.TestCase):
         name = f"{AUTH_PROJECT}.OrganizationSharingWebTests"
         rows = [
             "OwnerAndRecipientKeepPrivateAccountsAndRevokePrecisely",
+            "MemberAccessActorSerializesAndRestores",
+            "MemberAccessActorRollsBackFailedWrites",
+            "MemberAccessActorKeepsOriginalAuditAfterLostReply",
+            "MemberAccessActorChecksCurrentAuthority",
             "SpaceSharingActorSerializesOwnerCommandsAndRestoresBinding",
             "SpaceSharingActorReadsCurrentOwnerAndInvitations",
             "SpaceSharingActorRollsBackFailedBindingWrites",

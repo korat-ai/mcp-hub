@@ -373,7 +373,8 @@ public sealed partial class OrganizationSharingWebTests
         }
     }
 
-    private sealed class LoseSpaceBindingCommitReply(Guid operationId) : DbTransactionInterceptor
+    private sealed class LoseSpaceBindingCommitReply(Guid operationId, string receiptTable = "OrganizationSharingChanges")
+        : DbTransactionInterceptor
     {
         private int lostReplies;
         public int LostReplies => Volatile.Read(ref lostReplies);
@@ -382,10 +383,10 @@ public sealed partial class OrganizationSharingWebTests
             CancellationToken cancellationToken = default)
         {
             if (eventData.Context is { } db && db.ChangeTracker.Entries().Any(entry =>
-                entry.Metadata.GetTableName() == "OrganizationSharingChanges" &&
+                entry.Metadata.GetTableName() == receiptTable &&
                 entry.Property("OperationId").CurrentValue is Guid committed && committed == operationId) &&
                 Interlocked.CompareExchange(ref lostReplies, 1, 0) == 0)
-                throw new TimeoutException("Synthetic loss of the binding commit acknowledgement.");
+                throw new TimeoutException("Synthetic loss of the commit acknowledgement.");
 
             return Task.CompletedTask;
         }

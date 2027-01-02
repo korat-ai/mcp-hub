@@ -72,7 +72,10 @@ public sealed partial class OrganizationSharingWebTests
     [Fact]
     public Task MemberPauseIsScopedAndResumeRequiresFreshAssignments() => WithFreshDatabaseAsync(async connection =>
     {
-        await using var app = await Host(connection);
+        var probe = new MemberAccessActivationProbe();
+        await using var cluster = MemberAccessCluster(connection, probe);
+        await cluster.DeployAsync().WaitAsync(TimeSpan.FromMinutes(1));
+        await using var app = await Host(connection, bindingCluster: cluster.Client);
         using var owner = await Login(app, "manager-a");
         using var otherOwner = await Login(app, "manager-b");
         using var employee = await Login(app, "employee");
@@ -132,6 +135,9 @@ public sealed partial class OrganizationSharingWebTests
         Assert.NotEqual(old.AssignmentId, renewed.AssignmentId);
         Assert.NotEqual(old.Member.Generation, renewed.Member.Generation);
         Assert.Null(await store.ResolveAsync(actor, second.SpaceId));
+        Assert.Equal(2, probe.Activations(organization, member).Length);
+        Assert.Empty(probe.Activations(outside.OrganizationId!.Value, member));
+        Assert.Empty(probe.Activations(organization, peer.Identity.User.Value));
     });
 
     [Fact]

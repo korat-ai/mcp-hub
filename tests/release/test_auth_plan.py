@@ -114,6 +114,10 @@ class AuthPlanTests(unittest.TestCase):
         expected = [f"{PILOT_WEB_CLASS}.{label}" for label in ASSIGNMENT_ROWS]
         expected.append(f"{sharing}.OwnerAndRecipientKeepPrivateAccountsAndRevokePrecisely")
         expected.extend(f"{sharing}.{method}" for method in (
+            "MemberAccessActorSerializesAndRestores",
+            "MemberAccessActorRollsBackFailedWrites",
+            "MemberAccessActorKeepsOriginalAuditAfterLostReply",
+            "MemberAccessActorChecksCurrentAuthority",
             "SpaceSharingActorSerializesOwnerCommandsAndRestoresBinding",
             "SpaceSharingActorReadsCurrentOwnerAndInvitations",
             "SpaceSharingActorRollsBackFailedBindingWrites",
