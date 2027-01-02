@@ -44,17 +44,17 @@ function isUtcTimestamp(value: unknown): value is string {
 
 export const sharedListingQueryKey = (accountId: string) => ['shared-service-listing', accountId] as const;
 
-export function useSharedListing({ accountId, entry, visit, catalogUpdatedAt, refreshOnFocus, expectedRevision, onFailure }: {
+export function useSharedListing({ accountId, entry, visit, catalogRead, refreshOnFocus, expectedRevision, onFailure }: {
   accountId: string;
   entry: SharedCatalogEntry | undefined;
   visit: number;
-  catalogUpdatedAt: number;
+  catalogRead: number;
   refreshOnFocus: boolean;
   expectedRevision: () => string | undefined;
   onFailure: (failure: ListingFailure, entry: SharedCatalogEntry) => void;
 }) {
   const instance = useId();
-  const queryKey = [...sharedListingQueryKey(accountId), entry?.id, entry?.sharedMode, instance, visit, catalogUpdatedAt];
+  const queryKey = [...sharedListingQueryKey(accountId), entry?.id, entry?.sharedMode, instance, visit, catalogRead];
   const listing = useQuery({
     queryKey,
     enabled: Boolean(entry),
@@ -125,6 +125,9 @@ export function useCatalog(accountId: string, refreshOnFocus: boolean) {
 
       return data;
     },
+    // Identical summaries can hide a changed publication or decision. Keep each
+    // response observable even if the clock didn't advance during the refresh.
+    structuralSharing: false,
     retry: false,
     staleTime: 0,
     gcTime: 0,
