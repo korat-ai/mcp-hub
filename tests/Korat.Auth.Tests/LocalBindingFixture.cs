@@ -34,6 +34,11 @@ internal static class LocalBindingFixture
                 throw new SharingRejected(SharingFailure.Busy);
             };
         });
+        services.AddScoped<MemberRequestCommands>(sp =>
+        {
+            var store = sp.GetRequiredService<OrganizationPublications>();
+            return (caller, id, version, action, _, ct) => store.DecideRequestAsync(caller, id, version, action, ct);
+        });
         services.AddScoped<MemberAccessCommands>(sp =>
         {
             var store = sp.GetRequiredService<EfOrganizationSharing>();

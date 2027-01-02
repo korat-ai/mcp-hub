@@ -232,6 +232,18 @@ internal sealed partial class OrganizationPublications
         return ValidIntent(intent) && MatchRequest(request, registration, intent, authority, selected, now, access) is { Approved: true };
     }
 
+    internal async Task<MemberRequestSnapshot> LoadRequestAsync(Guid requestId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await db.Set<MemberServiceRequest>().AsNoTracking().Where(r => r.Id == requestId)
+            .Select(r => new MemberRequestSnapshot(r.Version, r.ReviewedVersion, r.Status)).SingleOrDefaultAsync(ct)
+            ?? MemberRequestSnapshot.Missing;
+    }
+
+    internal Task<MemberRequestSnapshot?> ApplyRequestAsync(SharingActor caller, Guid id, Guid version, string action,
+        MemberRequestSnapshot expected, (string TraceId, string SourceIp) origin, CancellationToken ct) =>
+        DecideRequestCoreAsync(caller, id, version, action, restricted: false, ct, expected, origin);
+
     internal Task DecideRequestAsync(SharingActor caller, Guid id, Guid version, string action, CancellationToken ct) =>
         DecideRequestCoreAsync(caller, id, version, action, restricted: false, ct);
 
@@ -240,13 +252,16 @@ internal sealed partial class OrganizationPublications
     internal Task ApproveRestrictedRequestAsync(SharingActor caller, Guid id, Guid version, CancellationToken ct) =>
         DecideRequestCoreAsync(caller, id, version, "approve", restricted: true, ct);
 
-    private async Task DecideRequestCoreAsync(SharingActor caller, Guid id, Guid version, string action,
-        bool restricted, CancellationToken ct)
+    private async Task<MemberRequestSnapshot?> DecideRequestCoreAsync(SharingActor caller, Guid id, Guid version,
+        string action, bool restricted, CancellationToken ct, MemberRequestSnapshot? expected = null,
+        (string TraceId, string SourceIp)? origin = null)
     {
         if (id == Guid.Empty || version == Guid.Empty || action is not ("approve" or "deny" or "withdraw" or "revoke"))
             throw new SharingRejected(Invalid);
         if (audit is not ITransactionalAuditLog chain)
             throw new InvalidOperationException("Member service requests require transactional audit.");
+        if (origin is { } source) chain = new MemberRequestAudit(chain, source);
+        MemberRequestSnapshot committed;
         var employee = action == "withdraw";
         var account = caller.Identity.User.Value;
         List<Action> mirrors = [];
@@ -278,6 +293,10 @@ internal sealed partial class OrganizationPublications
                 await db.Database.ExecuteSqlAsync($"""
                     SELECT "Id" FROM "MemberServiceRequests" WHERE "Id" = {request.Id} FOR UPDATE
                     """, ct);
+                var current = MemberRequestSnapshot.From(request);
+                if (expected != null && expected != current) return null;
+                if (!(expected ?? current).Allows(action, version)) throw new SharingRejected(Conflict);
+
                 var now = clock.GetUtcNow();
                 // Confirmed access can be withdrawn or revoked on any later day.
                 // The deadline still refuses a late decision or an unused approval.
@@ -289,7 +308,7 @@ internal sealed partial class OrganizationPublications
                 {
                     // The owner must have seen this approval. A pending version is
                     // valid only for the employee's own withdrawal racing approval.
-                    if (request.Version != version || !CanRevokeApproval(caller, request, registration, authority, selected, now, until))
+                    if (!CanRevokeApproval(caller, request, registration, authority, selected, now, until))
                         throw new SharingRejected(Conflict);
                     await RetireOwnerApprovalAsync(db, chain, request, mirrors, caller, now, ct);
                     request.Status = "withdrawn";
@@ -297,18 +316,13 @@ internal sealed partial class OrganizationPublications
                 }
                 else if (employee)
                 {
-                    // Withdrawal wins against concurrent approval, without
-                    // accepting arbitrary versions or targeting a later request.
-                    if (request.Status is not ("pending" or "approved") ||
-                        request.Version != version && request.ReviewedVersion != version ||
-                        request.DecidedAt > now) throw new SharingRejected(Conflict);
+                    if (request.DecidedAt > now) throw new SharingRejected(Conflict);
                     await RetireForRequestAsync(db, chain, request, mirrors, caller, now, "withdrawn", ct);
                     request.Status = "withdrawn";
                     request.WithdrawnAt = now;
                 }
                 else
                 {
-                    if (request.Status != "pending" || request.Version != version) throw new SharingRejected(Conflict);
                     if (restricted)
                     {
                         if (action != "approve" || !authority.Owner.Matches(caller)) throw new SharingRejected(Unavailable);
@@ -327,6 +341,7 @@ internal sealed partial class OrganizationPublications
                 if (!authority.IsCurrent() || until <= clock.GetUtcNow())
                     throw new SharingRejected(Conflict);
                 await tx.CommitAsync(ct);
+                committed = MemberRequestSnapshot.From(request);
                 break;
             }
             catch (Exception ex) when (ex is DbUpdateConcurrencyException || ex.GetBaseException() is PostgresException
@@ -337,5 +352,6 @@ internal sealed partial class OrganizationPublications
             }
         }
         foreach (var mirror in mirrors) mirror();
+        return committed;
     }
 }

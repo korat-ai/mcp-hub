@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
+using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Oauth;
+using Korat.Persistence;
 
 namespace Korat.Cloud.Web.Spaces;
 
@@ -29,8 +31,10 @@ internal static partial class OrganizationSharingEndpoints
                 if (id == Guid.Empty || body.Version == Guid.Empty) return Results.BadRequest();
                 var caller = Caller(ctx);
                 if (caller.Identity.User.Value != body.AccountId) return Results.Conflict();
-                await ctx.RequestServices.GetRequiredService<OrganizationPublications>()
-                    .DecideRequestAsync(caller, id, body.Version, action, ct);
+                if (ctx.RequestServices.GetRequiredService<IAuditLog>() is not ITransactionalAuditLog audit)
+                    throw new SharingRejected(SharingFailure.Busy);
+                var decide = ctx.RequestServices.GetRequiredService<MemberRequestCommands>();
+                await decide(caller, id, body.Version, action, audit.CaptureRequest(ctx), ct);
                 return Results.NoContent();
             }).WithMetadata(new MemberRequestRoute());
         }
