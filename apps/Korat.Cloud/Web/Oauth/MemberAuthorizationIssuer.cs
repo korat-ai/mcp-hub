@@ -18,7 +18,7 @@ namespace Korat.Cloud.Web.Oauth;
 // and the activation transaction. Never wrap this sign-in in a retry strategy.
 internal sealed class MemberAuthorizationIssuer(
     OrganizationPublications publications, KoratDbContext db, IDbContextFactory<KoratDbContext> factory,
-    IOpenIddictTokenManager tokens, ILogger<MemberAuthorizationIssuer> logger)
+    IOpenIddictTokenManager tokens, ILogger<MemberAuthorizationIssuer> logger, MemberConfirmationCommands confirm)
 {
     internal static OpenIddictServerHandlerDescriptor CommitDescriptor { get; } =
         OpenIddictServerHandlerDescriptor.CreateBuilder<ProcessSignInContext>()
@@ -34,6 +34,7 @@ internal sealed class MemberAuthorizationIssuer(
 
     internal static void AddTo(OpenIddictServerBuilder options)
     {
+        options.Services.AddMemberConfirmationCommands();
         options.Services.AddScoped<MemberAuthorizationIssuer>();
         options.AddEventHandler(CommitDescriptor);
         options.AddEventHandler(GuardDescriptor);
@@ -83,8 +84,12 @@ internal sealed class MemberAuthorizationIssuer(
                 db.ChangeTracker.HasChanges())
                 throw new SharingRejected(SharingFailure.Conflict);
 
+            // Never hold a database lock across a silo call. A concurrent withdrawal
+            // or confirmation can still win, so pin the decision again in this scope.
+            var plan = await confirm(MemberConfirmation.From(caller, command), ct)
+                ?? throw new SharingRejected(SharingFailure.Conflict);
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            var stage = await publications.StageMemberActivationAsync(db, caller, command, ct);
+            var stage = await publications.StageMemberActivationAsync(db, caller, command, plan, ct);
             await db.SaveChangesAsync(ct);
             pending = new(http, command, stage, tx);
             await http.SignInAsync(OpenIddictServerAspNetCoreDefaults.AuthenticationScheme, stage.Principal);

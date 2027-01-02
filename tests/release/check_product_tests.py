@@ -129,6 +129,14 @@ WITHDRAWAL_CASES = tuple(
     ("WithdrawalCheckUsesOnlyTheOriginalRequestAndStoredDecisionOnBothHosts", f"legacyExecution: {legacy}")
     for legacy in (False, True)
 )
+CONFIRMATION_ACTOR_CASES = (
+    "ConfirmationActor_OnlyTheApprovedEmployeeAndApplicationCanPrepare",
+    "ConfirmationActor_PersistsPlanOnceAcrossReplayAndReactivation",
+    "ConfirmationActor_TwoFreshAttemptsIssueOnlyOneCode",
+    "ConfirmationActor_RevocationBetweenPlanAndWriteBlocksIssuance",
+    "ConfirmationActor_TimeoutAndMismatchedPlanCannotReachIssuerButFreshAttemptCan",
+    "ConfirmationActor_ConsumedApprovalCannotProduceAnotherPlanAfterLostCommitAcknowledgement",
+)
 # Removing a Space assignment affects more than withdrawing a single approval.
 ASSIGNMENT_REMOVAL_CASES = (
     *(("RegisteredEntryOwnerClosureDropsADelayedReadAndPreservesIndependentSessions", f"fixedUrl: {fixed}")
@@ -294,6 +302,7 @@ PRODUCT_CASES = {
         "ConnectionAttemptRecordsOnlyTheExactConfirmedRequestForBothInboxReaders",
         "RequestAfterOwnerDenialNeedsANewRequestAndEmployeeConfirmation",
         "RequestReferenceRemainsTheSameWhenApprovalBecomesReadyAndIsConsumed",
+        *CONFIRMATION_ACTOR_CASES,
         "ReceiverBrokerRestartWaitsForTheOriginalWriteAcrossRoutingTables",
         "ReceiverFrameChecksTheOriginalReceiverAndItsOwnBackendAcrossReapproval",
         *(("ReceiverFrameOrdersAdmissionBeforeConcurrentCloseAndRechecksExpiry", f'change: "{change}"')

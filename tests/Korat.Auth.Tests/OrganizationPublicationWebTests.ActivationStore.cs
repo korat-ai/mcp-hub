@@ -68,10 +68,19 @@ public sealed partial class OrganizationPublicationWebTests
             ExpiresAt = clock.Now.AddMinutes(5),
         };
 
-    private static Task<StagedMemberActivation> StageActivationAsync(IServiceProvider scopedServices,
-        SharingActor member, MemberActivationCommand command, CancellationToken ct = default) =>
-        scopedServices.GetRequiredService<OrganizationPublications>().StageMemberActivationAsync(
-            scopedServices.GetRequiredService<KoratDbContext>(), member, command, ct);
+    private static async Task<StagedMemberActivation> StageActivationAsync(IServiceProvider scopedServices,
+        SharingActor member, MemberActivationCommand command, CancellationToken ct = default)
+    {
+        // Exercise the transaction even when the current choice would be rejected
+        // by the silo. A previously prepared plan must never replace these checks.
+        var db = scopedServices.GetRequiredService<KoratDbContext>();
+        var revision = await db.Set<MemberServiceRequest>().Where(r => r.Id == command.RequestId)
+            .Select(r => r.ConsentRevision).SingleOrDefaultAsync(ct);
+        var plan = new MemberConfirmationPlan(command.RequestId, command.ApprovedVersion, command.Consent.AttemptId,
+            revision, Guid.NewGuid(), Guid.NewGuid());
+        return await scopedServices.GetRequiredService<OrganizationPublications>().StageMemberActivationAsync(
+            db, member, command, plan, ct);
+    }
 
     private static async Task<StagedMemberActivation> CommitActivationAsync(IServiceProvider root,
         SharingActor member, MemberActivationCommand command, CancellationToken ct = default)

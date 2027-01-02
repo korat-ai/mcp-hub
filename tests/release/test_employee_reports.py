@@ -201,6 +201,12 @@ ASSIGNMENT_EXPECTED = {
         "(fixedUrl: False)", "(fixedUrl: True)",
     ),
     "AssignmentRetirementPreservesColleaguePersonalSpaceAndOtherOrganization": ("",),
+    "ConfirmationActor_OnlyTheApprovedEmployeeAndApplicationCanPrepare": ("",),
+    "ConfirmationActor_PersistsPlanOnceAcrossReplayAndReactivation": ("",),
+    "ConfirmationActor_TwoFreshAttemptsIssueOnlyOneCode": ("",),
+    "ConfirmationActor_RevocationBetweenPlanAndWriteBlocksIssuance": ("",),
+    "ConfirmationActor_TimeoutAndMismatchedPlanCannotReachIssuerButFreshAttemptCan": ("",),
+    "ConfirmationActor_ConsumedApprovalCannotProduceAnotherPlanAfterLostCommitAcknowledgement": ("",),
     "InvalidationCompletionHostedRequiresExplicitOptInAfterOwnerClosesAssignment": (
         "(enabled: False)", "(enabled: True)",
     ),
