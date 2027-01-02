@@ -67,8 +67,7 @@ internal sealed partial class OrganizationPublications
     {
         var service = selected.Review.Service;
         if (pilot?.CodexProfile is not { } target || endpoint != target.Endpoint ||
-            service.Organization.Value != pilot.OrganizationId || service.Space.Value != pilot.SpaceId ||
-            service.Server.Value != pilot.ServerId || selected.SourceRevision != pilot.SourceRevision) return null;
+            !pilot.Includes(service.Organization.Value, service.Space.Value, service.Server.Value, selected.SourceRevision)) return null;
 
         // Read the public registration in the same repeatable-read snapshot as
         // the selection. Reuse the existing non-DCR filter and approval checks.
