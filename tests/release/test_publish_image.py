@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -431,6 +432,9 @@ esac''')
 
     def test_image_validation(self):
         output = self.root / "output"
+        removed = self.root / "container-removed"
+        web_copy = self.root / "web-copy"
+        web = self.root / "packaged-web"
         (self.root / "Dockerfile").write_text("ARG ASPNET_RUNTIME_VERSION=10.0.16\n")
         (self.root / "image.tar").write_bytes(self.archive.read_bytes())
         config_path = self.root / "config.json"
@@ -478,13 +482,33 @@ case "$1" in
     test "$*" = "run --rm --read-only --network none --entrypoint dotnet reviewed-image:check --list-runtimes"
     printf 'Microsoft.AspNetCore.App %s [/dotnet]\n' "${RUNTIME:-10.0.16}" ;;
   create) test "$*" = "create reviewed-image:check" && echo stopped ;;
-  cp) test "$2" != "${MISSING:-}" && echo content > "$3" ;;
-  rm) test "$*" = "rm stopped" ;;
+  cp)
+    test "$2" != "${MISSING:-}"
+    case "$2" in
+      stopped:/app/Korat.Cloud.dll)
+        test "$3" = "$RUNNER_TEMP/Korat.Cloud.dll"
+        printf '%s' "${DLL-content}" > "$3" ;;
+      stopped:/app/wwwroot/app)
+        test "$3" = "$RUNNER_TEMP/packaged-web"
+        touch "$RUNNER_TEMP/web-copy"
+        test ! -e "$3"
+        test ! -L "$3"
+        mkdir -p "$3/assets"
+        printf '%s' "${INDEX-content}" > "$3/index.html"
+        echo bundle > "$3/assets/catalog.js" ;;
+      *) exit 4 ;;
+    esac ;;
+  rm) test "$*" = "rm stopped" && touch "$RUNNER_TEMP/container-removed" ;;
   *) exit 1 ;;
 esac""")
 
-        def run(**extra):
+        def run(*, fresh_web=True, **extra):
             config_path.write_text(json.dumps(config))
+            output.unlink(missing_ok=True)
+            removed.unlink(missing_ok=True)
+            web_copy.unlink(missing_ok=True)
+            if fresh_web and web.exists():
+                shutil.rmtree(web)
             return self.step("build", "Validate image and publish payload", GITHUB_OUTPUT=str(output), **extra)
 
         for name in ("Korat.Persistence.dll", "Korat.Persistence.pdb"):
@@ -494,11 +518,30 @@ esac""")
         self.assertEqual(run(SCHEMA_EXIT="7").returncode, 7)
         self.assertFalse(output.exists())
         self.assert_passes(run())
-        self.assertIn("digest=" + DIGEST, output.read_text())
+        self.assertEqual(output.read_text().splitlines(), [
+            "digest=" + DIGEST, "archive_sha256=" + self.env["ARCHIVE_SHA256"],
+        ])
+        self.assertTrue(removed.exists())
+        self.assertTrue(web_copy.exists())
+        self.assertTrue((web / "index.html").stat().st_size)
+        self.assertEqual((web / "assets/catalog.js").read_text(), "bundle\n")
+        (web / "stale.js").write_text("stale")
+        self.assertNotEqual(run(fresh_web=False).returncode, 0)
+        self.assertEqual((web / "stale.js").read_text(), "stale")
+        self.assertTrue(removed.exists())
+        self.assertFalse(web_copy.exists())
+        self.assertFalse(output.exists())
         self.assertNotEqual(run(RUNTIME="10.0.160").returncode, 0)
-        for missing in ["stopped:/app/Korat.Cloud.dll", "stopped:/app/wwwroot/app/index.html"]:
+        for missing in ["stopped:/app/Korat.Cloud.dll", "stopped:/app/wwwroot/app"]:
             with self.subTest(missing=missing):
                 self.assertNotEqual(run(MISSING=missing).returncode, 0)
+                self.assertTrue(removed.exists())
+                self.assertFalse(output.exists())
+        for empty in ["DLL", "INDEX"]:
+            with self.subTest(empty=empty):
+                self.assertNotEqual(run(**{empty: ""}).returncode, 0)
+                self.assertTrue(removed.exists())
+                self.assertFalse(output.exists())
         for key, invalid in [
             ("Entrypoint", ["dotnet", "Other.dll"]),
             ("User", ""),
@@ -512,6 +555,82 @@ esac""")
                 config["config"][key] = invalid
                 self.assertNotEqual(run().returncode, 0)
                 config["config"][key] = expected
+
+        web.symlink_to(self.root / "missing-web")
+        self.assertNotEqual(run(fresh_web=False).returncode, 0)
+        self.assertTrue(web.is_symlink())
+        self.assertTrue(removed.exists())
+        self.assertFalse(web_copy.exists())
+        self.assertFalse(output.exists())
+
+    def test_packaged_catalog_is_required_before_image_transfer(self):
+        build = JOBS["build"]
+        steps = build["steps"]
+        names = [step.get("name") for step in steps]
+        validate = names.index("Validate image and publish payload")
+        setup = names.index("Install Node 24")
+        catalog = names.index("Test packaged catalog")
+        uploads = [i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@")]
+        self.assertEqual(len(uploads), 1)
+        upload = uploads[0]
+        self.assertLess(validate, setup)
+        self.assertLess(setup, catalog)
+        self.assertLess(catalog, upload)
+        self.assertEqual(steps[upload]["with"]["path"], "${{ runner.temp }}/image.tar")
+        self.assertEqual(steps[upload]["with"]["if-no-files-found"], "error")
+        self.assertFalse(build.get("continue-on-error"))
+        for index in (validate, setup, catalog, upload):
+            step = steps[index]
+            self.assertNotIn("if", step)
+            self.assertFalse(step.get("continue-on-error"))
+        install, = [step for step in JOBS["product_tests"]["steps"] if step["name"] == "Install Node 24"]
+        self.assertEqual(steps[setup], install)
+        self.assertRegex(install["uses"], r"^actions/setup-node@[0-9a-f]{40}$")
+        self.assertEqual(install["with"]["node-version"], "24")
+        self.assertEqual(steps[catalog]["working-directory"], "apps/Korat.App")
+        self.assertEqual(steps[catalog]["shell"], "bash")
+
+    def test_packaged_catalog_runs_against_extracted_web_and_propagates_failures(self):
+        steps = JOBS["build"]["steps"]
+        catalog = [step for step in steps if step["name"] == "Test packaged catalog"]
+        self.assertEqual(len(catalog), 1)
+        catalog = catalog[0]
+        app = self.root / catalog["working-directory"]
+        app.mkdir(parents=True)
+        web = self.root / "packaged-web"
+        web.mkdir()
+        (web / "index.html").write_text("packaged index")
+        calls = self.root / "catalog-calls"
+        self.fake("npm", '''
+echo npm >> "$RUNNER_TEMP/catalog-calls"
+test "$PWD" -ef "$RUNNER_TEMP/apps/Korat.App"
+test "$*" = "ci --ignore-scripts --no-audit --no-fund"
+exit "$NPM_STATUS"''')
+        self.fake("node", '''
+echo node >> "$RUNNER_TEMP/catalog-calls"
+test "$PWD" -ef "$RUNNER_TEMP/apps/Korat.App"
+test "$#" = 2
+test "$1" = tests/browser/catalog-search.mjs
+test "$2" = "$RUNNER_TEMP/packaged-web"
+test "$(cat "$2/index.html")" = 'packaged index'
+test "$VITE_COMMIT_SHA" = "$GITHUB_SHA"
+exit "$NODE_STATUS"''')
+
+        for sha, npm_status, node_status, expected_status, expected_calls in [
+            (SHA, 0, 0, 0, ["npm", "node"]),
+            ("a" * 40, 0, 9, 9, ["npm", "node"]),
+            (SHA, 7, 0, 7, ["npm"]),
+            (SHA[:7], 0, 0, 1, []),
+            (SHA.upper(), 0, 0, 1, []),
+            (SHA + "\n", 0, 0, 1, []),
+        ]:
+            with self.subTest(sha=sha, npm_status=npm_status, node_status=node_status):
+                calls.write_text("")
+                result = subprocess.run(["bash", "-c", catalog["run"]], cwd=app, env={
+                    **self.env, "GITHUB_SHA": sha, "NPM_STATUS": str(npm_status), "NODE_STATUS": str(node_status),
+                }, capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, expected_status, result.stdout + result.stderr)
+                self.assertEqual(calls.read_text().splitlines(), expected_calls)
 
     def test_product_tests_gate_the_publisher(self):
         self.assertEqual(set(JOBS), {"guard", "product_tests", "build", "publish"})
