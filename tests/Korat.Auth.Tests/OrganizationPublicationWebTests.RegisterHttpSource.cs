@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Korat.Auth.Tests.SpaceMcp;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Oauth;
+using Korat.Cloud.Mcp.Space;
 using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web;
 using Korat.Cloud.Web.Spaces;
@@ -10,6 +12,7 @@ using Korat.Domain;
 using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
 using Korat.Persistence;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans;
@@ -25,35 +28,8 @@ public sealed partial class OrganizationPublicationWebTests
 {
     [Fact]
     public Task OwnerRegistersHttpsServiceAndSubmitsItForIndependentReviewOnRunningHub() =>
-        WithRegisteredDeploymentAsync(async (start, clock) =>
+        WithRegisteredSourcesAsync(async (app, _, cluster, activations) =>
         {
-            // Use the same PostgreSQL repository for the web app and its grains.
-            // The first space call occurs only after the web host has started.
-            IMetadataRepository? repository = null;
-            IDbContextFactory<KoratDbContext>? database = null;
-            var activations = new SourceActivationProbe();
-            var builder = new InProcessTestClusterBuilder(1);
-            builder.Options.ConfigureFileLogging = false;
-            builder.ConfigureHost(host => host.Services.AddSerializer(serializers =>
-                serializers.AddJsonSerializer(isSupported: t => t.Namespace?.StartsWith("Korat") == true)));
-            builder.ConfigureSilo((_, silo) => silo.ConfigureServices(services => services
-                .AddSingleton<IIncomingGrainCallFilter>(activations)
-                .AddSingleton<TimeProvider>(clock)
-                .AddSingleton(_ => database ?? throw new InvalidOperationException("The web database is not ready."))
-                .AddScoped<EfOrganizationSharing>()
-                .AddHttpContextAccessor()
-                .AddSingleton<IAuditLog, AuditLogger>()
-                .AddScoped<OrganizationPublications>()
-                .AddSingleton<IMetadataRepository>(_ => repository ??
-                    throw new InvalidOperationException("The web repository is not ready."))));
-            await using var cluster = builder.Build();
-            await cluster.DeployAsync().WaitAsync(TimeSpan.FromMinutes(1));
-            await using var app = await start(cluster: cluster.Client, beforeEntry: host =>
-            {
-                repository = host.Services.GetRequiredService<IMetadataRepository>();
-                database = host.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
-                host.MapMcpServerEndpoints();
-            });
             using var owner = await SignInAsync(app, "owner");
             using var reviewer = await SignInAsync(app, "reviewer");
             using var recipient = await SignInAsync(app, "employee");
@@ -65,7 +41,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             var otherTeam = await EnableAsync(otherOwner, "South");
             Assert.NotEqual(activations.Attachments[team.SpaceId], activations.Attachments[otherTeam.SpaceId]);
-            var otherServer = await RegisterAsync(otherOwner, "south");
+            var otherServer = await RegisterSourceAsync(otherOwner, "south");
             var otherManaged = Assert.Single((await ReadServicesAsync(otherOwner)).Managed);
             Assert.Equal(otherTeam.BindingId, otherManaged.BindingId);
             var otherSource = Assert.Single(otherManaged.Sources);
@@ -74,9 +50,9 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(Guid.Empty, otherSource.SourceRevision);
             Assert.Empty(Assert.Single((await ReadServicesAsync(owner)).Managed).Sources);
 
-            var server = await RegisterAsync(owner, "north");
+            var server = await RegisterSourceAsync(owner, "north");
             Assert.NotEqual(otherServer, server);
-            var grain = cluster.Client.GetGrain<IMcpServerGrain>(server);
+            var grain = cluster.GetGrain<IMcpServerGrain>(server);
             var original = await grain.GetAsync();
             Assert.Equal((server, SourceName, $"{SourceUrl}/north"),
                 (original.Id.Value, original.DisplayName, original.RemoteUrl));
@@ -86,7 +62,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.NotEqual(initial, activations.Reads[server]);
             Assert.Equal((original.Id, original.SpaceId, original.DisplayName, original.RemoteUrl),
                 (restored.Id, restored.SpaceId, restored.DisplayName, restored.RemoteUrl));
-            var south = await cluster.Client.GetGrain<IMcpServerGrain>(otherServer).GetAsync();
+            var south = await cluster.GetGrain<IMcpServerGrain>(otherServer).GetAsync();
             Assert.NotEqual(restored.SpaceId, south.SpaceId);
             Assert.Equal($"{SourceUrl}/south", south.RemoteUrl);
             var managed = Assert.Single((await ReadServicesAsync(owner)).Managed);
@@ -132,28 +108,92 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertListingDeniedAsync(recipient.Client, id);
             await using var db = Database(app);
             await NoCredentialsAsync(db);
+        });
 
-            static async Task<string> RegisterAsync(Account account, string path)
+    private static async Task<string> RegisterSourceAsync(Account account, string path, string name = SourceName)
+    {
+        using var response = await account.Client.PostAsJsonAsync("/api/mcp-servers",
+            new { displayName = name, remoteUrl = $"{SourceUrl}/{path}", authMode = "none" });
+        Assert.Equal(OK, response.StatusCode);
+        var created = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var serverId = created.GetProperty("id").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(serverId));
+        return serverId;
+    }
+
+    private static Task WithRegisteredSourcesAsync(
+        Func<WebApplication, ReviewClock, IClusterClient, SourceActivationProbe, Task> run,
+        RegisteredRunbookRoutes? routes = null) =>
+        WithRegisteredDeploymentAsync(async (start, clock) =>
+        {
+            // Use the same PostgreSQL repository for the web app and its grains.
+            // The first space call occurs only after the web host has started.
+            IMetadataRepository? repository = null;
+            IDbContextFactory<KoratDbContext>? database = null;
+            MemberEntryPilot? pilot = null;
+            var activations = new SourceActivationProbe();
+            var builder = new InProcessTestClusterBuilder(1);
+            builder.Options.ConfigureFileLogging = false;
+            builder.ConfigureHost(host => host.Services.AddSerializer(serializers =>
+                serializers.AddJsonSerializer(isSupported: t => t.Namespace?.StartsWith("Korat") == true)));
+            builder.ConfigureSilo((_, silo) => silo.ConfigureServices(services => services
+                .AddSingleton<IIncomingGrainCallFilter>(activations)
+                .AddSingleton<TimeProvider>(clock)
+                .AddSingleton(_ => database ?? throw new InvalidOperationException("The web database is not ready."))
+                .AddScoped<EfOrganizationSharing>()
+                .AddHttpContextAccessor()
+                .AddSingleton<IAuditLog, AuditLogger>()
+                .AddScoped<OrganizationPublications>()
+                .AddSingleton<IMetadataRepository>(_ => repository ??
+                    throw new InvalidOperationException("The web repository is not ready."))));
+            if (routes is not null)
+                builder.ConfigureSilo((_, silo) => silo.ConfigureServices(services => services
+                    .AddSingleton(_ => pilot ?? throw new InvalidOperationException("Member entry is not ready."))
+                    .AddSingleton(_ => MemberCatalogTests.OpeningRoutingTable())
+                    .AddSingleton(RejectExternal<IOutboundHttpClientFactory>())
+                    .AddSingleton(RejectExternal<IEnvelopeCrypto>())));
+            await using var cluster = builder.Build();
+            await cluster.DeployAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            // Only the synthetic runbook transport is supplied by the test.
+            // Space, source, publication and membership commands all go to the same silo.
+            var client = cluster.Client;
+            if (routes is not null)
             {
-                using var response = await account.Client.PostAsJsonAsync("/api/mcp-servers",
-                    new { displayName = SourceName, remoteUrl = $"{SourceUrl}/{path}", authMode = "none" });
-                Assert.Equal(OK, response.StatusCode);
-                var created = await response.Content.ReadFromJsonAsync<JsonElement>();
-                var serverId = created.GetProperty("id").GetString();
-                Assert.False(string.IsNullOrWhiteSpace(serverId));
-                return serverId;
+                var transport = routes.Cluster;
+                client = InvalidationFake<IClusterClient>((method, args) =>
+                {
+                    var isTransport = method.IsGenericMethod &&
+                        method.GetGenericArguments()[0] == typeof(ISpaceMcpAggregatorGrain);
+                    return method.Invoke(isTransport ? transport : cluster.Client, args);
+                });
             }
+            await using var app = await start(cluster: client, pilot: routes is null ? null : ConfigureLiveTeams,
+                beforeEntry: host =>
+                {
+                    repository = host.Services.GetRequiredService<IMetadataRepository>();
+                    database = host.Services.GetRequiredService<IDbContextFactory<KoratDbContext>>();
+                    if (routes is not null) pilot = host.Services.GetRequiredService<MemberEntryPilot>();
+                    host.MapMcpServerEndpoints();
+                });
+            await run(app, clock, cluster.Client, activations);
         }, useSpaceSharingGrain: true, configureServices: services =>
         {
             // Anonymous registration must not fetch the URL or process credentials.
-            services.AddSingleton(InvalidationFake<IOutboundHttpClientFactory>((m, _) =>
-                throw new InvalidOperationException(m.Name)));
-            services.AddSingleton(InvalidationFake<IEnvelopeCrypto>((m, _) =>
-                throw new InvalidOperationException(m.Name)));
+            services.AddSingleton(RejectExternal<IOutboundHttpClientFactory>());
+            services.AddSingleton(RejectExternal<IEnvelopeCrypto>());
             services.AddSingleton<McpOAuthDiscoveryService>();
             services.AddSingleton<McpOAuthClientRegistrar>();
-            services.AddSingleton<SessionTerminator>(_ => throw new InvalidOperationException("Unexpected session teardown."));
+            if (routes is null)
+                services.AddSingleton<SessionTerminator>(_ => throw new InvalidOperationException("Unexpected session teardown."));
+            else
+            {
+                services.AddSingleton(_ => MemberCatalogTests.OpeningRoutingTable());
+                services.AddSingleton<SessionTerminator>();
+            }
         });
+
+    private static T RejectExternal<T>() where T : class =>
+        InvalidationFake<T>((method, _) => throw new InvalidOperationException(method.Name));
 
     private sealed class SourceActivationProbe : IIncomingGrainCallFilter
     {
