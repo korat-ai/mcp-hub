@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Korat.Cloud.Web.Oauth;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -104,11 +105,26 @@ public sealed partial class OrganizationPublicationWebTests
     private sealed class ConsentLog : ILoggerProvider
     {
         private readonly ConcurrentBag<string> lines = new();
+        private sealed record Warning(string Message, bool HasException, KeyValuePair<string, object?>[] Fields);
+        private readonly ConcurrentBag<Warning> issuerWarnings = new();
+
+        internal void AssertOnlyIssuerWarning(string operation, string failureType)
+        {
+            var warning = Assert.Single(issuerWarnings);
+            Assert.False(warning.HasException);
+            Assert.Equal($"Member authorization failed before commit during {operation} ({failureType}).", warning.Message);
+            var fields = warning.Fields.Where(field => field.Key != "{OriginalFormat}").ToArray();
+            Assert.Equal(2, fields.Length);
+            Assert.Contains(fields, field => field.Key == "Operation" && Equals(field.Value, operation));
+            Assert.Contains(fields, field => field.Key == "FailureType" && Equals(field.Value, failureType));
+        }
+
         internal bool Includes(string value) => lines.Any(line => line.Contains(value, StringComparison.Ordinal));
-        public ILogger CreateLogger(string categoryName) => new Recorder(lines);
+        public ILogger CreateLogger(string categoryName) => new Recorder(lines,
+            categoryName == typeof(MemberAuthorizationIssuer).FullName ? issuerWarnings : null);
         public void Dispose() { }
 
-        private sealed class Recorder(ConcurrentBag<string> lines) : ILogger
+        private sealed class Recorder(ConcurrentBag<string> lines, ConcurrentBag<Warning>? warnings) : ILogger
         {
             public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
             public bool IsEnabled(LogLevel level) => level >= LogLevel.Information;
@@ -116,7 +132,11 @@ public sealed partial class OrganizationPublicationWebTests
                 Func<TState, Exception?, string> formatter)
             {
                 if (!IsEnabled(level)) return;
-                lines.Add(formatter(state, exception));
+                var message = formatter(state, exception);
+                lines.Add(message);
+                if (level == LogLevel.Warning && warnings is not null)
+                    warnings.Add(new Warning(message, exception is not null,
+                        (state as IEnumerable<KeyValuePair<string, object?>>)?.ToArray() ?? []));
                 if (exception != null) lines.Add(exception.ToString());
                 if (state is IEnumerable<KeyValuePair<string, object?>> fields)
                     foreach (var field in fields)
