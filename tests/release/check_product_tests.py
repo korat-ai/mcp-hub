@@ -25,6 +25,7 @@ PILOT_WEB_CASES = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
     "PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation",
+    "PilotWebBothEmployeesConfirmTheirOriginalPages",
 )
 MEMBER_IMPACT_CASES = (
     *(("MemberPauseBreaksOnlyDependentPublicationApprovalsEvenAfterResume", f'role: "{role}"')

@@ -217,6 +217,9 @@ class AuthPlanTests(unittest.TestCase):
     def test_pilot_withdrawal_requires_the_exact_fact(self):
         self.assert_required_web_fact("PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation")
 
+    def test_both_open_employee_confirmations_require_the_exact_fact(self):
+        self.assert_required_web_fact("PilotWebBothEmployeesConfirmTheirOriginalPages")
+
     def assert_required_web_fact(self, method):
         fqn = f"{PILOT_WEB_CLASS}.{method}"
         rows = [row for row in self.rows if row["FullyQualifiedName"] == fqn]

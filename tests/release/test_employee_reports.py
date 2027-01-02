@@ -196,6 +196,7 @@ PILOT_WEB_EXPECTED = (
     "PilotWebAnOpenConfirmationSurvivesHostReplacementWithoutReissuingPeerAccess",
     "PilotWebOwnerSeesOneCompletionAfterMissedStopAndInterruptedConfirmation",
     "PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation",
+    "PilotWebBothEmployeesConfirmTheirOriginalPages",
 )
 EMPLOYEE_ROWS = (
     *PILOT_WEB_EXPECTED,
