@@ -2074,6 +2074,23 @@ describe('Freshness across open guides', () => {
     expect(hints.queryByText('korat:mcp')).toBeNull();
     expect(hints.queryByText('offline_access')).toBeNull();
   });
+
+  it.each(['pending', 'approved'] as const)('states the connection limit of each %s request in three languages', async status => {
+    const ordinary = request(status);
+    const renewable = request(status, { id: '44a00000-2222-4111-a111-111111111111', offlineAccess: true });
+    const denied = request('denied', { id: '44a00000-3333-4111-a111-111111111111' });
+    server.use(http.get(requestsPath, () => inbox([ordinary, renewable, denied])));
+    const { user } = renderCatalog();
+    const hints = await selectListing(user);
+    const row = async (id: string) => (await hints.findByTitle(id)).closest('li')!;
+    for (const locale of ['en', 'ru', 'es'] as const) {
+      act(() => setLanguage(locale));
+      const messages = serviceRequestMessages[locale];
+      expect(await row(ordinary.id)).toHaveTextContent(`${messages.connection} ${messages.connectionOnline}`);
+      expect(await row(renewable.id)).toHaveTextContent(`${messages.connection} ${messages.connectionRenewable}`);
+      expect(await row(denied.id)).not.toHaveTextContent(messages.connection);
+    }
+  });
 });
 
 describe('Sent request disclosures across automatic Catalog revalidation (#272)', () => {

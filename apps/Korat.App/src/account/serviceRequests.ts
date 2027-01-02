@@ -153,6 +153,12 @@ export function requestDeadline(row: ServiceRequestDto) {
   return accessUntilRevoked(row) ? Infinity : Date.parse(row.expiresAt);
 }
 
+// How long the app stays connected is separate from the request deadline and the
+// access. It follows from what the app asked for and never promises an endless session.
+export function connectionLimit(row: Pick<ServiceRequestDto, 'offlineAccess'>) {
+  return row.offlineAccess ? 'connectionRenewable' as const : 'connectionOnline' as const;
+}
+
 export function requestStatus(row: ServiceRequestDto, now: number): ServiceRequestStatus {
   return (row.status === 'pending' || row.status === 'approved') && requestDeadline(row) <= now
     ? 'expired' : row.status;

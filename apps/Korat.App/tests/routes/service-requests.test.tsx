@@ -483,6 +483,62 @@ describe('Space owner approval revocation', () => {
     expect(fixture.calls).toEqual([{ id: selected.id, action: 'revoke', body: { accountId: owner, version: selected.version }, csrf: 'synthetic-owner' }]);
   });
 
+  it('explains how long each same-named app stays connected before the owner decides', async () => {
+    const ordinary = request();
+    const renewable = request({
+      id: '44000000-1111-4111-a111-111111111112', version: '55000000-1111-4111-a111-111111111112', offlineAccess: true,
+    });
+    const fixture = renderRequests('received', [ordinary, renewable]);
+    const rows = [
+      { row: ordinary, limit: 'connectionOnline', next: 'connectionOnlineNext' },
+      { row: renewable, limit: 'connectionRenewable', next: 'connectionRenewableNext' },
+    ] as const;
+    for (const { row, limit, next } of rows) {
+      const disclosure = await summary(receivedHeading, row.id);
+      const other = limit === 'connectionOnline' ? 'connectionRenewable' : 'connectionOnline';
+      for (const locale of ['en', 'ru', 'es'] as const) {
+        act(() => setLanguage(locale));
+        const t = serviceRequestMessages[locale];
+        expect(disclosure).toHaveTextContent(`${t.connection}: ${t[limit]}`);
+        expect(disclosure).not.toHaveTextContent(t[other]);
+      }
+      act(() => setLanguage('en'));
+      act(() => disclosure.focus());
+      await fixture.user.keyboard('{Enter}');
+      const approve = within(disclosure.parentElement!).getByRole('button', { name: 'Approve' });
+      act(() => approve.focus());
+      await fixture.user.keyboard('{Enter}');
+      const modal = await screen.findByRole('dialog');
+      for (const locale of ['en', 'ru', 'es'] as const) {
+        act(() => setLanguage(locale));
+        const t = serviceRequestMessages[locale];
+        const view = within(modal);
+        expect(view.getByText(t.connection).nextElementSibling).toHaveTextContent(`${t[limit]} ${t[next]}`);
+        expect(modal).not.toHaveTextContent(t[other]);
+        expect(view.getByText(t.requestReference).nextElementSibling).toHaveTextContent(row.id);
+        expect(view.getByText(t.client).nextElementSibling).toHaveTextContent(row.clientId);
+        expect(view.getByText(t.revision).nextElementSibling).toHaveTextContent(row.revision);
+      }
+      act(() => setLanguage('en'));
+      await fixture.user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    }
+    expect(fixture.calls).toEqual([]);
+  });
+
+  it('keeps the connection limit inside the card when same-named requests ask for the same mode', async () => {
+    const first = request({ offlineAccess: true });
+    const second = request({ id: '44000000-1111-4111-a111-111111111112', offlineAccess: true });
+    renderRequests('sent', [first, second]);
+    const t = serviceRequestMessages.en;
+    for (const row of [first, second]) {
+      const disclosure = await summary(sentHeading, row.id);
+      expect(disclosure).not.toHaveTextContent(t.connectionRenewable);
+      expect(disclosure.parentElement).toHaveTextContent(t.connectionRenewable);
+      expect(disclosure.parentElement).not.toHaveTextContent(t.connectionOnline);
+    }
+  });
+
   it('opens and focuses the exact revoked request after reordering, without another read or decision', async () => {
     const selected = approved();
     const otherService = approved({ id: '44000000-1111-4111-a111-111111111112', name: 'Release notes',

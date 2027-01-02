@@ -153,6 +153,16 @@ servicio, tu participación en el equipo o el registro de la aplicación. Si se
 reinicia el servidor con el mismo registro, se conservan la solicitud y el
 acceso. Si cambia el registro, envía una nueva solicitud desde la aplicación.
 
+La conexión de la aplicación dura menos que el acceso. El formulario indica
+su duración antes de enviar la solicitud. El propietario ve lo mismo en la
+solicitud, en **Conexión de la aplicación**.
+
+- Sin renovación, la conexión dura aproximadamente una hora.
+- Con renovación, no hace falta iniciar sesión cada hora. Tras unas dos
+  semanas sin uso, la conexión termina. Mantén abierta una sola ventana de
+  Codex por perfil de trabajo. Una segunda ventana con el mismo perfil puede
+  cortar la conexión en ambas.
+
 ## Comparte una ficha después de la revisión
 
 Si el acceso del equipo está habilitado, abre **Cuenta → Acceso del equipo**.

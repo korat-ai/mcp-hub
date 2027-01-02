@@ -52,6 +52,8 @@ internal static class MemberConsentPage
             .Where(group => group.Count() == 1)
             .Select(group => group.Key)
             .ToHashSet(StringComparer.Ordinal);
+        // Access and the app's own connection end separately. Never promise an endless sign-in.
+        var connection = consent.RequestsOfflineAccess ? activationCopy.Offline : activationCopy.Online;
         var hasActivation = false;
         for (var index = 0; index < offer.Options.Count; index++)
         {
@@ -61,12 +63,12 @@ internal static class MemberConsentPage
                 option.Existing is { Approved: true, Consumed: false, ActivationKey: { } key } &&
                 !string.IsNullOrWhiteSpace(key) && uniqueActivationKeys!.Contains(key))
             {
-                activation = ActivationForm(index, consent, offer.Account, copy, activationCopy, hiddenFields, csrfField,
-                    activationAttempt, key);
+                activation = ActivationForm(index, consent, offer.Account, copy, activationCopy, connection, hiddenFields,
+                    csrfField, activationAttempt, key);
                 hasActivation = true;
             }
             var row = Publication(option, index, culture, copy, requestAvailable ? request : null, returning,
-                activationCopy, activation);
+                activationCopy, activation, offer.CanReturnToConnect ? connection : null);
             (option.Existing is null ? publications : existingRequests).Add(row);
         }
 
@@ -83,7 +85,7 @@ internal static class MemberConsentPage
                 ? request with { Effect = activationCopy.RequestEffect } : request;
         var choices = showChoices
             ? PublicationChoices(publications, hasExisting ? returning.ChooseAnother : copy.ChoosePublication,
-                copy, requestAvailable ? requestChoices : null)
+                copy, requestAvailable ? requestChoices : null, hasActivation || offer.CanReturnToConnect ? connection : null)
             : "";
         var submit = showChoices ? $$"""
             <button type="submit" name="submit" value="{{(requestAvailable ? "member_request" : "member_confirm")}}" class="primary" aria-describedby="member-effect">{{(requestAvailable ? request.Send : copy.Save)}}</button>
@@ -169,6 +171,21 @@ internal static class MemberConsentPage
             """);
     }
 
+    // The write may have committed without an acknowledgement. Never say that the
+    // request was sent or lost, and never resend it here.
+    public static string UncertainResult(HttpContext ctx, bool send)
+    {
+        var language = WebLanguage.Resolve(ctx.Request);
+        var copy = RequestCopy.For(language);
+        var heading = send ? copy.Uncertain : copy.CancelUncertain;
+        var catalog = send ? $"""<p class="actions"><a href="/app/catalog">{copy.Catalog}</a></p>""" : "";
+        return ConsentDocument.Render(language, heading, $$"""
+            <h1>{{heading}}</h1>
+            <p class="lede">{{(send ? copy.CheckUncertain : copy.CancelEffect)}}</p>
+            {{catalog}}
+            """);
+    }
+
     // A lost callback and an uncertain commit look the same to the browser.
     // Never claim success or failure here or invite a blind form resubmission.
     public static string CheckConnection(HttpContext ctx)
@@ -212,7 +229,8 @@ internal static class MemberConsentPage
         </section>
         """;
 
-    private static string PublicationChoices(List<string> rows, string legend, Copy copy, RequestCopy? request) => $$"""
+    private static string PublicationChoices(List<string> rows, string legend, Copy copy, RequestCopy? request,
+        string? connection) => $$"""
         <fieldset aria-describedby="publication-hint request-permissions-note">
           <legend>{{legend}}</legend>
           <p id="publication-hint" class="hint">{{request?.ChoiceHint ?? copy.ChoiceHint}}</p>
@@ -221,11 +239,13 @@ internal static class MemberConsentPage
         <div id="member-effect" class="effect">
           <p><strong>{{request?.Summary ?? copy.MemberEffect}}</strong></p>
           <p>{{request?.Effect ?? copy.OwnerApproval}}</p>
+          {{(request is null || connection is null ? "" : $"<p>{connection}</p>")}}
         </div>
         """;
 
     private static string Publication(MemberConsentOption option, int index, CultureInfo culture, Copy copy,
-        RequestCopy? request, ExistingRequestCopy returning, ActivationCopy activationCopy, string activation)
+        RequestCopy? request, ExistingRequestCopy returning, ActivationCopy activationCopy, string activation,
+        string? connection)
     {
         var mode = option.Mode switch
         {
@@ -262,6 +282,9 @@ internal static class MemberConsentPage
                 : existing.Approved ? returning.Approved : returning.Pending;
             var expiryId = activation.Length > 0 ? $" id=\"{id}-expiry\"" : "";
             var checkApp = consumed ? $"""<p class="request-expiry">{activationCopy.CheckApp} {activationCopy.Reconnect}</p>""" : "";
+            // The confirmation form already explains the connection next to its button.
+            var limits = consumed || activation.Length > 0 || connection is null
+                ? "" : $"""<p class="request-expiry">{connection}</p>""";
             var expiry = existing.ExpiresAt == MemberActivation.UntilRevoked
                 ? activationCopy.UntilRevoked
                 : $"{returning.Expires} {UtcTime(existing.ExpiresAt, culture, requestExpiry: true)}";
@@ -270,6 +293,7 @@ internal static class MemberConsentPage
                   {{details}}
                   <p class="request-status"><strong>{{statusText}}</strong></p>
                   <p class="request-expiry"{{expiryId}}>{{expiry}}</p>
+                  {{limits}}
                   {{activation}}
                   {{checkApp}}
                 </li>
@@ -288,11 +312,10 @@ internal static class MemberConsentPage
     }
 
     private static string ActivationForm(int index, KoratAuthorizeEndpoints.ConsentRequestContext consent, string account,
-        Copy copy, ActivationCopy activation, string hiddenFields, string csrfField, string attempt, string key)
+        Copy copy, ActivationCopy activation, string connection, string hiddenFields, string csrfField, string attempt,
+        string key)
     {
         var id = $"publication-{index}";
-        // Access and the app's own connection end separately. Never promise an endless sign-in.
-        var renewal = consent.RequestsOfflineAccess ? activation.Offline : activation.Online;
         return $$"""
             <form id="{{id}}-activation" class="activation" method="post" action="/connect/authorize" autocomplete="off">
               {{hiddenFields}}
@@ -304,7 +327,7 @@ internal static class MemberConsentPage
                 <div><dt>{{copy.Account}}</dt><dd><bdi>{{Encode(account)}}</bdi></dd></div>
               </dl>
               <p id="{{id}}-effect">{{activation.Effect}}</p>
-              <p class="activation-offline" id="{{id}}-renewal">{{renewal}}</p>
+              <p class="activation-offline" id="{{id}}-renewal">{{connection}}</p>
               <div class="actions">
                 <button type="submit" name="submit" value="member_activate" class="primary"
                   aria-labelledby="{{id}}-connect {{id}}-name {{id}}-org {{id}}-space {{id}}-ref {{id}}-request-ref"
@@ -452,7 +475,8 @@ internal static class MemberConsentPage
     private sealed record RequestCopy(
         string RegisteredOnly, string CallbackNumber, string ChoiceHint, string Owner, string Revision, string Summary, string Effect,
         string CatalogEffect,
-        string Send, string Sent, string Pending, string Conflict, string CheckBeforeRetry, string Catalog)
+        string Send, string Sent, string Pending, string Conflict, string CheckBeforeRetry, string Catalog,
+        string Uncertain, string CheckUncertain, string CancelUncertain, string CancelEffect)
     {
         public static RequestCopy For(string language) => language switch
         {
@@ -470,7 +494,11 @@ internal static class MemberConsentPage
                 Pending: "У владельца пространства есть 24 часа с момента отправки. Подключение пока недоступно.",
                 Conflict: "Новый запрос не отправлен",
                 CheckBeforeRetry: "Сначала проверьте статус в каталоге. Если действующего запроса нет, начните заново из приложения.",
-                Catalog: "Проверить статус в каталоге"),
+                Catalog: "Проверить статус в каталоге",
+                Uncertain: "Не удалось подтвердить отправку",
+                CheckUncertain: "Запрос мог сохраниться. Сначала проверьте его статус в каталоге. Если действующего запроса нет, начните заново из приложения.",
+                CancelUncertain: "Не удалось подтвердить отмену",
+                CancelEffect: "Эта попытка не подключит приложение. Вкладку можно закрыть."),
             WebLanguage.Spanish => new(
                 RegisteredOnly: "Para consultar al propietario, la aplicación debe ser pública y estar registrada de antemano con esta URL de retorno exacta. Aquí solo puedes guardar tu consentimiento.",
                 CallbackNumber: "Número de URL de retorno",
@@ -485,7 +513,11 @@ internal static class MemberConsentPage
                 Pending: "El propietario del espacio tiene 24 horas desde el envío. La conexión aún no está disponible.",
                 Conflict: "No se envió una nueva solicitud",
                 CheckBeforeRetry: "Consulta el estado en el catálogo. Si no hay ninguna solicitud activa, vuelve a empezar en la aplicación.",
-                Catalog: "Consultar el estado en el catálogo"),
+                Catalog: "Consultar el estado en el catálogo",
+                Uncertain: "No se pudo confirmar el envío",
+                CheckUncertain: "Es posible que la solicitud se haya guardado. Consulta primero su estado en el catálogo. Si no hay ninguna solicitud activa, vuelve a empezar en la aplicación.",
+                CancelUncertain: "No se pudo confirmar la cancelación",
+                CancelEffect: "Este intento no conectará la aplicación. Puedes cerrar esta pestaña."),
             _ => new(
                 RegisteredOnly: "Owner review requires a pre-registered public app with this exact callback URL. Here you can only save consent.",
                 CallbackNumber: "Callback number",
@@ -500,7 +532,11 @@ internal static class MemberConsentPage
                 Pending: "The Space owner has 24 hours from submission. Connection is not available yet.",
                 Conflict: "No new request sent",
                 CheckBeforeRetry: "Check the catalog first. If there is no active request, start again in the app.",
-                Catalog: "Check status in the catalog"),
+                Catalog: "Check status in the catalog",
+                Uncertain: "Could not confirm that the request was sent",
+                CheckUncertain: "The request may have been saved. Check its status in the catalog first. If there is no active request, start again in the app.",
+                CancelUncertain: "Could not confirm the cancellation",
+                CancelEffect: "This attempt won’t connect the app. You can close this tab."),
         };
     }
 

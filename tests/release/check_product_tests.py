@@ -36,6 +36,7 @@ PUBLICATION_ACTOR_CASES = (
     "ConsentActor_ReactivationAndWriteFailurePreserveAttemptOutcome",
     "ConsentActor_LostReplyDoesNotDuplicateOrIssueAccess",
     "ConsentActor_LostCommitConfirmationReloadsDecision",
+    "ConsentActor_LostCancelReplyDoesNotMentionASentRequestOrChangeEarlierOnes",
     "ConsentActor_WithdrawalAfterDisplayPreventsSubmission",
 )
 MEMBER_IMPACT_CASES = (

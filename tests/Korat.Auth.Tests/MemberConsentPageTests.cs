@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.RegularExpressions;
 using Korat.Cloud.Web;
 using Korat.Cloud.Web.Oauth;
+using Korat.Persistence;
 using Microsoft.AspNetCore.Http;
 using OpenIddict.EntityFrameworkCore.Models;
 
@@ -291,6 +292,86 @@ public sealed class MemberConsentPageTests
         Assert.Contains("href=\"/app/catalog\"", check);
         Assert.DoesNotContain("<form", check);
         Assert.DoesNotContain("https://", check);
+    }
+
+    [Theory]
+    [InlineData("en", "The app didn’t ask to stay connected. The connection lasts about an hour.",
+        "the app can renew its connection without you", "24 hours", "Confirmed access lasts until it is revoked.")]
+    [InlineData("ru", "Приложение не запросило продление подключения. Подключение действует около часа",
+        "оно продлевает подключение без вашего участия", "24 часа", "Подтверждённый доступ действует до отзыва.")]
+    [InlineData("es", "La aplicación no ha pedido mantener la conexión. La conexión dura aproximadamente una hora",
+        "la aplicación puede renovar la conexión", "24 horas", "El acceso confirmado dura hasta que se revoque.")]
+    public void ConnectionLimitsAreShownBeforeSendingAndWhileWaiting(
+        string language, string online, string renewable, string deadline, string access)
+    {
+        var waiting = ReviewablePublication with { Key = null, Existing = new(FirstRequestId, false, RequestDeadline) };
+        var used = waiting with { Existing = new(SecondRequestId, true, MemberActivation.UntilRevoked, Consumed: true) };
+        foreach (var offline in new[] { false, true })
+        {
+            var consent = Consent() with { RequestsOfflineAccess = offline };
+            string Page(MemberConsentOffer offer) =>
+                MemberConsentPage.Render(Context(language), consent, offer, OAuthFields, Antiforgery);
+            void AssertLimit(string part)
+            {
+                Assert.Contains(offline ? renewable : online, part);
+                Assert.DoesNotContain(offline ? online : renewable, part);
+            }
+
+            var offer = new MemberConsentOffer("attempt", "Employee", [ReviewablePublication, waiting, used],
+                MemberRequestMode.Available, CanReturnToConnect: true);
+            var html = Page(offer);
+            // The button announces the whole block, including the three different limits.
+            Assert.Contains("""value="member_request" class="primary" aria-describedby="member-effect">""", html);
+            var effect = Assert.Single(Regex.Matches(html, """<div id="member-effect" class="effect">(.*?)</div>""",
+                RegexOptions.Singleline)).Value;
+            AssertLimit(effect);
+            Assert.Contains(deadline, effect);
+            Assert.Contains(access, effect);
+            var rows = Regex.Matches(html, """<li [^>]*data-request-status="([^"]+)">.*?</li>""", RegexOptions.Singleline);
+            Assert.Equal(["pending", "consumed"], rows.Select(row => row.Groups[1].Value));
+            AssertLimit(rows[0].Value);
+            Assert.DoesNotContain(online, rows[1].Value);
+            Assert.DoesNotContain(renewable, rows[1].Value);
+
+            // No promise where an approval cannot connect the app yet, or only a receipt is saved.
+            foreach (var other in new[]
+            {
+                Page(offer with { CanReturnToConnect = false }),
+                Page(offer with { Options = [ReviewablePublication], RequestMode = MemberRequestMode.ReceiptOnly }),
+            })
+            {
+                Assert.DoesNotContain(online, other);
+                Assert.DoesNotContain(renewable, other);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("en", "Could not confirm that the request was sent", "The request may have been saved.",
+        "Could not confirm the cancellation", "This attempt won’t connect the app.")]
+    [InlineData("ru", "Не удалось подтвердить отправку", "Запрос мог сохраниться.",
+        "Не удалось подтвердить отмену", "Эта попытка не подключит приложение.")]
+    [InlineData("es", "No se pudo confirmar el envío", "Es posible que la solicitud se haya guardado.",
+        "No se pudo confirmar la cancelación", "Este intento no conectará la aplicación.")]
+    public void UncertainResultsPointToTheCatalogOnlyForASentRequest(
+        string language, string send, string maySave, string cancel, string cancelEffect)
+    {
+        var sent = MemberConsentPage.UncertainResult(Context(language), send: true);
+        Assert.Contains($"<h1>{send}</h1>", sent);
+        Assert.Contains(maySave, sent);
+        Assert.Single(Regex.Matches(sent, """<a href="/app/catalog">[^<]+</a>"""));
+        var cancelled = MemberConsentPage.UncertainResult(Context(language), send: false);
+        Assert.Contains($"<h1>{cancel}</h1>", cancelled);
+        Assert.Contains(cancelEffect, cancelled);
+        Assert.DoesNotContain(send, cancelled);
+        Assert.DoesNotContain(maySave, cancelled);
+        foreach (var html in new[] { sent, cancelled })
+        {
+            Assert.Contains($"""<html lang="{language}">""", html);
+            Assert.DoesNotContain("<form", html);
+            Assert.DoesNotContain("<script", html);
+            Assert.DoesNotContain("http-equiv=\"refresh\"", html);
+        }
     }
 
     [Theory]

@@ -45,8 +45,13 @@ Each employee has a separate publication, request and confirmation.
   the employee revokes it. It also ends when the publication is withdrawn, the
   service or the app registration changes, the assignment is closed or the
   employee leaves the organization.
-- **The app's connection** is separate from the access. See
-  [when the app was not used for a long time](#when-the-app-was-not-used-for-a-long-time).
+- **The app's connection** is separate from the access. Without
+  `offline_access` it lasts about an hour. With it, the app can renew the
+  connection without signing in every hour. The consent form says which one
+  applies before the employee sends the request. The owner sees the same
+  under **App connection** in the request and in the decision dialog. See
+  [when the app was not used for a long time](#when-the-app-was-not-used-for-a-long-time)
+  and [one running app per work profile](#run-one-codex-per-work-profile).
 
 ### Follow the path from a new organization
 
@@ -118,6 +123,19 @@ position about an hour after it connected.
 
 Withdraw a request only when its app can no longer connect. Withdrawing ends
 the access of a working app at once.
+
+### Run one Codex per work profile
+
+This applies when the app renews its connection. Two Codex windows that use
+the same `CODEX_HOME` share one saved sign-in. Each renewal replaces the
+saved key, and a second window may still hold the old one. When it presents
+that key, Hub cannot tell it from a stolen one and ends the connection for
+both windows. The access is still there, but a new connection needs a new
+request and the owner's approval.
+
+Close Codex before starting it again with the same work profile. Personal
+profiles use their own directory and are not affected. Without renewal a
+second window does not end the connection, which still lasts about an hour.
 
 ### Check that a second team leaves the first one connected
 
@@ -492,6 +510,8 @@ prompt with your work account.
 ```sh
 env CODEX_HOME="$HOME/Work Codex" codex mcp login work_catalog
 ```
+
+Keep [one Codex running](#run-one-codex-per-work-profile) with this directory.
 
 After approval, repeat the login command with the same directory. Reuse
 your `env CODEX_HOME=…` prefix when starting Codex CLI for the

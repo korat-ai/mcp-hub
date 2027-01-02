@@ -300,7 +300,10 @@ internal sealed partial class MemberConsentWorkflow(
         catch (SharingRejected rejection)
         {
             if (rejection.Reason == SharingFailure.Busy)
-                return Unavailable(ctx, StatusCodes.Status503ServiceUnavailable);
+                return send || !confirm
+                    ? Results.Content(MemberConsentPage.UncertainResult(ctx, send), "text/html; charset=utf-8",
+                        statusCode: StatusCodes.Status503ServiceUnavailable)
+                    : Unavailable(ctx, StatusCodes.Status503ServiceUnavailable);
             if (send && rejection.Reason == SharingFailure.Conflict)
                 return Results.Content(MemberConsentPage.RequestResult(ctx, false), "text/html; charset=utf-8",
                     statusCode: StatusCodes.Status409Conflict);
