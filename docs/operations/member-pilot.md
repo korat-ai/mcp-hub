@@ -6,7 +6,22 @@ read-only runbook.
 Keep the pilot disabled elsewhere. Use one public test app and separate
 browser profiles for the Space owner, reviewer and each employee.
 
-## Four separate decisions
+The guide describes the shared pre-release branch. Builds from `main` include
+team sharing and access requests but cannot connect an employee's app.
+
+- [Connect a team](#connect-a-team-on-a-running-hub) is the path for owners,
+  reviewers and employees. It uses only the product.
+- [Prepare an installation limited to one service](#prepare-an-installation-limited-to-one-service)
+  is separate work for the installation operator. In the current build the
+  last step of the team path is available only there.
+
+## Connect a team on a running Hub
+
+Sign-in, team sharing, access requests and the public app are set up once for
+the whole installation. After that, creating an organization and connecting
+people should need no restart, file change or help from the operator.
+
+### Four separate decisions
 
 An employee gets access only after all four, in this order. Each one is
 recorded separately and none of them implies the next.
@@ -24,24 +39,40 @@ nor the confirmation extends it, and access issued from the request ends no
 later than that deadline. Two requests sent at different times have
 different deadlines.
 
-### What works without a restart today
+### Follow the path from a new organization
 
-On a running installation with team sharing and requests enabled, an owner
-can create an organization on their Space, invite colleagues, and have a
-service reviewed and requested. The owner can approve those requests too.
-The service must be an anonymous HTTPS source. A local server also needs a
-record from the installation operator. See [source identity](reviewed-services.md#source-identity).
+For two employees you need at least three people. When the owner publishes,
+the two employees can review each other's publications. Nobody can review a
+publication meant for themselves. A single employee also needs a separate
+reviewer. The steps are the same.
 
-Confirmation is narrower. It is available only for the one service version
-named in the [pilot settings](#check-the-proposed-settings-before-enabling-entry),
-which are read at startup. Another employee can join that same service
-without a restart. A request for a different service or organization can be
-approved, but the app cannot confirm it.
+1. **Everyone** signs in with a work account. Each colleague copies their
+   account ID in **Account → Team sharing** and gives it to the owner.
+2. **The owner** opens the same page, chooses the Space, creates the
+   organization and invites each colleague. The colleagues accept. See
+   [the assignment walkthrough](organization-sharing.md#walk-through-one-assignment).
+3. **The owner** adds the service to that Space. Use an anonymous HTTPS
+   source. A local server also needs a record from the installation operator.
+   See [source identity](reviewed-services.md#source-identity).
+4. **The owner** assigns the publisher, reviewer and recipient for each
+   employee. The publisher submits and **the reviewer** approves. See
+   [the review steps](reviewed-services.md#trial-with-three-separate-accounts).
+5. **Each employee** opens the service in **Catalog → Shared with you**,
+   follows **How to request access** and sends a request from the app.
+6. **The owner** checks and approves each request separately.
+7. **Each employee** returns to the same app with the same settings, confirms
+   their own request and checks a read.
 
-Do not move the pilot settings to another team while the first one is
-connected. That ends the first team's access. Connecting several teams on
-one running Hub is tracked in
+Steps 1 to 6 work in the current build on a running Hub. Step 7 works only
+for the one service version named in the
+[settings read at startup](#check-the-proposed-settings-before-enabling-entry).
+Another employee can join that same service without a restart. A request for
+another service or organization can be approved, but the app cannot confirm
+it. Opening step 7 to every team is tracked in
 [#630](https://github.com/korat-ai/mcp-hub/issues/630).
+
+Do not move those settings to another team while the first one is connected.
+That ends the first team's access.
 
 ### If a request expired or was withdrawn
 
@@ -61,7 +92,34 @@ review first.
 Only the affected employee repeats these steps. The colleague keeps their
 own request, deadline and connection.
 
-## Prepare and enable
+### Check that a second team leaves the first one connected
+
+This is a requirement for the version that includes
+[#630](https://github.com/korat-ai/mcp-hub/issues/630). The current build
+cannot pass it, because the second team stops at step 7. Use synthetic
+accounts and one Hub process for the whole check.
+
+1. Record when the Hub process started. Connect the owner and two employees
+   of the first team. Each reads the
+   [synthetic runbook](../../sdks/conformance/runbooks-v1.json) in their own app.
+2. Take a second organization through all seven steps. After each step,
+   repeat the three reads in the apps that are already open. Nobody in the
+   first team should have to sign in or confirm again.
+3. Check that the first team's requests and deadlines are unchanged. Each
+   owner sees only their own requests. Each employee sees only their own
+   organization's service in the catalog and in the consent form.
+4. Revoke one employee in the first team. Their next read must fail. The
+   colleague, the owner and the second team keep reading without
+   reconnecting.
+5. Confirm that the Hub process is still the one from step 1. A replaced
+   process makes the result invalid, even if every read succeeded.
+
+Record reads from the installed app separately from automated tests.
+
+## Prepare an installation limited to one service
+
+This is work for the installation operator. It connects employees to one
+reviewed service version. It is not a way to add another team.
 
 ### Prepare the installation with employee entry off
 
@@ -249,9 +307,6 @@ start with [Verify both roles](#verify-both-roles-and-the-mcp-result).
    replace only that request.
 
 ### Enable on the prepared installation
-
-These steps enable the pilot for its one configured service. They are not a
-way to add another team.
 
 Use the approved restart procedure for the **same image and database**.
 If the release process only offers a fresh install, stop. Repeating it
