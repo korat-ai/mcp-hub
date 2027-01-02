@@ -85,8 +85,12 @@ internal sealed class MemberEntryPilot
             (organization == fixedTarget.OrganizationId && space == fixedTarget.SpaceId &&
              server == fixedTarget.ServerId && revision == fixedTarget.SourceRevision));
 
+    /// <summary>Whether employees can connect with this exact app and return address.</summary>
+    internal bool Accepts(string clientId, string redirectDigest) =>
+        clientId == ClientId && redirectDigest == RedirectDigest;
+
     internal bool Includes(MemberServiceRequest request) =>
-        request.ClientId == ClientId && request.RedirectDigest == RedirectDigest &&
+        Accepts(request.ClientId, request.RedirectDigest) &&
         Includes(request.OrganizationId, request.SpaceId, request.ServerId, request.SourceRevision);
 
     public override string ToString() => nameof(MemberEntryPilot);

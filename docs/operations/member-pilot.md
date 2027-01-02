@@ -118,11 +118,11 @@ position about an hour after it connected.
 1. Try a read in the app first. If it works, change nothing.
 2. If the app asks to connect again, start from the same app with the same
    settings and sign in. The form says that the approval has already been used.
-3. Withdraw that request in **Catalog → Your service requests**. Then send a
-   new one from the app. The owner approves it and the employee confirms it.
-
-Withdraw a request only when its app can no longer connect. Withdrawing ends
-the access of a working app at once.
+3. Withdraw that request in **Catalog → Your service requests**, but only when
+   the app can no longer connect. Withdrawing ends the access of a working app
+   at once, and a used approval does not mean that its connection is lost.
+4. Send a new request from the app. The owner approves it and the employee
+   confirms it.
 
 ### Run one Codex per work profile
 
