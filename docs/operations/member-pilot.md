@@ -35,11 +35,18 @@ them implies the next.
 | Confirm | The same employee | A new attempt from the same app | Records the confirmation and sends the app a one-time code. The app cannot read yet. |
 | Exchange the code | The app, automatically | In the app, right after the confirmation | Gives the app access. Hub's confirmation record does not show that this succeeded. A read needs its own check. |
 
-Each employee has a separate publication, request and confirmation. A
-request lasts 24 hours from its own submission. Neither the owner's approval
-nor the confirmation extends it, and access issued from the request ends no
-later than that deadline. Two requests sent at different times have
-different deadlines.
+Each employee has a separate publication, request and confirmation.
+
+- **The request** waits 24 hours from its own submission. The owner has to
+  approve it and the employee has to confirm it within that time. The
+  approval does not extend it. Two requests sent at different times have
+  different deadlines.
+- **The access** has no end date. Once confirmed, it lasts until the owner or
+  the employee revokes it. It also ends when the publication is withdrawn, the
+  service or the app registration changes, the assignment is closed or the
+  employee leaves the organization.
+- **The app's connection** is separate from the access. See
+  [when the app was not used for a long time](#when-the-app-was-not-used-for-a-long-time).
 
 ### Follow the path from a new organization
 
@@ -93,7 +100,24 @@ review first.
 4. Return to the app and confirm within 24 hours of the new submission.
 
 Only the affected employee repeats these steps. The colleague keeps their
-own request, deadline and connection.
+own request, access and connection.
+
+### When the app was not used for a long time
+
+An app that requested `offline_access` renews its connection by itself while
+it is in use. After about 14 days without use the connection ends. The access
+is still there, but one approval can be confirmed only once, so the app cannot
+pick it up again. An app that did not request `offline_access` is in the same
+position about an hour after it connected.
+
+1. Try a read in the app first. If it works, change nothing.
+2. If the app asks to connect again, start from the same app with the same
+   settings and sign in. The form says that the approval has already been used.
+3. Withdraw that request in **Catalog → Your service requests**. Then send a
+   new one from the app. The owner approves it and the employee confirms it.
+
+Withdraw a request only when its app can no longer connect. Withdrawing ends
+the access of a working app at once.
 
 ### Check that a second team leaves the first one connected
 
@@ -579,7 +603,7 @@ again under the same name must require a new selection.
    requests**, check the employee, app, publication reference, reviewed revision
    and deadline. Approve the request. Both accounts should see the instruction
    for the employee to return to the app. Approval alone produces no code or
-   session. The deadline remains 24 hours from submission.
+   session. The deadline to confirm remains 24 hours from submission.
    Reopen the employee's listing. Match the app ID and request reference.
    Open **Resume in this app** and copy the configured shared address.
    Check the original callback number (if shown), resource and scopes in **View
@@ -598,7 +622,8 @@ again under the same name must require a new selection.
    separately. Reload **Catalog** and find the confirmation under **Your
    service requests**. Open **View service**, even if the service is filtered
    out. Check that **View request** has focus for the same application and
-   reference. It should take you back to that request with the same deadline.
+   reference. It should take you back to that request. In place of the
+   deadline, both accounts should now see that access lasts until it is revoked.
    The confirmed request must offer no resume or copy action. In a separate
    case, withdraw it in another tab before opening **View service**. Check
    that the old shortcut shows a notice and leaves the instructions closed.

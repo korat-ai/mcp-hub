@@ -126,6 +126,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Equal(1, await db.Set<MemberActivation>().Where(a => a.Id == original.Id)
                 .ExecuteUpdateAsync(update => update.SetProperty(a => a.PathExpiresAt, deadline)));
         }
+        else await DateIssuedAccessAsync(db);
         var token = db.Add(new OpenIddictEntityFrameworkCoreToken
         {
             Id = Guid.NewGuid().ToString(), Subject = member.Identity.User.ToString(),

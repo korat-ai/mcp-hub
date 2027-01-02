@@ -8,6 +8,10 @@ namespace Korat.Persistence;
 // OpenIddict identifiers are historical references, never cascading keys.
 public sealed class MemberActivation
 {
+    // Confirmed access has no calendar deadline. Its request still has one.
+    // Access confirmed by an earlier version ends together with its request.
+    public static readonly DateTimeOffset UntilRevoked = DateTimeOffset.MaxValue;
+
     public Guid Id { get; init; } = Guid.NewGuid();
     public Guid RequestId { get; init; }
     public Guid ApprovedVersion { get; init; }
@@ -24,6 +28,9 @@ public sealed class MemberActivation
     public string? RevocationReason { get; set; }
     public DateTimeOffset? InvalidationCompletedAt { get; set; }
     public Guid Version { get; set; } = Guid.NewGuid();
+
+    public bool LastsAsIssued(MemberServiceRequest request) =>
+        ExpiresAt == UntilRevoked || ExpiresAt == request.ExpiresAt;
 
     internal static void Configure(ModelBuilder model)
     {

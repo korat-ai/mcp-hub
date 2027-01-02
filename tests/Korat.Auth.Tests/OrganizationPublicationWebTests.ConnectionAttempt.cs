@@ -169,6 +169,7 @@ public sealed partial class OrganizationPublicationWebTests
 
             // Expire the independent approval before a worker can change its stored status.
             // An old opening remains present and the grant is still active in storage.
+            await DateIssuedAccessAsync(db);
             clock.Now = otherApproval.ExpiresAt;
             using var currentOwner = await SignInAsync(reader, "owner");
             using var currentPeer = await SignInAsync(reader, "peer");

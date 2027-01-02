@@ -86,7 +86,7 @@ public sealed partial class OrganizationPublicationWebTests
                 surviving = await ConnectAsync(enabled, colleague, kept, peerAssignment);
                 Assert.NotEqual(previous.Activation.GrantId, surviving.Activation.GrantId);
                 await AssertPairAsync(enabled, manager, member, colleague,
-                    target with { Confirmation = "confirmed" }, kept with { Confirmation = "confirmed" }, enabled: true);
+                    target with { Confirmation = "confirmed", AccessUntilRevoked = true }, kept with { Confirmation = "confirmed", AccessUntilRevoked = true }, enabled: true);
                 AssertNoClusterCalls(enabled);
             }
 
@@ -99,7 +99,10 @@ public sealed partial class OrganizationPublicationWebTests
                 using var colleague = await SignInAsync(off, "peer");
                 using var memberBrowser = ConsentBrowser(off, member);
                 using var colleagueBrowser = ConsentBrowser(off, colleague);
-                await AssertPairAsync(off, manager, member, colleague, target, kept, enabled: false);
+                // Turning the entry off does not end access which is already confirmed.
+                bool? lasting = alreadyConfirmed ? true : null;
+                await AssertPairAsync(off, manager, member, colleague,
+                    target with { AccessUntilRevoked = lasting }, kept with { AccessUntilRevoked = lasting }, enabled: false);
                 await NoConfirmationAsync(memberBrowser, target);
                 await NoConfirmationAsync(colleagueBrowser, kept);
                 Assert.Equivalent(original, await requests.SingleAsync(r => r.Id == target.Id), strict: true);
@@ -114,7 +117,8 @@ public sealed partial class OrganizationPublicationWebTests
                 {
                     Version = withdrawn.Version, Status = "withdrawn", WithdrawalCheck = withdrawn.WithdrawalCheck
                 }, withdrawn);
-                await AssertPairAsync(off, manager, member, colleague, withdrawn, kept, enabled: false);
+                await AssertPairAsync(off, manager, member, colleague, withdrawn,
+                    kept with { AccessUntilRevoked = lasting }, enabled: false);
                 Assert.Equal(Conflict, await ActOnRequestAsync(manager, target, "revoke"));
                 await AssertOwnerRevokedRequestAsync(db, original, manager, revokedAt);
                 await AssertPeerStorageAsync();
@@ -135,7 +139,11 @@ public sealed partial class OrganizationPublicationWebTests
             using var currentBrowser = ConsentBrowser(resumed, currentEmployee);
             Assert.Equal((reviewer.Id, reviewer.PrivateSpaceId), (currentReviewer.Id, currentReviewer.PrivateSpaceId));
             await AssertPairAsync(resumed, currentOwner, currentEmployee, currentPeer, withdrawn,
-                kept with { Confirmation = alreadyConfirmed ? "confirmed" : "returnToApp" }, enabled: true);
+                kept with
+                {
+                    Confirmation = alreadyConfirmed ? "confirmed" : "returnToApp",
+                    AccessUntilRevoked = alreadyConfirmed ? true : null
+                }, enabled: true);
             AssertUnmatchedRequest(await NoConfirmationAsync(currentBrowser, target), target.Id, kept.Id);
             // Retry using the current version as well as the stale approval used during the pause.
             Assert.Equal(Conflict, await ActOnRequestAsync(currentOwner, withdrawn, "revoke"));
@@ -154,7 +162,7 @@ public sealed partial class OrganizationPublicationWebTests
                 surviving = await ConnectAsync(resumed, currentPeer, kept, peerAssignment);
             }
             await AssertPairAsync(resumed, currentOwner, currentEmployee, currentPeer, withdrawn,
-                kept with { Confirmation = "confirmed" }, enabled: true);
+                kept with { Confirmation = "confirmed", AccessUntilRevoked = true }, enabled: true);
             Assert.Equal(ownerAuthorization, await ValidateRenewalOwnerAsync(resumed, currentOwner, AdmissionResource, ownerTokens.Access!));
             Assert.Equal(ownerFamily, await ReadRenewalFamilyIdsAsync(resumed, ownerAuthorization));
             Assert.Equivalent(registration, await db.Set<OpenIddictEntityFrameworkCoreApplication>().AsNoTracking().SingleAsync(), strict: true);

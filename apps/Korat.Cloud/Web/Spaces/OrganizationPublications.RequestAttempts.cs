@@ -32,7 +32,8 @@ internal sealed partial class OrganizationPublications
                          where ids.Contains(a.RequestId) && a.Id != Guid.Empty && a.Version != Guid.Empty &&
                              a.ApprovedVersion == r.Version && a.AccountId == r.EmployeeId &&
                              a.AssignmentId == r.AssignmentId && a.MemberGeneration == r.MemberGeneration &&
-                             a.ExpiresAt == r.ExpiresAt && a.PathExpiresAt > readAt && a.ExpiresAt > readAt &&
+                             (a.ExpiresAt == MemberActivation.UntilRevoked || a.ExpiresAt == r.ExpiresAt) &&
+                             a.PathExpiresAt > readAt && a.ExpiresAt > readAt &&
                              a.IssuedAt >= r.DecidedAt && a.IssuedAt <= readAt && a.RevokedAt == null &&
                              a.RevocationReason == null && a.InvalidationCompletedAt == null &&
                              g.MemberActivationId == a.Id && g.Status == GrantStatus.Active &&

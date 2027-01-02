@@ -256,7 +256,7 @@ internal sealed class MemberToolRetirement(IDbContextFactory<KoratDbContext> dat
         CROSS JOIN LATERAL (SELECT (
             o."OrganizationId" = r."OrganizationId" AND c."OrganizationId" = r."OrganizationId"
             AND a."AccountId" = r."EmployeeId" AND a."AssignmentId" = r."AssignmentId"
-            AND a."MemberGeneration" = r."MemberGeneration" AND a."ExpiresAt" = r."ExpiresAt"
+            AND a."MemberGeneration" = r."MemberGeneration" AND a."ExpiresAt" IN (r."ExpiresAt", 'infinity')
             AND c."Approved" AND c."DecidedAt" = a."IssuedAt"
             AND c."AccountId" = r."EmployeeId" AND c."LoginId" = r."EmployeeLoginId"
             AND c."SpaceId" = r."SpaceId" AND c."BindingId" = r."BindingId"

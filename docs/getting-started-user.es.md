@@ -141,14 +141,17 @@ no sustituye automáticamente a la que ya se confirmó.
 En la aplicación, busca la herramienta prevista, realiza una consulta de
 solo lectura autorizada y comprueba el resultado. Si funciona, no hace falta
 otra solicitud. Si se cortó la conexión, vuelve a conectarte con los mismos
-ajustes. Solo si la aplicación no recibió la confirmación y sigues sin poder
-conectarte, retira esa solicitud y envía una nueva desde la aplicación.
-El propietario del Espacio deberá aprobarla.
+ajustes. Solo si la aplicación no puede volver a conectarse, por ejemplo porque
+no recibió la confirmación o llevaba mucho tiempo sin usarse, retira esa
+solicitud y envía una nueva desde la aplicación. El propietario del Espacio
+deberá aprobarla.
 
-La solicitud y su aprobación caducan 24 horas después del envío. Si se
-reinicia el servidor con el mismo registro, la solicitud conserva su fecha
-límite original. Si cambia el registro, envía una nueva solicitud desde
-la aplicación.
+La solicitud y su aprobación esperan 24 horas desde el envío. Confirma el
+acceso en la aplicación dentro de ese plazo. El acceso confirmado no tiene fecha
+de fin. Dura hasta que lo revoquéis tú o el propietario, o hasta que cambie el
+servicio, tu participación en el equipo o el registro de la aplicación. Si se
+reinicia el servidor con el mismo registro, se conservan la solicitud y el
+acceso. Si cambia el registro, envía una nueva solicitud desde la aplicación.
 
 ## Comparte una ficha después de la revisión
 

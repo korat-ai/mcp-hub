@@ -27,7 +27,7 @@ internal sealed partial class OrganizationPublications
                       AND r."EmployeeId" = i."RecipientId" AND r."EmployeeLoginId" = i."RecipientLoginId"
                       AND r."MemberGeneration" = i."MemberGeneration" AND a."AccountId" = r."EmployeeId"
                       AND a."MemberGeneration" = r."MemberGeneration", false) AS "Linked",
-                   COALESCE(a."ExpiresAt" = r."ExpiresAt"
+                   COALESCE(a."ExpiresAt" IN (r."ExpiresAt", 'infinity')
                       AND c."Approved" AND c."AccountId" = a."AccountId" AND c."LoginId" = i."RecipientLoginId"
                       AND c."OrganizationId" = b."OrganizationId" AND c."SpaceId" = b."SpaceId"
                       AND c."BindingId" = b."Id" AND c."AssignmentId" = i."Id"

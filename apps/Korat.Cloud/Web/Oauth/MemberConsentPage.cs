@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using Korat.Cloud.Web.Auth.Security;
+using Korat.Persistence;
 
 namespace Korat.Cloud.Web.Oauth;
 
@@ -260,12 +261,15 @@ internal static class MemberConsentPage
             var statusText = consumed ? activationCopy.Consumed : activation.Length > 0 ? activationCopy.Ready
                 : existing.Approved ? returning.Approved : returning.Pending;
             var expiryId = activation.Length > 0 ? $" id=\"{id}-expiry\"" : "";
-            var checkApp = consumed ? $"""<p class="request-expiry">{activationCopy.CheckApp}</p>""" : "";
+            var checkApp = consumed ? $"""<p class="request-expiry">{activationCopy.CheckApp} {activationCopy.Reconnect}</p>""" : "";
+            var expiry = existing.ExpiresAt == MemberActivation.UntilRevoked
+                ? activationCopy.UntilRevoked
+                : $"{returning.Expires} {UtcTime(existing.ExpiresAt, culture, requestExpiry: true)}";
             return $$"""
                 <li class="existing-request" data-request-status="{{status}}">
                   {{details}}
                   <p class="request-status"><strong>{{statusText}}</strong></p>
-                  <p class="request-expiry"{{expiryId}}>{{returning.Expires}} {{UtcTime(existing.ExpiresAt, culture, requestExpiry: true)}}</p>
+                  <p class="request-expiry"{{expiryId}}>{{expiry}}</p>
                   {{activation}}
                   {{checkApp}}
                 </li>
@@ -287,10 +291,8 @@ internal static class MemberConsentPage
         Copy copy, ActivationCopy activation, string hiddenFields, string csrfField, string attempt, string key)
     {
         var id = $"publication-{index}";
-        var offlineId = consent.RequestsOfflineAccess ? $" {id}-offline" : "";
-        var offline = consent.RequestsOfflineAccess
-            ? $$"""<p class="activation-offline" id="{{id}}-offline">{{activation.Offline}}</p>"""
-            : "";
+        // Access and the app's own connection end separately. Never promise an endless sign-in.
+        var renewal = consent.RequestsOfflineAccess ? activation.Offline : activation.Online;
         return $$"""
             <form id="{{id}}-activation" class="activation" method="post" action="/connect/authorize" autocomplete="off">
               {{hiddenFields}}
@@ -302,11 +304,11 @@ internal static class MemberConsentPage
                 <div><dt>{{copy.Account}}</dt><dd><bdi>{{Encode(account)}}</bdi></dd></div>
               </dl>
               <p id="{{id}}-effect">{{activation.Effect}}</p>
-              {{offline}}
+              <p class="activation-offline" id="{{id}}-renewal">{{renewal}}</p>
               <div class="actions">
                 <button type="submit" name="submit" value="member_activate" class="primary"
                   aria-labelledby="{{id}}-connect {{id}}-name {{id}}-org {{id}}-space {{id}}-ref {{id}}-request-ref"
-                  aria-describedby="{{id}}-identity {{id}}-expiry {{id}}-effect{{offlineId}}"><span id="{{id}}-connect">{{activation.Connect}}</span></button>
+                  aria-describedby="{{id}}-identity {{id}}-expiry {{id}}-effect {{id}}-renewal"><span id="{{id}}-connect">{{activation.Connect}}</span></button>
               </div>
             </form>
             """;
@@ -396,7 +398,8 @@ internal static class MemberConsentPage
     }
 
     private sealed record ActivationCopy(
-        string Ready, string Consumed, string CheckApp, string Effect, string Offline, string Connect, string RequestEffect,
+        string Ready, string Consumed, string CheckApp, string Reconnect, string UntilRevoked, string Effect,
+        string Offline, string Online, string Connect, string RequestEffect,
         string SingleService, string CheckHeading, string CheckBeforeRetry)
     {
         public static ActivationCopy For(string language) => language switch
@@ -405,35 +408,44 @@ internal static class MemberConsentPage
                 Ready: "Одобрено. Можно подключить.",
                 Consumed: "Это одобрение уже использовано.",
                 CheckApp: "Проверьте подключение в приложении.",
-                Effect: "Подтвердите доступ приложения к MCP-инструментам этого сервиса до указанного срока. Затем проверьте подключение в приложении.",
-                Offline: "Приложение может продлевать доступ без вашего участия до того же срока.",
+                Reconnect: "Если всё работает, ничего делать не нужно. Если приложение не может подключиться снова, отзовите эту заявку в каталоге и отправьте новую из приложения. Её должен одобрить владелец.",
+                UntilRevoked: "Доступ действует до отзыва.",
+                Effect: "Подтвердите доступ приложения к MCP-инструментам этого сервиса. Доступ действует до отзыва. Затем проверьте подключение в приложении.",
+                Offline: "Пока приложением пользуются, оно продлевает подключение без вашего участия. Примерно после двух недель без использования понадобятся новая заявка и решение владельца.",
+                Online: "Приложение не запросило продление подключения. Подключение действует около часа, затем понадобятся новая заявка и решение владельца.",
                 Connect: "Подключить",
                 SingleService: "Вы даёте приложению доступ только к выбранному сервису. Для каждого сервиса нужно отдельное подтверждение.",
                 CheckHeading: "Проверьте подключение",
                 CheckBeforeRetry: "Возможно, вы уже подтвердили доступ в другой вкладке. Сначала проверьте подключение в приложении и статус заявки в каталоге. Если одобрение использовано, а подключения нет, отзовите заявку в каталоге и отправьте новую из приложения.",
-                RequestEffect: "Заявка действует 24 часа с момента отправки. После одобрения снова начните подключение из того же приложения и подтвердите доступ. Статус можно проверить в каталоге."),
+                RequestEffect: "Заявка действует 24 часа с момента отправки. После одобрения за это же время снова начните подключение из того же приложения и подтвердите доступ. Подтверждённый доступ действует до отзыва. Статус можно проверить в каталоге."),
             WebLanguage.Spanish => new(
                 Ready: "Aprobada. Ya puedes conectar el servicio.",
                 Consumed: "Esta aprobación ya se utilizó.",
                 CheckApp: "Comprueba la conexión en la aplicación.",
-                Effect: "Confirma el acceso de la aplicación a las herramientas MCP de este servicio hasta la fecha y hora indicadas. Después, comprueba la conexión en la aplicación.",
-                Offline: "La aplicación puede renovar el acceso hasta esa fecha y hora sin que tengas que iniciar sesión de nuevo.",
+                Reconnect: "Si funciona, no tienes que hacer nada. Si la aplicación no puede volver a conectarse, retira esta solicitud en el catálogo y envía otra desde la aplicación. El propietario debe aprobarla.",
+                UntilRevoked: "El acceso dura hasta que se revoque.",
+                Effect: "Confirma el acceso de la aplicación a las herramientas MCP de este servicio. El acceso dura hasta que se revoque. Después, comprueba la conexión en la aplicación.",
+                Offline: "Mientras se use, la aplicación puede renovar la conexión sin que tengas que iniciar sesión de nuevo. Tras unas dos semanas sin uso, necesitará una nueva solicitud y la aprobación del propietario.",
+                Online: "La aplicación no ha pedido mantener la conexión. La conexión dura aproximadamente una hora; después necesitará una nueva solicitud y la aprobación del propietario.",
                 Connect: "Conectar",
                 SingleService: "La aplicación solo podrá acceder al servicio que elijas. Confirma cada servicio por separado.",
                 CheckHeading: "Comprueba la conexión",
                 CheckBeforeRetry: "Es posible que ya hayas confirmado el acceso en otra pestaña. Comprueba la conexión en la aplicación y el estado de la solicitud en el catálogo. Si ya se usó la aprobación y no hay conexión, retira la solicitud en el catálogo y envía otra desde la aplicación.",
-                RequestEffect: "La solicitud vence 24 horas después de enviarla. Cuando el propietario la apruebe, vuelve a iniciar la conexión desde la misma aplicación y confirma el acceso. Consulta el estado en el catálogo."),
+                RequestEffect: "La solicitud vence 24 horas después de enviarla. Cuando el propietario la apruebe, vuelve a iniciar la conexión desde la misma aplicación y confirma el acceso dentro de ese plazo. El acceso confirmado dura hasta que se revoque. Consulta el estado en el catálogo."),
             _ => new(
                 Ready: "Approved. Ready to connect.",
                 Consumed: "This approval has already been used.",
                 CheckApp: "Check the connection in your app.",
-                Effect: "Confirm access to this service’s MCP tools for this app, up to the deadline shown. Then check the connection in your app.",
-                Offline: "The app can renew access without you until the same deadline.",
+                Reconnect: "If it works, you don’t need to do anything. If the app can’t reconnect, withdraw this request in the catalog and send a new one from the app. The owner must approve it.",
+                UntilRevoked: "Access lasts until it is revoked.",
+                Effect: "Confirm access to this service’s MCP tools for this app. Access lasts until it is revoked. Then check the connection in your app.",
+                Offline: "While it is in use, the app can renew its connection without you. After about two weeks without use, it needs a new request and the owner’s approval.",
+                Online: "The app didn’t ask to stay connected. The connection lasts about an hour. After that, it needs a new request and the owner’s approval.",
                 Connect: "Connect",
                 SingleService: "The app gets access only to the service you choose. Confirm each service separately.",
                 CheckHeading: "Check your connection",
                 CheckBeforeRetry: "You may have already confirmed access in another tab. Check the connection in the app and the request status in the catalog. If the approval was used but there’s no connection, withdraw the request in the catalog and send a new one from the app.",
-                RequestEffect: "The request expires 24 hours after you send it. If the owner approves it, you’ll still need to confirm access. Start the connection again from the same app. Check the status in the catalog."),
+                RequestEffect: "The request expires 24 hours after you send it. If the owner approves it, start the connection again from the same app and confirm access within that time. Confirmed access lasts until it is revoked. Check the status in the catalog."),
         };
     }
 

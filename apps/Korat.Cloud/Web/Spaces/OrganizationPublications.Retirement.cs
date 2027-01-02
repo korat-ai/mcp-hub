@@ -136,7 +136,7 @@ internal sealed partial class OrganizationPublications
         if (request.Status != "approved" || request.Version != activation.ApprovedVersion ||
             request.Id != activation.RequestId || activation.RevokedAt != null || activation.AccountId != request.EmployeeId ||
             activation.AssignmentId != request.AssignmentId || activation.MemberGeneration != request.MemberGeneration ||
-            activation.ExpiresAt != request.ExpiresAt || activation.IssuedAt > now)
+            !activation.LastsAsIssued(request) || activation.IssuedAt > now)
             throw new SharingRejected(Conflict);
 
         var grant = await db.Grants.SingleOrDefaultAsync(g =>

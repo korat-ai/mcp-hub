@@ -93,6 +93,7 @@ public sealed partial class OrganizationPublicationWebTests
             await CloseRegisteredAssignmentAsync(owner, assignment);
             var claim = await PendingAssignmentScanAsync(reader, original.Id);
             await using var db = Database(reader);
+            await DateIssuedAccessAsync(db);
             var issued = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == original.Id);
             Assert.True(clock.Now < issued.ExpiresAt);
 

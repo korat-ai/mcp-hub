@@ -77,7 +77,7 @@ public sealed partial class OrganizationPublicationWebTests
             }
             Assert.True(busy.OutsideTransaction.Task.IsCompletedSuccessfully);
             if (stage != "expire") await entry.AssertPeerAsync();
-        }, readerObserver: busy, beforeReaderEntry: app => app.Use(async (context, next) =>
+        }, datedAccess: stage == "expire", readerObserver: busy, beforeReaderEntry: app => app.Use(async (context, next) =>
         {
             if (stage == "cancel" && context.Request.Headers[ActionHttpOutputProbe.Header] == "true")
                 context.RequestAborted = cancellation.Token;

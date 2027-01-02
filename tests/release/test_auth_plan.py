@@ -11,7 +11,9 @@ import xml.etree.ElementTree as ET
 
 from auth_plan import make_plan
 from check_product_tests import AUTH_PROJECT, PILOT_WEB_CLASS, SUITES
-from test_employee_reports import ASSIGNMENT_ROWS, MEMBER_ENTRY, MEMBER_ENTRY_ROWS, MEMBER_PILOT_ROWS, PROFILE, product_rows
+from test_employee_reports import (
+    ASSIGNMENT_ROWS, LASTING_ACCESS_ROWS, MEMBER_ENTRY, MEMBER_ENTRY_ROWS, MEMBER_PILOT_ROWS, PROFILE, product_rows,
+)
 
 
 OTHER = f"{AUTH_PROJECT}.NatsUrlTests"
@@ -111,7 +113,7 @@ class AuthPlanTests(unittest.TestCase):
 
     def test_missing_or_substituted_assignment_scenarios_fail_before_splitting(self):
         sharing = f"{AUTH_PROJECT}.OrganizationSharingWebTests"
-        expected = [f"{PILOT_WEB_CLASS}.{label}" for label in ASSIGNMENT_ROWS]
+        expected = [f"{PILOT_WEB_CLASS}.{label}" for label in (*ASSIGNMENT_ROWS, *LASTING_ACCESS_ROWS)]
         expected.append(f"{sharing}.OwnerAndRecipientKeepPrivateAccountsAndRevokePrecisely")
         expected.extend(f"{sharing}.{method}" for method in (
             "MemberAccessActorSerializesAndRestores",

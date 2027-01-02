@@ -127,13 +127,17 @@ different permissions cannot automatically replace an existing confirmation
 for the same app and service. In the app, check that the expected tool
 appears, then try an approved read and check its result. If it works,
 you don’t need another request. If the connection dropped, reconnect with
-the same settings. Only if the app never received confirmation and still
-can’t reconnect, withdraw that specific request and submit a new one from
-the app. The Space owner must approve it.
+the same settings. Only if the app can’t reconnect, for example because it
+never received confirmation or wasn’t used for a long time, withdraw that
+specific request and submit a new one from the app. The Space owner must
+approve it.
 
-The request and its approval expire 24 hours after submission. A server restart
-with the same registration keeps the original request and deadline. If the
-app registration changes, send a new request from the app.
+The request and its approval wait 24 hours from submission. Confirm access in
+the app within that time. Confirmed access has no end date. It lasts until you
+or the owner revokes it, or until the service, your place in the team or the
+app registration changes. A server restart with the same registration keeps
+the original request and your access. If the app registration changes, send a
+new request from the app.
 
 ## Share a listing for review
 

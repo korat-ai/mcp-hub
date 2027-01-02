@@ -53,7 +53,8 @@ internal sealed partial class OrganizationPublications
                              r.ReviewedVersion != Guid.Empty && r.ReviewedVersion != r.Version &&
                              a.ApprovedVersion != r.ReviewedVersion && a.ApprovedVersion != r.Version &&
                              a.AccountId == r.EmployeeId && a.AssignmentId == r.AssignmentId &&
-                             a.MemberGeneration == r.MemberGeneration && a.ExpiresAt == r.ExpiresAt &&
+                             a.MemberGeneration == r.MemberGeneration &&
+                             (a.ExpiresAt == MemberActivation.UntilRevoked || a.ExpiresAt == r.ExpiresAt) &&
                              r.DecidedAt != null && r.DecidedAt <= a.IssuedAt &&
                              a.RevokedAt != null && a.RevokedAt <= r.WithdrawnAt &&
                              g != null && g.MemberActivationId == a.Id &&

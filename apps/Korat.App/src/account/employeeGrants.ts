@@ -45,7 +45,7 @@ type SnapshotRead =
 const grantFields = [
   'activationId', 'grantId', 'employeeId', 'clientId', 'clientName', 'organizationId',
   'organizationName', 'spaceId', 'spaceName', 'serverId', 'serviceName',
-  'publicationId', 'executionBinding', 'issuedAt', 'expiresAt',
+  'publicationId', 'executionBinding', 'issuedAt',
 ] as const satisfies ReadonlyArray<keyof EmployeeGrant>;
 
 function validGrant(grant: EmployeeGrant): boolean {
@@ -56,7 +56,7 @@ function validGrant(grant: EmployeeGrant): boolean {
     && /^[0-9a-f]{32}$/.test(grant.grantId)
     && (grant.mode === 'anonymousHttp' || grant.mode === 'localProfile')
     && Number.isFinite(Date.parse(grant.issuedAt))
-    && Date.parse(grant.expiresAt) > Date.parse(grant.issuedAt);
+    && (grant.expiresAt === null || Date.parse(grant.expiresAt) > Date.parse(grant.issuedAt));
 }
 
 function copyGrant(value: EmployeeGrant): EmployeeGrant {
@@ -269,7 +269,7 @@ function comparisonOf(
 function matchesRequest(grant: EmployeeGrant, request: ServiceRequestDto) {
   return grant.employeeId === request.employeeId && grant.clientId === request.clientId
     && grant.publicationId === request.publicationId && grant.mode === request.mode
-    && Date.parse(grant.expiresAt) <= Date.parse(request.expiresAt);
+    && (grant.expiresAt === null || Date.parse(grant.expiresAt) <= Date.parse(request.expiresAt));
 }
 
 function snapshotOf(
@@ -315,7 +315,7 @@ function snapshotOf(
   if (!grants.every(validGrant) || new Set(grants.map(grant => grant.grantId)).size !== grants.length) {
     throw new Error('Invalid permission records');
   }
-  const deadline = grants.reduce((time, grant) => Math.min(time, Date.parse(grant.expiresAt)), recheckAt);
+  const deadline = grants.reduce((time, grant) => grant.expiresAt === null ? time : Math.min(time, Date.parse(grant.expiresAt)), recheckAt);
   const actionList = target.kind !== 'page' && 'grant' in response
     ? actionListOf(response.actionList, response.grant, response.checkedAt)
     : unconfirmedActionList;

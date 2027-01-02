@@ -128,6 +128,7 @@ public sealed partial class OrganizationPublicationWebTests
             var issued = await IssueEmployeeGrantAsync(reader, browser, tokenClient, owner, employee, publication);
             await using var db = Database(writer);
             await AssertEmployeeGrantDetailAsync(owner, issued, space, db, clock);
+            if (change == "expiry") await DateIssuedAccessAsync(db);
             var activation = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.Id == issued.Binding.Key.ActivationId);
 
             switch (change)
@@ -361,7 +362,10 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equal(binding.ExecutionBinding.ToString("D"), card.GetProperty("executionBinding").GetString());
         Assert.Equal("anonymousHttp", card.GetProperty("mode").GetString());
         Assert.Equal(activation.IssuedAt, card.GetProperty("issuedAt").GetDateTimeOffset());
-        Assert.Equal(activation.ExpiresAt, card.GetProperty("expiresAt").GetDateTimeOffset());
+        if (activation.ExpiresAt == MemberActivation.UntilRevoked)
+            Assert.Equal(JsonValueKind.Null, card.GetProperty("expiresAt").ValueKind);
+        else
+            Assert.Equal(activation.ExpiresAt, card.GetProperty("expiresAt").GetDateTimeOffset());
         Assert.True(root.GetProperty("recheckAt").GetDateTimeOffset() <= activation.ExpiresAt);
         return card.Clone();
     }

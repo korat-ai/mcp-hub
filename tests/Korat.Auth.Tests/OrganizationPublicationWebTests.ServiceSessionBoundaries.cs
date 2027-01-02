@@ -151,7 +151,7 @@ public sealed partial class OrganizationPublicationWebTests
             await AssertNoSessionBoundaryRouteAsync(receiver, ct);
             Assert.False(await observer.Sessions.AnyAsync(s => s.Id == id.Value, ct));
             Assert.False(await observer.Set<MemberSessionReceipt>().AnyAsync(r => r.SessionId == id.Value, ct));
-        }, pause);
+        }, pause, datedAccess: true);
     }
 
     [Fact]
@@ -179,7 +179,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Null(expiry.AfterCommit);
             Assert.Equal(deadline, fixture.Clock.Now);
             await AssertNoSessionBoundaryRouteAsync(receiver, ct);
-        }, expiry);
+        }, expiry, datedAccess: true);
     }
 
     [Theory]

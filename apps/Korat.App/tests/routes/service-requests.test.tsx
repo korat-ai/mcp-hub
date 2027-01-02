@@ -811,6 +811,41 @@ describe('recorded connection attempt in the request inbox', () => {
     expect(fixture.reads).toHaveBeenCalledTimes(reads);
   });
 
+  it.each([
+    ['sent', sentHeading, 'Withdraw request'], ['received', receivedHeading, 'Revoke approval'],
+  ] as const)('keeps a %s access confirmed until revoked after the request deadline', async (role, heading, action) => {
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    const lasting = request({ status: 'approved', confirmation: 'confirmed', accessUntilRevoked: true,
+      connectionAttemptRecorded: true, canRevokeApproval: true, expiresAt });
+    const dated = request({ id: '44000000-1111-4111-a111-111111111112', name: 'Release notes', status: 'approved',
+      confirmation: 'confirmed', canRevokeApproval: true, expiresAt });
+    const fixture = renderRequests(role, [lasting, dated]);
+    const row = await summary(heading, lasting.id);
+    const earlier = await summary(heading, dated.id);
+    await fixture.user.click(row);
+    const card = within(row.parentElement!);
+    for (const locale of ['ru', 'es', 'en'] as const) {
+      act(() => setLanguage(locale));
+      const label = card.getByText(serviceRequestMessages[locale].expiresAt).nextElementSibling!;
+      expect(label).toHaveTextContent(serviceRequestMessages[locale].accessUntilRevoked);
+      expect(label.querySelector('time')).toBeNull();
+    }
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(expiresAt) + 30 * 86_400_000);
+    await waitFor(() => expect(earlier).toHaveTextContent('Expired'), { timeout: 2_000 });
+    expect(row).not.toHaveTextContent('Expired');
+    expect(row).toHaveTextContent(confirmationRecorded);
+    expect(card.getByRole('button', { name: action })).toBeVisible();
+  });
+
+  it('ignores an unlimited access flag on a request that is not approved', async () => {
+    const row = request({ accessUntilRevoked: true });
+    renderRequests('sent', [row]);
+    const card = await summary(sentHeading, row.id);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(row.expiresAt));
+    await waitFor(() => expect(card).toHaveTextContent('Expired'), { timeout: 2_000 });
+  });
+
   it('suppresses the sent attempt after withdrawal even if the inbox returns the old approval', async () => {
     const row = request({ status: 'approved', confirmation: 'confirmed', connectionAttemptRecorded: true });
     const fixture = renderRequests('sent', [row]);
@@ -1433,7 +1468,7 @@ describe('employee and owner service requests', () => {
     act(() => approve.focus());
     await fixture.user.keyboard('{Enter}');
     const modal = await screen.findByRole('dialog', { name: 'Approve the request for Runbooks?' });
-    expect(modal).toHaveAccessibleDescription('This records your approval. The employee can see your decision in their service requests.');
+    expect(modal).toHaveAccessibleDescription('This records your approval. The employee can see your decision in their service requests. Once they confirm access in the app, it lasts until it is revoked.');
     expect(within(modal).getByText('Request reference').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).queryByText(first.id)).not.toBeInTheDocument();
     expect(within(modal).getByText(second.revision)).toBeVisible();
@@ -1448,7 +1483,7 @@ describe('employee and owner service requests', () => {
 
     act(() => setLanguage('ru'));
     expect(screen.getByRole('dialog', { name: 'Одобрить запрос к сервису «Runbooks»?' })).toBe(modal);
-    expect(modal).toHaveAccessibleDescription('Одобрение сохранится. Сотрудник увидит ваше решение в списке своих запросов.');
+    expect(modal).toHaveAccessibleDescription('Одобрение сохранится. Сотрудник увидит ваше решение в списке своих запросов. Когда он подтвердит доступ в приложении, доступ будет действовать до отзыва.');
     expect(within(modal).getByText('Идентификатор запроса').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).getByRole('button', { name: 'Одобрить' })).toBe(confirm);
     expect(within(modal).getByText('Номер адреса возврата').nextElementSibling).toHaveTextContent('2');
@@ -1456,7 +1491,7 @@ describe('employee and owner service requests', () => {
     expect(confirm).toHaveFocus();
     act(() => setLanguage('es'));
     expect(screen.getByRole('dialog', { name: '¿Aprobar la solicitud para Runbooks?' })).toBe(modal);
-    expect(modal).toHaveAccessibleDescription('Se guardará tu aprobación. El empleado podrá ver tu decisión en su lista de solicitudes.');
+    expect(modal).toHaveAccessibleDescription('Se guardará tu aprobación. El empleado podrá ver tu decisión en su lista de solicitudes. Cuando confirme el acceso en la aplicación, este durará hasta que se revoque.');
     expect(within(modal).getByText('Referencia de la solicitud').nextElementSibling).toHaveTextContent(second.id);
     expect(within(modal).getByRole('button', { name: 'Aprobar' })).toHaveFocus();
     expect(within(modal).getByText('Número de URL de retorno').nextElementSibling).toHaveTextContent('2');

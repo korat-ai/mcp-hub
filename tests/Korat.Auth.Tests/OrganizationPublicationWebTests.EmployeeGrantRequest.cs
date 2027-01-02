@@ -85,6 +85,7 @@ public sealed partial class OrganizationPublicationWebTests
             var publication = await PrepareEmployeeGrantPublicationAsync(writer, owner, reviewer, employee, space);
             var issued = await IssueEmployeeGrantAsync(reader, browser, tokenClient, owner, employee, publication);
             await using var db = Database(reader);
+            await DateIssuedAccessAsync(db);
             var activation = await db.Set<MemberActivation>().AsNoTracking().SingleAsync(a => a.RequestId == issued.Request.Id);
             Assert.Equal(issued.Request.ExpiresAt, activation.ExpiresAt);
 

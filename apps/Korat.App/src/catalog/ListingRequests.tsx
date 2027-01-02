@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type Ref } from 'react';
-import { canReviewChangedRequest, connectionAttemptHint, confirmsWithdrawal, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalCheckMessage, withdrawalReceiptFor } from '@/account/serviceRequests';
+import { accessUntilRevoked, canReviewChangedRequest, connectionAttemptHint, confirmsWithdrawal, requestDeadline, requestHint, requestStatus, requestsForListing, sameRequestDetails, sameNavigationRequest, withdrawalCheckMessage, withdrawalReceiptFor } from '@/account/serviceRequests';
 import type { SentRequestState } from '@/account/serviceRequests';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { AccessReviewTime } from '@/components/domain/AccessReviewTime';
@@ -253,7 +253,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, registrationChanged, i
               <div className="min-w-0">
                 <dt className="inline text-muted-foreground">{requests.expiresAt}</dt>{' '}
                 <dd className="inline wrap-anywhere">
-                  <AccessReviewTime value={row.expiresAt} />
+                  {accessUntilRevoked(row) ? requests.accessUntilRevoked : <AccessReviewTime value={row.expiresAt} />}
                 </dd>
               </div>
               <div id={requestDescriptionId} className="min-w-0">
@@ -280,7 +280,7 @@ function ListingRequestRows({ rows, now, onOpen, listing, registrationChanged, i
             )}
             {canExpandConfirmed && (
               <ConfirmedGuide key={JSON.stringify([listing.accountId, listing.id, listing.revision, row.id, row.version,
-                row.clientId, endpoint, row.expiresAt])} describedBy={describedBy} expiresAt={Date.parse(row.expiresAt)}
+                row.clientId, endpoint, row.expiresAt])} describedBy={describedBy} expiresAt={requestDeadline(row)}
                 onGuideAction={onGuideAction} />
             )}
             {canResume && (

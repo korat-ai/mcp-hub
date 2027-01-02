@@ -159,6 +159,21 @@ OWNER_RECOVERY_EXPECTED = {
         '(change: "definition")', '(change: "replacement")', '(change: "profile")', '(change: "invalidated")',
     ),
 }
+LASTING_ACCESS_EXPECTED = {
+    "ConfirmedAccessOutlivesItsRequestButALateConfirmationIsRefused": ("(inTime: True)", "(inTime: False)"),
+    "AccessUsedForAMonthEndsOnlyForThePersonWhoseApprovalIsRevoked": ('(by: "owner")', '(by: "employee")'),
+    "AccessSurvivesAMonthWithoutUseButTheAppNeedsANewApproval": ("",),
+    "AccessUntilRevokedStillEndsWithWhatItWasApprovedFor": (
+        '(change: "publication withdrawn")', '(change: "service changed")', '(change: "assignment closed")',
+        '(change: "member paused")', '(change: "registration changed")',
+    ),
+    "ARepeatedRequestOrAnOldCommandCannotReplaceOrRestoreLastingAccess": ("",),
+    "TheExpirySweepEndsDatedAccessAndLeavesLastingAccessToItsOwner": (
+        "(revokedFirst: False)", "(revokedFirst: True)",
+    ),
+}
+LASTING_ACCESS_ROWS = tuple(method + suffix for method, suffixes in LASTING_ACCESS_EXPECTED.items()
+                            for suffix in suffixes)
 ASSIGNMENT_EXPECTED = {
     "PublicationActorSerializesAssignmentsAndRestoresReview": ("",),
     "PublicationActorRollsBackFailedAudit": ("",),
@@ -247,6 +262,7 @@ EMPLOYEE_ROWS = (
     *MEMBER_PILOT_ROWS,
     *(method + suffix for method, suffixes in OWNER_RECOVERY_EXPECTED.items() for suffix in suffixes),
     *ASSIGNMENT_ROWS,
+    *LASTING_ACCESS_ROWS,
     *(method + suffix for method, suffixes in OWNER_REVOCATION_EXPECTED.items() for suffix in suffixes),
     *(method + suffix for method, suffixes in COMPLETION_RESPONSE_EXPECTED.items() for suffix in suffixes),
     *(method + suffix for method in (QUEUED_WORKER, QUEUED_SCHEDULED) for suffix in QUEUED_SUFFIXES),
@@ -278,6 +294,7 @@ def product_rows(name):
                                         or method in REQUEST_CASES or method in MEMBER_PILOT_EXPECTED
                                         or method in OWNER_RECOVERY_EXPECTED
                                         or method in ASSIGNMENT_EXPECTED
+                                        or method in LASTING_ACCESS_EXPECTED
                                         or method in OWNER_REVOCATION_EXPECTED
                                         or method in COMPLETION_RESPONSE_EXPECTED
                                         or method in (QUEUED_WORKER, QUEUED_SCHEDULED, WITHDRAWAL, IMPACT)):

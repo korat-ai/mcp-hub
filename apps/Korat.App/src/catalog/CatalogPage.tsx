@@ -5,7 +5,7 @@ import { LibraryBig, RefreshCw, Search, X } from 'lucide-react';
 import { useMe } from '@/account/hooks';
 import { normalizeAccountId } from '@/account/organizationSharing';
 import { ServiceRequestsSection } from '@/account/ServiceRequestsSection';
-import { canReviewChangedRequest, sameNavigationRequest, sameRequestDetails, serviceRequestsKey, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
+import { canReviewChangedRequest, requestDeadline, sameNavigationRequest, sameRequestDetails, serviceRequestsKey, withdrawalReceiptFor, withdrawalReceiptsKey } from '@/account/serviceRequests';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatMessage, useLocale, useMessages } from '@/i18n';
@@ -470,7 +470,7 @@ function CatalogForAccount({ accountId, checkingAccount, accountPaused, onRefres
       const fresh = await rereadCatalog();
       if (!mountedRef.current || !instructionsActive.current) return;
       const receipt = withdrawalReceiptFor(client.getQueryData<readonly ServiceRequestDto[]>(withdrawalReceiptsKey(accountId)), request);
-      const entry = fresh.kind === 'ready' && (receipt || (resume && shortcut.observed) || Date.parse(original.expiresAt) > Date.now())
+      const entry = fresh.kind === 'ready' && (receipt || (resume && shortcut.observed) || requestDeadline(original) > Date.now())
         ? entryForRequest(catalogEntries(fresh.data), original) : undefined;
       if (!entry) {
         setInstructionsFailed(true);

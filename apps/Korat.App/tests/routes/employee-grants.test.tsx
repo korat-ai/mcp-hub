@@ -53,7 +53,7 @@ function serviceRequest(item: EmployeeGrant, overrides: Partial<ServiceRequestDt
     organizationName: item.organizationName, spaceName: item.spaceName, publicationId: item.publicationId,
     revision: 'cc000000-1111-4111-a111-111111111111', name: item.serviceName, mode: item.mode,
     resource: 'https://example.test/mcp/synthetic', offlineAccess: false, approvedAt: item.issuedAt,
-    submittedAt: item.issuedAt, expiresAt: item.expiresAt, ...overrides,
+    submittedAt: item.issuedAt, expiresAt: item.expiresAt ?? new Date(Date.now() - 1_000).toISOString(), ...overrides,
   };
 }
 
@@ -517,6 +517,26 @@ describe('received request permission lookup on /grants', () => {
       expectAccessReviewTime(deadline, expiresAt, locale);
     }
     expect(fixture.byRequest).toHaveBeenCalledExactlyOnceWith(owner, request.id);
+  });
+
+  it('checks access that lasts until revoked after its request deadline and shows no date', async () => {
+    const fixture = renderReview();
+    const item = { ...fixture.first, expiresAt: null };
+    const request = serviceRequest(item, { confirmation: 'confirmed', accessUntilRevoked: true });
+    expect(Date.parse(request.expiresAt)).toBeLessThan(Date.now());
+    fixture.requests.push(request);
+    fixture.byRequest.mockImplementation(() => HttpResponse.json({ ...verifiedDetail(item), requestId: request.id }));
+
+    const row = await expandReceivedRequest(fixture, request);
+    await fixture.user.click(row.getByRole('button', { name: checkPermission }));
+    const view = await region();
+    expect(await view.findByText(item.executionBinding)).toBeVisible();
+    for (const locale of ['ru', 'es', 'en'] as const) {
+      act(() => setLanguage(locale));
+      const expiry = view.getByText(employeeGrantMessages[locale].expires).nextElementSibling!;
+      expect(expiry).toHaveTextContent(employeeGrantMessages[locale].untilRevoked);
+      expect(expiry.querySelector('time')).toBeNull();
+    }
   });
 
   it('localizes the check and limits it to current approvals eligible for activation', async () => {

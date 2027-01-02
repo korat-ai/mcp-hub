@@ -19,6 +19,7 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Empty(first.GetServices<IHostedService>().OfType<MemberExpiryService>());
             var command = await ApproveForActivationAsync(db, service, owner, member, consent, clock);
             await CommitActivationAsync(first, member, command);
+            await DateIssuedAccessAsync(db);
             var activation = await db.Set<MemberActivation>().AsNoTracking().SingleAsync();
             await db.Database.ExecuteSqlRawAsync("""
                 ALTER TABLE "AuditEvents" ADD CONSTRAINT "RejectExpiry"
@@ -75,6 +76,7 @@ public sealed partial class OrganizationPublicationWebTests
             };
             await CommitActivationAsync(second, member,
                 await ApproveForActivationAsync(db, service, owner, member, sibling, clock));
+            await DateIssuedAccessAsync(db);
             var rows = await db.Set<MemberActivation>().AsNoTracking().OrderBy(a => a.Id).ToArrayAsync();
             var cursor = new MemberExpiryCursor();
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => service.RetireExpiredActivationsAsync(cursor, 0));
@@ -138,6 +140,7 @@ public sealed partial class OrganizationPublicationWebTests
             var south = await IssueAsync("south", "colleague", "South");
             Assert.NotEqual(north, south);
             await using var db = Database(writer);
+            await DateIssuedAccessAsync(db);
             var rows = await (from a in db.Set<MemberActivation>()
                               join r in db.Set<MemberServiceRequest>() on a.RequestId equals r.Id
                               orderby a.Id

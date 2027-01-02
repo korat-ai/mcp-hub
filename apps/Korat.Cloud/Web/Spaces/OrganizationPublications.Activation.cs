@@ -111,13 +111,13 @@ internal sealed partial class OrganizationPublications
             PublicationId = request.PublicationId, CandidateId = request.CandidateId, Fingerprint = consent.Fingerprint
         };
         var path = await CapturePathAsync(authority, recipient, grant, client,
-            new ClientConsent(client, decision.Revision, request.ExpiresAt), ct);
+            new ClientConsent(client, decision.Revision, MemberActivation.UntilRevoked), ct);
         var activation = new MemberActivation
         {
             RequestId = request.Id, ApprovedVersion = request.Version, ConsentRevision = decision.Revision,
             GrantId = grant.Id.Value, AuthorizationId = Guid.NewGuid().ToString(),
             AssignmentId = path.Id, MemberGeneration = path.Generation, AccountId = client.Session.User.Value,
-            PathExpiresAt = path.ExpiresAt, IssuedAt = issued, ExpiresAt = request.ExpiresAt
+            PathExpiresAt = path.ExpiresAt, IssuedAt = issued, ExpiresAt = MemberActivation.UntilRevoked
         };
         db.Add(decision);
         db.Add(consent.Proof.ForDecision(decision.AttemptId));

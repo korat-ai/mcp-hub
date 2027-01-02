@@ -301,14 +301,16 @@ The catalog URL takes no OAuth parameters.
    candidates in batches in the same repeatable-read snapshot.
 3. [Compare](../../apps/Korat.Cloud/Web/Spaces/OrganizationPublications.Requests.cs)
    the exact current authority, reviewed service, participant bindings and
-   decision. Only a pending or approved request within its original 24 hours
-   can match. Reject ambiguity. Compare the deadline with the clock after
-   the query completes, including when the clock moved backwards during
-   a database wait. Before returning HTML, recheck directory freshness
-   for all participants, SSO proof, attempt and request deadlines. Discard
-   the rendered page if the clock has regressed since the decision check.
-   Reads do not expire, renew, consume or approve a request.
-4. Show the publication reference, original UTC deadline and status.
+   decision. A pending request or an unused approval can match only within its
+   original 24 hours. Once the employee has confirmed it, the same request
+   matches for as long as its access lasts. Reject ambiguity. Compare the
+   deadline with the clock after the query completes, including when the clock
+   moved backwards during a database wait. Before returning HTML, recheck
+   directory freshness for all participants, SSO proof, attempt and the same
+   deadlines. Discard the rendered page if the clock has regressed since the
+   decision check. Reads do not expire, renew, consume or approve a request.
+4. Show the publication reference, status and original UTC deadline. For a
+   confirmed request, say that access lasts until it is revoked.
    For each matched row, show the full request ID from the verified match
    in the same hyphenated format as the employee's request history. A second
    request for the same publication has a different ID. Omit the request
@@ -333,7 +335,7 @@ queue, browser replay evidence and audit history.
 | --- | --- |
 | Browser attempt | Up to five minutes and bounded by the original SSO proof. Only the original browser can submit it. |
 | [MemberServiceRequest](../../src/Korat.Persistence/MemberServiceRequest.cs) | 24 hours from submission, including any approval. Normal logout or form expiry leaves review possible. Each read and decision requires the caller's own current SSO proof. |
-| Activation | An internal transaction binds a fresh decision to one approval. It cannot extend the original 24 hours or the assignment. The browser, exchange and runtime require explicit pilot opt-in on the normal host. |
+| Activation | An internal transaction binds a fresh decision to one approval within the original 24 hours. The access it creates has no end date of its own and lasts until it is revoked. It never outlives the assignment. The browser, exchange and runtime require explicit pilot opt-in on the normal host. |
 
 Pin the employee account and linked login, membership generations, organization,
 Space, binding, assignment, owner identity and administration epoch. Also pin
@@ -443,6 +445,19 @@ permission to publish is involved. See the [operator check](../operations/member
    feature does not revoke a decision. Review validity, retention, queue
    sizing and backup restoration before broader use.
 
+#### Upgrade to access without an end date
+
+Apply [20270102125730_KeepMemberAccessUntilRevoked](../../src/Korat.Persistence/Migrations/20270102125730_KeepMemberAccessUntilRevoked.cs)
+before the new version starts to issue access. It replaces one check
+constraint so that an approved request can be withdrawn after its 24 hours.
+It changes no rows. Running an older version on this schema is not supported.
+Go forward with a fix instead.
+
+The down migration refuses to run while the database holds access without an
+end date or a withdrawal later than 24 hours after submission, including
+records of access already revoked. It changes nothing in that case. Keep the
+schema and the history in place.
+
 ### Internal activation and withdrawal
 
 The [isolated consent host](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.ConsentHost.cs)
@@ -478,7 +493,8 @@ confirm from a fresh attempt in the original application before exchange.
    retires that activation, grant, authorization and associated token metadata
    in one transaction. Only the employee can also present the original
    reviewed version. A late withdrawal cannot affect a new request.
-   A new submission retires an expired matching request. A new activation
+   A new submission retires an expired matching request. It is refused while
+   access confirmed from the earlier request is live. A new activation
    can retire a conflicting expired path, invalidated registration or an
    exact assignment permanently closed before the replacement request.
    A live or ambiguous conflict blocks replacement. Preserve the spent
@@ -494,9 +510,22 @@ and a new request. Never recover a missing binding from the queue.
 
 ### Expire access when the employee is away
 
-Check access at each use. The earlier of the approved request deadline
+Confirmed access has no end date. Its activation stores
+`ExpiresAt` as `infinity`, as an unbounded assignment path already does in
+`PathExpiresAt`. The 24-hour deadline of the request limits only its review
+and confirmation. After that the owner can still revoke the approval and the
+employee can withdraw the request at any time.
+
+An activation that stores the deadline of its request ends with it. Nothing
+extends it. A check accepts exactly these two values. Any other deadline is a
+mismatch and closes access.
+
+Check access at each use. The earlier of the activation deadline
 and the employee assignment deadline ends access, including at equality.
 A short access token can expire while the approval still permits renewal.
+An app with `offline_access` can renew for 14 days after its last renewal.
+After that, or without that scope after one hour, the access is still live but
+the app needs a new request, since an approval is consumed only once.
 The [background worker](../../apps/Korat.Cloud/Maintenance/MemberExpiryService.cs)
 records expired activations even when no one returns to the catalog.
 

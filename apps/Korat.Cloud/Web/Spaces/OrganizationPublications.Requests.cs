@@ -52,7 +52,28 @@ internal sealed partial class OrganizationPublications
                   AND NOT jsonb_exists("Properties"::jsonb, {KoratOAuthConstants.DcrMarkerProperty})))
             """).ToDictionaryAsync(a => a.Id, ct);
 
-    private sealed record RequestCandidates(RequestRegistration Registration, ILookup<Guid, MemberServiceRequest> Requests);
+    private sealed record RequestCandidates(RequestRegistration Registration, ILookup<Guid, MemberServiceRequest> Requests,
+        Dictionary<Guid, DateTimeOffset> Access);
+
+    // The end of each confirmed access which is not yet revoked. This reads dates
+    // only. Every use of the access still checks the complete live binding.
+    private static async Task<Dictionary<Guid, DateTimeOffset>> AccessDeadlinesAsync(
+        KoratDbContext db, Guid[] requestIds, CancellationToken ct)
+    {
+        if (requestIds.Length == 0) return [];
+        var rows = await db.Set<MemberActivation>().AsNoTracking()
+            .Where(a => requestIds.Contains(a.RequestId) && a.RevokedAt == null)
+            .Select(a => new { a.RequestId, a.ExpiresAt, a.PathExpiresAt }).ToListAsync(ct);
+        return rows.ToDictionary(a => a.RequestId, a => a.ExpiresAt < a.PathExpiresAt ? a.ExpiresAt : a.PathExpiresAt);
+    }
+
+    // An unanswered request or unused approval ends after 24 hours. Once the
+    // employee has confirmed it, the same record lasts as long as the access.
+    private static DateTimeOffset HeldUntil(MemberServiceRequest request, DateTimeOffset? access) =>
+        access is { } until && until > request.ExpiresAt ? until : request.ExpiresAt;
+
+    private static DateTimeOffset HeldUntil(MemberServiceRequest request, Dictionary<Guid, DateTimeOffset> access) =>
+        HeldUntil(request, access.TryGetValue(request.Id, out var until) ? until : null);
 
     private static async Task<RequestCandidates> ReadRequestCandidatesAsync(KoratDbContext db, SharingActor caller,
         MemberRequestLookup lookup, Guid[] publicationIds, CancellationToken ct)
@@ -77,30 +98,34 @@ internal sealed partial class OrganizationPublications
             r.RedirectDigest == intent.RedirectDigest && r.OfflineAccess == intent.OfflineAccess &&
             r.RegistrationInvalidatedAt == null &&
             (r.Status == "pending" || r.Status == "approved")).ToListAsync(ct);
-        return new(registration, requests.ToLookup(r => r.PublicationId));
+        var access = await AccessDeadlinesAsync(db,
+            [.. requests.Where(r => r.Status == "approved").Select(r => r.Id)], ct);
+        return new(registration, requests.ToLookup(r => r.PublicationId), access);
     }
 
     // The caller resolves the current recipient and authority before comparing
     // these snapshots. A match describes the existing request and conveys no rights.
     private static MemberRequestMatch? MatchRequest(MemberServiceRequest request, RequestRegistration registration,
-        MemberRequestIntent intent, PublicationAuthority authority, RecipientPublication recipient, DateTimeOffset now)
+        MemberRequestIntent intent, PublicationAuthority authority, RecipientPublication recipient, DateTimeOffset now,
+        DateTimeOffset? access = null)
     {
+        var until = HeldUntil(request, access);
         if (request.Id == Guid.Empty || request.ConsentRevision == Guid.Empty || request.Version == Guid.Empty ||
             request.RegistrationInvalidatedAt != null || request.WithdrawnAt != null ||
             request.Resource != intent.Resource || request.RedirectDigest != intent.RedirectDigest ||
             request.OfflineAccess != intent.OfflineAccess || !registration.Matches(request, out _) ||
             !MatchesPublication(request, authority, recipient) || request.SubmittedAt > now ||
-            request.ExpiresAt <= now || request.ExpiresAt - request.SubmittedAt != TimeSpan.FromHours(24))
+            until <= now || request.ExpiresAt - request.SubmittedAt != TimeSpan.FromHours(24))
             return null;
 
         return request.Status switch
         {
             "pending" when request.DecidedAt == null && request.DecidedBy == null && request.ReviewedVersion == null =>
-                new(request.Id, request.Version, false, request.ExpiresAt),
+                new(request.Id, request.Version, false, until),
             "approved" when request.DecidedBy == authority.Owner.AccountId &&
                 request.DecidedAt is { } decidedAt && decidedAt >= request.SubmittedAt && decidedAt <= now &&
                 request.ReviewedVersion is { } reviewed && reviewed != Guid.Empty && reviewed != request.Version =>
-                new(request.Id, request.Version, true, request.ExpiresAt),
+                new(request.Id, request.Version, true, until),
             _ => null
         };
     }
@@ -150,7 +175,9 @@ internal sealed partial class OrganizationPublications
             r.RegistrationInvalidatedAt == null && (r.Status == "pending" || r.Status == "approved"), ct);
         if (previous != null)
         {
-            if (previous.ExpiresAt > request.SubmittedAt) throw new SharingRejected(Conflict);
+            // A later request from the same app must not end access that is still in use.
+            var access = await AccessDeadlinesAsync(db, [previous.Id], ct);
+            if (HeldUntil(previous, access) > request.SubmittedAt) throw new SharingRejected(Conflict);
             await RetireForRequestAsync(db, chain, previous, mirrors, caller, request.SubmittedAt, "expired", ct);
             previous.Status = "expired";
             previous.Version = Guid.NewGuid();
@@ -197,11 +224,12 @@ internal sealed partial class OrganizationPublications
     }
 
     private static bool CanRevokeApproval(SharingActor caller, MemberServiceRequest request,
-        RequestRegistration registration, PublicationAuthority authority, RecipientPublication selected, DateTimeOffset now)
+        RequestRegistration registration, PublicationAuthority authority, RecipientPublication selected, DateTimeOffset now,
+        DateTimeOffset? access)
     {
         if (request.Status != "approved" || !authority.Owner.Matches(caller) || !authority.IsCurrent(now)) return false;
         var intent = new MemberRequestIntent(request.Resource, request.RedirectDigest, request.OfflineAccess);
-        return ValidIntent(intent) && MatchRequest(request, registration, intent, authority, selected, now) is { Approved: true };
+        return ValidIntent(intent) && MatchRequest(request, registration, intent, authority, selected, now, access) is { Approved: true };
     }
 
     internal Task DecideRequestAsync(SharingActor caller, Guid id, Guid version, string action, CancellationToken ct) =>
@@ -251,12 +279,17 @@ internal sealed partial class OrganizationPublications
                     SELECT "Id" FROM "MemberServiceRequests" WHERE "Id" = {request.Id} FOR UPDATE
                     """, ct);
                 var now = clock.GetUtcNow();
-                if (now < request.SubmittedAt || now >= request.ExpiresAt) throw new SharingRejected(Conflict);
+                // Confirmed access can be withdrawn or revoked on any later day.
+                // The deadline still refuses a late decision or an unused approval.
+                var access = action is "withdraw" or "revoke" && request.Status == "approved"
+                    ? await AccessDeadlinesAsync(db, [request.Id], ct) : [];
+                var until = HeldUntil(request, access);
+                if (now < request.SubmittedAt || now >= until) throw new SharingRejected(Conflict);
                 if (action == "revoke")
                 {
                     // The owner must have seen this approval. A pending version is
                     // valid only for the employee's own withdrawal racing approval.
-                    if (request.Version != version || !CanRevokeApproval(caller, request, registration, authority, selected, now))
+                    if (request.Version != version || !CanRevokeApproval(caller, request, registration, authority, selected, now, until))
                         throw new SharingRejected(Conflict);
                     await RetireOwnerApprovalAsync(db, chain, request, mirrors, caller, now, ct);
                     request.Status = "withdrawn";
@@ -291,7 +324,7 @@ internal sealed partial class OrganizationPublications
                 await db.SaveChangesAsync(ct);
                 await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
                 if (caller.ProofExpiresAt <= clock.GetUtcNow()) throw new SharingRejected(Unauthenticated);
-                if (!authority.IsCurrent() || request.ExpiresAt <= clock.GetUtcNow())
+                if (!authority.IsCurrent() || until <= clock.GetUtcNow())
                     throw new SharingRejected(Conflict);
                 await tx.CommitAsync(ct);
                 break;

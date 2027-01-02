@@ -269,7 +269,7 @@ public sealed partial class OrganizationPublicationWebTests
         Assert.Equivalent(staged.Activation, activation, strict: true);
         Assert.Equal(request.Id, activation.RequestId);
         Assert.Equal(request.Version, activation.ApprovedVersion);
-        Assert.Equal(request.ExpiresAt, activation.ExpiresAt);
+        Assert.Equal(MemberActivation.UntilRevoked, activation.ExpiresAt);
         Assert.True(activation.IssuedAt < activation.ExpiresAt);
         Assert.Equal(request.AssignmentId, activation.AssignmentId);
         Assert.Equal(request.EmployeeId, activation.AccountId);

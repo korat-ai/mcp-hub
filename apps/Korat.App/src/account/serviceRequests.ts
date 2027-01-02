@@ -144,8 +144,17 @@ export function useServiceRequests(accountId: string, enabled: boolean) {
   });
 }
 
+export function accessUntilRevoked(row: ServiceRequestDto) {
+  return row.status === 'approved' && row.accessUntilRevoked === true;
+}
+
+// The request's deadline limits its review and confirmation, not access already confirmed.
+export function requestDeadline(row: ServiceRequestDto) {
+  return accessUntilRevoked(row) ? Infinity : Date.parse(row.expiresAt);
+}
+
 export function requestStatus(row: ServiceRequestDto, now: number): ServiceRequestStatus {
-  return (row.status === 'pending' || row.status === 'approved') && Date.parse(row.expiresAt) <= now
+  return (row.status === 'pending' || row.status === 'approved') && requestDeadline(row) <= now
     ? 'expired' : row.status;
 }
 
