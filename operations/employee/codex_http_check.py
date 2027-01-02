@@ -21,6 +21,7 @@ import runbooks_http
 
 SERVER = "synthetic_runbooks"
 SECOND_SERVER = "synthetic_runbooks_2"
+SERVICE_SLOTS = ("original", "sibling", "south", "fresh")
 VERSION = "codex-cli 0.144.5"
 
 
@@ -232,7 +233,7 @@ class Client:
         self.reader = thread
         self.closed_before_start.clear()
 
-    def rpc(self, method, params, *, tool_reply=reply, while_pending=None):
+    def rpc(self, method, params, *, tool_reply=reply, while_pending=None, regular_reply=reply):
         if "threadId" in params:
             self._bind(params["threadId"])
         self.identifier += 1
@@ -262,7 +263,7 @@ class Client:
                 before_release -= len(line) + 1
                 continue
             require(before_release <= 0, "The held RPC began responding before release.")
-            decode = tool_reply if method == "mcpServer/tool/call" else reply
+            decode = tool_reply if method == "mcpServer/tool/call" else regular_reply
             result = decode(message, request["id"])
             if method == "thread/start":
                 self._bind(result["thread"]["id"])
@@ -307,7 +308,7 @@ class Client:
 
 
 @contextmanager
-def isolated_profile(source, *, reader=None, same_profile=False):
+def isolated_profile(source, *, reader=None, same_profile=False, service_selection=False):
     """Keep one local profile for the lifetime of its temporary HTTP fixture."""
     binary = shutil.which("codex")
     require(sys.platform == "darwin" and binary and Path("/usr/bin/sandbox-exec").is_file(),
@@ -319,7 +320,12 @@ def isolated_profile(source, *, reader=None, same_profile=False):
     if reader in ("marina", "first", "second"):
         require(getattr(source, "reader", None) == reader, "Expected the selected fixture slot.")
     require(not same_profile or reader is None, "Choose a single reader or the paired profile.")
-    entries = ((SERVER, "anna"), (SECOND_SERVER, "boris")) if same_profile else ((SERVER, reader),)
+    if service_selection:
+        require(reader is None and not same_profile, "Choose only the service selection profile.")
+        require(getattr(source, "reader", None) == "original", "Expected the original service slot.")
+        entries = tuple(("synthetic_" + slot, slot) for slot in SERVICE_SLOTS)
+    else:
+        entries = ((SERVER, "anna"), (SECOND_SERVER, "boris")) if same_profile else ((SERVER, reader),)
     servers = ""
     for name, slot in entries:
         servers += f'[mcp_servers.{name}]\nurl = {json.dumps(source.url)}\n'

@@ -334,3 +334,30 @@ If a read or the output sample fails before release, cancellation first
 closes the fixture and then unblocks the held handler with HTTP 503.
 This tests the installed CLI directly with a read-only source. It does
 not test sign-in, reapproval in Hub, or the order of a two-node queue.
+
+## Select one service when two guides have the same title
+
+Run `python3 -IB operations/employee/codex_service_selection.py` from
+the repository root. This uses the three documents from the
+[owner revocation exercise](../../tests/Korat.Auth.Tests/OrganizationPublicationWebTests.OwnerRevocationReads.cs).
+It uses one temporary CLI profile, one thread and one loopback URL.
+Four local connection names represent three existing approvals and a
+possible replacement. Each visible connection has the same read-only
+tool and arguments.
+
+| Step | Connections listing the tool | Explicit calls that must return no document |
+| --- | --- | --- |
+| Initial | original, sibling, south | fresh |
+| After simulated withdrawal | sibling, south | original before and after refresh, fresh |
+| After simulated approval | sibling, south, fresh | original |
+
+The original and South guides have the same title. Check the body and
+marker as well as the new receipt for every read. South must return
+`SYNTHETIC-SOUTH-v1`. The sibling service must return **Release checklist**.
+The replacement must receive a fresh copy of the original guide. Expect
+13 matched HTTP calls, 8 documents and 5 explicit refusals without new
+source reads. A missing tool in the refreshed list alone is insufficient.
+
+The fixture selects documents by local labels. It has no identities or
+authorization server. This check cannot establish access in real
+organizations, perform a Hub withdrawal or confirm automatic refresh.
