@@ -113,6 +113,13 @@ class AuthPlanTests(unittest.TestCase):
         sharing = f"{AUTH_PROJECT}.OrganizationSharingWebTests"
         expected = [f"{PILOT_WEB_CLASS}.{label}" for label in ASSIGNMENT_ROWS]
         expected.append(f"{sharing}.OwnerAndRecipientKeepPrivateAccountsAndRevokePrecisely")
+        expected.extend(f"{sharing}.{method}" for method in (
+            "SpaceSharingActorSerializesOwnerCommandsAndRestoresBinding",
+            "SpaceSharingActorReadsCurrentOwnerAndInvitations",
+            "SpaceSharingActorRollsBackFailedBindingWrites",
+            "SpaceSharingActorReconcilesCommittedBindingAfterLostReply",
+            "SpaceSharingActorRetriesAnUnavailableFirstLoadWithoutDirectWrite",
+        ))
         rows = [r for r in self.rows if r["DisplayName"] in expected]
         self.assertCountEqual([r["DisplayName"] for r in rows], expected)
         for victim in rows:
