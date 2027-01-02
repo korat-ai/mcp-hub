@@ -11,13 +11,34 @@ using static Korat.Persistence.SharingFailure;
 
 namespace Korat.Cloud.Web.Spaces;
 
+// Only durable comparison values are kept across turns. Authority, source
+// identity, directory deadlines and recipient eligibility are transaction-local.
+internal abstract record PublicationStamp;
+internal sealed record AssignmentStamp(Guid BindingId, string? SpaceId) : PublicationStamp;
+internal sealed record ReviewStamp(Guid PublicationId, long? Version, bool Invalidated) : PublicationStamp;
+internal sealed record PublicationReceipt(PublicationStamp Current, bool Replayed);
+
 internal sealed partial class OrganizationPublications(
     IDbContextFactory<KoratDbContext> factory, EfOrganizationSharing sharing,
     TimeProvider clock, IAuditLog audit, MemberEntryPilot? pilot = null,
     MemberToolReviewLimits? reviewLimits = null, MemberToolMaintenanceGate? maintenanceGate = null)
 {
-    public async Task ApplyAsync(SharingActor caller, Guid operationId, string action, Guid? publicationId,
-        AssignPublication? request, CancellationToken ct)
+    internal async Task<PublicationStamp> LoadAssignmentAsync(Guid bindingId, CancellationToken ct) =>
+        new AssignmentStamp(bindingId, await sharing.ReadPublicationSpaceAsync(bindingId, ct));
+
+    internal async Task<PublicationStamp> LoadReviewAsync(Guid publicationId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await db.Set<OrganizationPublication>().AsNoTracking().Where(p => p.Id == publicationId)
+            .Select(p => new ReviewStamp(p.Id, p.Version, p.InvalidatedAt != null)).SingleOrDefaultAsync(ct)
+            ?? new ReviewStamp(publicationId, null, false);
+    }
+
+    // A null receipt asks the actor to reload. It is returned only before
+    // mutation, and never suppresses a previously committed receipt.
+    internal async Task<PublicationReceipt?> ApplyAsync(SharingActor caller, Guid operationId, string action,
+        Guid? publicationId, AssignPublication? request, PublicationStamp expected,
+        (string TraceId, string SourceIp) origin, CancellationToken ct)
     {
         if (operationId == Guid.Empty || publicationId == Guid.Empty)
             throw new SharingRejected(Invalid);
@@ -26,6 +47,7 @@ internal sealed partial class OrganizationPublications(
             new { action, publicationId, caller.LoginId, request })));
 
         Action mirror;
+        PublicationStamp committed;
         for (var attempt = 0; ; attempt++)
         {
             try
@@ -37,7 +59,7 @@ internal sealed partial class OrganizationPublications(
                 if (prior != null)
                 {
                     if (prior.IntentDigest != digest) throw new SharingRejected(Conflict);
-                    return;
+                    return new(expected, Replayed: true);
                 }
 
                 var row = publicationId.HasValue
@@ -50,14 +72,20 @@ internal sealed partial class OrganizationPublications(
                 PublicationAuthority? authority;
                 if (action == "assign" && request != null && row is null)
                 {
+                    if (expected != new AssignmentStamp(bindingId, scope.SpaceId)) return null;
                     row = await AssignAsync(db, caller, scope, request, ct);
                     db.Add(row);
+                    // The binding remains the creation key. The new publication
+                    // has its own independent activation from now on.
+                    committed = expected;
                     authority = null;
                 }
                 else if (row != null && request is null)
                 {
+                    if (expected != new ReviewStamp(row.Id, row.Version, row.InvalidatedAt != null)) return null;
                     authority = await AdvanceAsync(db, caller, scope, row, action, ct);
                     row.Version = checked(row.Version + 1);
+                    committed = new ReviewStamp(row.Id, row.Version, row.InvalidatedAt != null);
                 }
                 else throw new SharingRejected(Invalid);
 
@@ -76,7 +104,7 @@ internal sealed partial class OrganizationPublications(
                     {
                         action, operationId, version = row.Version, bindingId = row.BindingId,
                         sourceRevision = row.SourceRevision, candidateId = row.CandidateId
-                    })), ct);
+                    })), ct, origin);
                 await db.SaveChangesAsync(ct);
                 await sharing.ValidatePublicationCallerAsync(db, caller, false, ct);
                 // Locks can outlast a directory freshness deadline. Withdrawal must
@@ -105,6 +133,7 @@ internal sealed partial class OrganizationPublications(
             }
         }
         mirror();
+        return new(committed, Replayed: false);
     }
 
     private async Task<OrganizationPublication> AssignAsync(KoratDbContext db, SharingActor caller,

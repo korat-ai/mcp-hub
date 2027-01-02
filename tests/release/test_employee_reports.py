@@ -160,6 +160,10 @@ OWNER_RECOVERY_EXPECTED = {
     ),
 }
 ASSIGNMENT_EXPECTED = {
+    "PublicationActorSerializesAssignmentsAndRestoresReview": ("",),
+    "PublicationActorRollsBackFailedAudit": ("",),
+    "PublicationActorKeepsOriginalAuditAfterLostReply": ("",),
+    "PublicationActorChecksCurrentSource": ("",),
     "RegisteredEntryOwnerClosureDropsADelayedReadAndPreservesIndependentSessions": (
         "(fixedUrl: False)", "(fixedUrl: True)",
     ),

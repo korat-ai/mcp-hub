@@ -23,6 +23,16 @@ public sealed record PublicationScope(Guid BindingId, string SpaceId, string Spa
 
 public sealed partial class EfOrganizationSharing
 {
+    // An attachment has a stable id for its lifetime. This projection is only
+    // the actor's expected binding, never proof of ownership or membership.
+    public async Task<string?> ReadPublicationSpaceAsync(Guid bindingId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await db.Set<SharingBinding>().AsNoTracking()
+            .Where(b => b.Id == bindingId && b.DetachedAt == null)
+            .Select(b => b.SpaceId).SingleOrDefaultAsync(ct);
+    }
+
     public Task ValidatePublicationCallerAsync(KoratDbContext db, SharingActor actor, bool forUpdate, CancellationToken ct) =>
         ValidateCallerAsync(db, actor, forUpdate, ct);
 

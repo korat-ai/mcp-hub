@@ -94,6 +94,7 @@ internal sealed class SpaceWebEntry
         builder.Services.AddScoped<EfOrganizationSharing>();
         builder.Services.AddSpaceBindingCommands();
         builder.Services.AddMemberAccessCommands();
+        builder.Services.AddPublicationCommands();
         builder.Services.AddScoped<OrganizationPublications>();
         builder.Services.AddScoped<MemberConsentWorkflow>();
         builder.Services.AddScoped<IAuthResolver, PolymorphicAuthResolver>();

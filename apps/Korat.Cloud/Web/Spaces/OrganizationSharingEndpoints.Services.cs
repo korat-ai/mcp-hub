@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web.Auth;
 using Korat.Cloud.Web.Auth.Options;
 using Korat.Cloud.Web.Oauth;
@@ -7,10 +8,20 @@ using Microsoft.Extensions.Options;
 
 namespace Korat.Cloud.Web.Spaces;
 
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record AssignPublication(Guid AccountId, Guid OperationId, Guid BindingId, string ServerId,
-    Guid SourceRevision, [property: JsonRequired] Guid? PublisherAssignmentId,
-    Guid ReviewerAssignmentId, Guid RecipientAssignmentId, Guid? ProfileRevision = null);
+[GenerateSerializer, JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record AssignPublication(
+    [property: Id(0)] Guid AccountId,
+    [property: Id(1)] Guid OperationId,
+    [property: Id(2)] Guid BindingId,
+    [property: Id(3)] string ServerId,
+    [property: Id(4)] Guid SourceRevision,
+    [property: Id(5), JsonRequired] Guid? PublisherAssignmentId,
+    [property: Id(6)] Guid ReviewerAssignmentId,
+    [property: Id(7)] Guid RecipientAssignmentId,
+    [property: Id(8)] Guid? ProfileRevision = null)
+{
+    public override string ToString() => nameof(AssignPublication);
+}
 
 internal static partial class OrganizationSharingEndpoints
 {
@@ -91,8 +102,11 @@ internal static partial class OrganizationSharingEndpoints
     {
         var caller = Caller(ctx);
         if (caller.Identity.User.Value != accountId) return Results.Conflict();
-        await ctx.RequestServices.GetRequiredService<OrganizationPublications>()
-            .ApplyAsync(caller, operationId, action, id, request, ctx.RequestAborted);
+        if (operationId == Guid.Empty || id == Guid.Empty) return Results.BadRequest();
+        if (ctx.RequestServices.GetRequiredService<IAuditLog>() is not ITransactionalAuditLog audit)
+            throw new SharingRejected(SharingFailure.Busy);
+        var apply = ctx.RequestServices.GetRequiredService<PublicationCommands>();
+        await apply(caller, operationId, action, id, request, audit.CaptureRequest(ctx), ctx.RequestAborted);
         return Results.NoContent();
     }
 }

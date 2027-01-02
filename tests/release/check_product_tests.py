@@ -27,6 +27,12 @@ PILOT_WEB_CASES = (
     "PilotWebWithdrawalKeepsOnlyTheOtherOpenConfirmation",
     "PilotWebBothEmployeesConfirmTheirOriginalPages",
 )
+PUBLICATION_ACTOR_CASES = (
+    "PublicationActorSerializesAssignmentsAndRestoresReview",
+    "PublicationActorRollsBackFailedAudit",
+    "PublicationActorKeepsOriginalAuditAfterLostReply",
+    "PublicationActorChecksCurrentSource",
+)
 MEMBER_IMPACT_CASES = (
     *(("MemberPauseBreaksOnlyDependentPublicationApprovalsEvenAfterResume", f'role: "{role}"')
       for role in ("publisher", "reviewer", "recipient", "reviewerAndRecipient")),
@@ -221,6 +227,7 @@ PRODUCT_CASES = {
     ),
     PILOT_WEB_CLASS: (
         *PILOT_WEB_CASES,
+        *PUBLICATION_ACTOR_CASES,
         *ASSIGNMENT_REMOVAL_CASES,
         *MEMBER_IMPACT_CASES,
         *OWNER_RECOVERY_CASES,

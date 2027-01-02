@@ -278,7 +278,7 @@ public sealed partial class OrganizationPublicationWebTests
         Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? observer = null,
         ICatalogSpaceReader? catalog = null, bool sharingEnabled = true,
         Action<WebApplicationBuilder>? configureConsent = null, Func<HttpContext, Task>? onStarting = null,
-        string? initialMigration = null)
+        string? initialMigration = null, Orleans.IClusterClient? publicationCluster = null)
     {
         var builder = OrganizationSsoHost.CreateBuilder();
         if (clock != null) builder.Services.AddSingleton(clock);
@@ -292,6 +292,11 @@ public sealed partial class OrganizationPublicationWebTests
         builder.Services.AddScoped<EfOrganizationSharing>();
         builder.Services.AddLocalBindingFixture();
         builder.Services.AddScoped<OrganizationPublications>();
+        if (publicationCluster != null)
+        {
+            builder.Services.AddSingleton(publicationCluster);
+            builder.Services.AddPublicationCommands();
+        }
         if (catalog is not null)
         {
             builder.Services.AddScoped<SpaceResolver>();

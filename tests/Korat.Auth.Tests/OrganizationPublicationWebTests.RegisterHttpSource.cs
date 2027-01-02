@@ -3,7 +3,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Korat.Cloud.Gateways;
 using Korat.Cloud.Mcp.Oauth;
+using Korat.Cloud.Security.Audit;
 using Korat.Cloud.Web;
+using Korat.Cloud.Web.Spaces;
 using Korat.Domain;
 using Korat.Domain.Persistence;
 using Korat.GrainInterfaces;
@@ -39,6 +41,9 @@ public sealed partial class OrganizationPublicationWebTests
                 .AddSingleton<TimeProvider>(clock)
                 .AddSingleton(_ => database ?? throw new InvalidOperationException("The web database is not ready."))
                 .AddScoped<EfOrganizationSharing>()
+                .AddHttpContextAccessor()
+                .AddSingleton<IAuditLog, AuditLogger>()
+                .AddScoped<OrganizationPublications>()
                 .AddSingleton<IMetadataRepository>(_ => repository ??
                     throw new InvalidOperationException("The web repository is not ready."))));
             await using var cluster = builder.Build();
@@ -109,6 +114,22 @@ public sealed partial class OrganizationPublicationWebTests
             Assert.Empty(untouched.Catalog);
             await AssertListingDeniedAsync(otherOwner.Client, id);
             Assert.Equal(otherSource, Assert.Single(Assert.Single(untouched.Managed).Sources));
+            var southReview = await InviteAsync(otherOwner, otherTeam, reviewer);
+            var southMember = await InviteAsync(otherOwner, otherTeam, recipient);
+            var second = await SubmitAsync(otherOwner, otherOwner,
+                await AssignmentAsync(otherOwner, southReview, southMember));
+            Assert.NotEqual(id, second);
+            Assert.Equal(NoContent, await ActAsync(reviewer, second, "approve"));
+            Assert.NotEqual(activations.Assignments[managed.BindingId], activations.Assignments[otherManaged.BindingId]);
+            Assert.NotEqual(activations.Approvals[id], activations.Approvals[second]);
+            var both = (await ReadServicesAsync(recipient)).Catalog;
+            Assert.Equal(2, both.Length);
+            Assert.Contains(new CatalogEntry(id, team.Name, SourceName, "anonymousHttp"), both);
+            var southEntry = new CatalogEntry(second, otherTeam.Name, SourceName, "anonymousHttp");
+            Assert.Contains(southEntry, both);
+            Assert.Equal(NoContent, await ActAsync(owner, id, "withdraw"));
+            Assert.Equal(southEntry, Assert.Single((await ReadServicesAsync(recipient)).Catalog));
+            await AssertListingDeniedAsync(recipient.Client, id);
             await using var db = Database(app);
             await NoCredentialsAsync(db);
 
@@ -138,9 +159,17 @@ public sealed partial class OrganizationPublicationWebTests
     {
         public ConcurrentDictionary<string, ActivationId> Reads { get; } = new();
         public ConcurrentDictionary<string, ActivationId> Attachments { get; } = new();
+        public ConcurrentDictionary<Guid, ActivationId> Assignments { get; } = new();
+        public ConcurrentDictionary<Guid, ActivationId> Approvals { get; } = new();
 
         public Task Invoke(IIncomingGrainCallContext context)
         {
+            if (context.Grain is IPublicationAssignmentGrain assignment &&
+                context.InterfaceMethod?.Name == nameof(IPublicationAssignmentGrain.AssignAsync))
+                Assignments[assignment.GetPrimaryKey()] = context.TargetContext.ActivationId;
+            if (context.Grain is IPublicationGrain publication &&
+                context.InterfaceMethod?.Name == nameof(IPublicationGrain.ApproveAsync))
+                Approvals[publication.GetPrimaryKey()] = context.TargetContext.ActivationId;
             if (context.Grain is ISpaceSharingGrain space &&
                 context.InterfaceMethod?.Name == nameof(ISpaceSharingGrain.EnableAsync))
                 Attachments[space.GetPrimaryKeyString()] = context.TargetContext.ActivationId;
